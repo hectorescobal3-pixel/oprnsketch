@@ -96,6 +96,14 @@ class CloudSyncManager {
     this.pushTimers.set(key, timer);
   }
 
+  public async pushCurrentWorkspaceNow(scope: 'PERSONAL' | 'CORPORATE'): Promise<boolean> {
+    const authUid = getFirebaseAuthClient()?.currentUser?.uid;
+    if (!authUid) return false;
+    AppStorage.setActiveUserUid(authUid);
+    const env: ActiveWorkspace = scope === 'CORPORATE' ? 'empresa' : 'individual';
+    return this.pushWorkspaceNow(authUid, env);
+  }
+
   public async pushWorkspaceNow(uid: string, env: ActiveWorkspace): Promise<boolean> {
     if (!this.isSyncableUid(uid)) return false;
     const db = getFirebaseFirestoreDb();

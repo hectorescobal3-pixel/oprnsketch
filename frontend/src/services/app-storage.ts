@@ -931,28 +931,33 @@ export class AppStorage {
     };
 
     const existingCorp = this.getProfile('CORPORATE');
-    this.saveProfile('CORPORATE', {
-      ...existingCorp,
-      ...masterBase,
-      fullName: 'ESCORP I.D.S.',
-      username: '@escorpids',
-      coverImage: existingCorp.coverUrl || existingCorp.coverImage || null,
-      coverUrl: existingCorp.coverUrl || existingCorp.coverImage || null,
-      profilePhoto: existingCorp.avatarUrl || existingCorp.profilePhoto || null,
-      avatarUrl: existingCorp.avatarUrl || existingCorp.profilePhoto || null,
-    });
-
     const existingPersonal = this.getProfile('PERSONAL');
-    this.saveProfile('PERSONAL', {
-      ...existingPersonal,
-      ...masterBase,
-      fullName: existingPersonal.fullName?.trim() || 'ESCORP I.D.S.',
-      username: existingPersonal.username?.trim() || '@escorpids',
-      coverImage: existingPersonal.coverUrl || existingPersonal.coverImage || null,
-      coverUrl: existingPersonal.coverUrl || existingPersonal.coverImage || null,
-      profilePhoto: existingPersonal.avatarUrl || existingPersonal.profilePhoto || null,
-      avatarUrl: existingPersonal.avatarUrl || existingPersonal.profilePhoto || null,
-    });
+    this.isHydratingFromCloud = true;
+    try {
+      this.saveProfile('CORPORATE', {
+        ...existingCorp,
+        ...masterBase,
+        fullName: 'ESCORP I.D.S.',
+        username: '@escorpids',
+        coverImage: existingCorp.coverUrl || existingCorp.coverImage || null,
+        coverUrl: existingCorp.coverUrl || existingCorp.coverImage || null,
+        profilePhoto: existingCorp.avatarUrl || existingCorp.profilePhoto || null,
+        avatarUrl: existingCorp.avatarUrl || existingCorp.profilePhoto || null,
+      });
+
+      this.saveProfile('PERSONAL', {
+        ...existingPersonal,
+        ...masterBase,
+        fullName: existingPersonal.fullName?.trim() || 'ESCORP I.D.S.',
+        username: existingPersonal.username?.trim() || '@escorpids',
+        coverImage: existingPersonal.coverUrl || existingPersonal.coverImage || null,
+        coverUrl: existingPersonal.coverUrl || existingPersonal.coverImage || null,
+        profilePhoto: existingPersonal.avatarUrl || existingPersonal.profilePhoto || null,
+        avatarUrl: existingPersonal.avatarUrl || existingPersonal.profilePhoto || null,
+      });
+    } finally {
+      this.isHydratingFromCloud = false;
+    }
 
     try {
       localStorage.setItem(

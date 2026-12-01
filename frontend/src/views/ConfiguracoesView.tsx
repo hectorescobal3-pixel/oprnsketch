@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { WorkspaceContext } from '../components/HeaderNavigation';
-import { AppStorage, UserProfileData, normalizeWorkspaceEnv } from '../services/app-storage';
+import { AppStorage, TAX_REGIME_OPTIONS, UserProfileData, normalizeWorkspaceEnv } from '../services/app-storage';
+import { CloudSyncService } from '../services/cloud-sync-service';
 import { sanitizeAndCompressImage } from '../security/file-security';
 import { sanitizePlainText, sanitizeEmail, sanitizePhone, escapeHtml } from '../security/sanitizer';
 import { LegalModal, LegalTab } from '../components/LegalModal';
@@ -50,8 +51,16 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
     profilePhoto: null,
   });
 
-  // Toast Feedback State
+  // Toast & Edit Mode State
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [isEditing, setIsEditing] = useState<boolean>(false);
+  const [activeTeamCode, setActiveTeamCode] = useState<string | null>(null);
+  const [codeExpiresAt, setCodeExpiresAt] = useState<number | null>(null);
+  const [codeRemainingSec, setCodeRemainingSec] = useState<number>(0);
+  const [codeCopied, setCodeCopied] = useState<boolean>(false);
+  const [linkCodeInput, setLinkCodeInput] = useState<string>('');
+  const [linkUsernameInput, setLinkUsernameInput] = useState<string>('');
+  const [linkStatusMessage, setLinkStatusMessage] = useState<{ ok: boolean; text: string } | null>(null);
 
   // BYOK Gemini API Key & Monthly AI Quota State
   const [userGeminiKey, setUserGeminiKey] = useState<string>(() => {
@@ -97,6 +106,7 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
 
   const coverInputRef = useRef<HTMLInputElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const fullNameInputRef = useRef<HTMLInputElement | null>(null);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -111,11 +121,69 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
       !loaded.email?.trim() ||
       loaded.email === 'hector.julian@escorp.systems' ||
       loaded.email === 'contato@minhaempresa.com.br';
-    setProfile({
-      ...loaded,
-      email: isPlaceholderEmail && authEmail ? authEmail : loaded.email,
-    });
-  }, [context.type, userEmail]);
+    const isMasterAccount =
+      isOwner ||
+      String(authEmail || '').trim().toLowerCase() === 'escorpsystems@gmail.com';
+    const shouldPrefillEscorp =
+      isMasterAccount &&
+      isCorporate &&
+      (!loaded.fullName?.trim() || loaded.fullName === 'Minha Empresa Ltda' || loaded.fullName === 'Minha Empresa');
+    const hydratedProfile: UserProfileData = shouldPrefillEscorp
+      ? {
+          ...loaded,
+          fullName: 'ESCORP I.D.S.',
+          username: '@escorpids',
+          profession: loaded.profession?.trim() || 'Inteligência Comercial & Tecnologia',
+          segment: loaded.segment?.trim() || 'SaaS B2B & Copiloto IA',
+          email: 'escorpsystems@gmail.com',
+        }
+      : {
+          ...loaded,
+          email: isPlaceholderEmail && authEmail ? authEmail : loaded.email,
+        };
+    if (shouldPrefillEscorp) {
+      AppStorage.saveProfile('CORPORATE', hydratedProfile);
+    }
+
+    setProfile(hydratedProfile);
+    // Estado inicial sempre zerado ao abrir Configurações
+    setActiveTeamCode(null);
+    setCodeExpiresAt(null);
+    setCodeRemainingSec(0);
+    setCodeCopied(false);
+    setLinkCodeInput('');
+    setLinkUsernameInput(hydratedProfile.linkedCompany?.companyUsername || '');
+    setLinkStatusMessage(null);
+    setIsEditing(!Boolean(hydratedProfile.fullName?.trim() && hydratedProfile.profession?.trim()));
+  }, [context.type, userEmail, isOwner, isCorporate]);
+
+  useEffect(() => {
+    const onCloudSynced = () => {
+      if (isEditing) return;
+      const latest = AppStorage.getProfile(context.type);
+      setProfile(latest);
+    };
+    window.addEventListener('opensketch:cloud-synced', onCloudSynced);
+    return () => window.removeEventListener('opensketch:cloud-synced', onCloudSynced);
+  }, [context.type, isEditing]);
+
+  // Timer regressivo de 60 segundos com auto-destruição aos 00:00
+  useEffect(() => {
+    if (!activeTeamCode || !codeExpiresAt) return;
+    const tick = () => {
+      const remaining = Math.max(0, Math.ceil((codeExpiresAt - Date.now()) / 1000));
+      setCodeRemainingSec(remaining);
+      if (remaining <= 0) {
+        AppStorage.clearCompanyTeamLinkCode(profile.username);
+        setActiveTeamCode(null);
+        setCodeExpiresAt(null);
+        setCodeCopied(false);
+      }
+    };
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => clearInterval(timer);
+  }, [activeTeamCode, codeExpiresAt, profile.username]);
 
   // Image compression helper
   const compressImage = (
@@ -160,33 +228,50 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
     });
   };
 
-  // Cover image change with Security Armor
+  // Cover image change with Security Armor (1200x400 max)
   const handleCoverUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!isEditing) return;
     const file = e.target.files?.[0];
     if (!file) return;
 
     try {
-      const compressed = await sanitizeAndCompressImage(file, 1200, 0.8);
-      const updated = { ...profile, coverImage: compressed };
-      setProfile(updated);
-      AppStorage.saveProfile(context.type, updated);
-      showToast('✓ Imagem de capa validada e protegida com sucesso!');
+      const validated = await sanitizeAndCompressImage(file, 1200, 0.82);
+      // Redimensiona proporcionalmente para capa (máx 1200x400)
+      const img = new Image();
+      const finalCover = await new Promise<string>((resolve) => {
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          const ratio = Math.min(1200 / img.width, 400 / img.height, 1);
+          canvas.width = Math.max(1, Math.round(img.width * ratio));
+          canvas.height = Math.max(1, Math.round(img.height * ratio));
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(validated);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          resolve(canvas.toDataURL('image/webp', 0.82) || canvas.toDataURL('image/jpeg', 0.82));
+        };
+        img.onerror = () => resolve(validated);
+        img.src = validated;
+      });
+      setProfile((prev) => ({ ...prev, coverImage: finalCover, coverUrl: finalCover }));
+      showToast('✓ Preview da capa atualizado! Clique em "Salvar Dados do Perfil" para gravar.');
     } catch (err: any) {
       alert(err?.message || 'Arquivo não permitido. Envie apenas fotos válidas JPG, PNG ou WEBP.');
     }
   };
 
-  // Profile photo change with Security Armor
+  // Profile photo change with Security Armor (256x256 max)
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!isEditing) return;
     const file = e.target.files?.[0];
     if (!file) return;
 
     try {
-      const compressed = await sanitizeAndCompressImage(file, 300, 0.85);
-      const updated = { ...profile, profilePhoto: compressed };
-      setProfile(updated);
-      AppStorage.saveProfile(context.type, updated);
-      showToast('✓ Foto de perfil validada e protegida com sucesso!');
+      const compressed = await sanitizeAndCompressImage(file, 256, 0.85);
+      setProfile((prev) => ({ ...prev, profilePhoto: compressed, avatarUrl: compressed }));
+      showToast('✓ Preview da foto atualizado! Clique em "Salvar Dados do Perfil" para gravar.');
     } catch (err: any) {
       alert(err?.message || 'Arquivo não permitido. Envie apenas fotos válidas JPG, PNG ou WEBP.');
     }
@@ -195,6 +280,9 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
   // Save profile fields with sanitization
   const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isEditing) return;
+    const normalizedCover = profile.coverUrl || profile.coverImage || null;
+    const normalizedAvatar = profile.avatarUrl || profile.profilePhoto || null;
     const sanitizedProfile: UserProfileData = {
       ...profile,
       fullName: sanitizePlainText(profile.fullName) || (isCorporate ? 'Minha Empresa' : 'Meu Trabalho'),
@@ -203,12 +291,16 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
       segment: profile.segment ? sanitizePlainText(profile.segment) : undefined,
       phone: profile.phone ? sanitizePhone(profile.phone) : undefined,
       email: sanitizeEmail(profile.email) || userEmail,
+      coverImage: normalizedCover,
+      coverUrl: normalizedCover,
+      profilePhoto: normalizedAvatar,
+      avatarUrl: normalizedAvatar,
     };
     setProfile(sanitizedProfile);
     AppStorage.saveProfile(context.type, sanitizedProfile);
-    showToast(
-      `✓ Dados salvos com sucesso em "${isCorporate ? 'Minha Empresa' : 'Meu Trabalho'}"!`
-    );
+    void CloudSyncService.pushCurrentWorkspaceNow(context.type);
+    setIsEditing(false);
+    showToast('✓ Perfil atualizado e sincronizado na nuvem!');
   };
 
   // "Baixar meus dados" - downloads exclusively active environment data
@@ -464,6 +556,18 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
             boxShadow: '0 4px 16px rgba(0,0,0,0.06)',
           }}
         >
+          <style>{`
+            .opensketch-profile-input:-webkit-autofill,
+            .opensketch-profile-input:-webkit-autofill:hover,
+            .opensketch-profile-input:-webkit-autofill:focus,
+            .opensketch-profile-input:-webkit-autofill:active {
+              -webkit-box-shadow: 0 0 0 1000px ${inputBg} inset !important;
+              box-shadow: 0 0 0 1000px ${inputBg} inset !important;
+              -webkit-text-fill-color: ${textColor} !important;
+              caret-color: ${textColor} !important;
+              transition: background-color 9999s ease-out 0s;
+            }
+          `}</style>
           <h2 style={{ margin: '0 0 6px 0', fontSize: '17px', fontWeight: 600, color: textColor }}>
             Foto de Perfil e Imagem de Capa ({isCorporate ? 'Minha Empresa' : 'Meu Trabalho'})
           </h2>
@@ -482,8 +586,8 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                 overflow: 'hidden',
                 position: 'relative',
                 backgroundColor: isCorporate ? '#1B2430' : '#1A2228',
-                backgroundImage: profile.coverImage
-                  ? `url(${profile.coverImage})`
+                backgroundImage: (profile.coverUrl || profile.coverImage)
+                  ? `url(${profile.coverUrl || profile.coverImage})`
                   : isCorporate
                   ? 'linear-gradient(135deg, #1C232B 0%, #253342 60%, #3D5A73 100%)'
                   : 'linear-gradient(135deg, #1C232B 0%, #203831 60%, #10B981 100%)',
@@ -493,8 +597,9 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
             >
               <button
                 type="button"
-                onClick={() => coverInputRef.current?.click()}
-                title="Escolha uma imagem do computador para a capa deste ambiente"
+                disabled={!isEditing}
+                onClick={() => isEditing && coverInputRef.current?.click()}
+                title={isEditing ? 'Escolha uma imagem do computador para a capa deste ambiente' : 'Clique em "Editar Perfil" abaixo para alterar a capa'}
                 style={{
                   position: 'absolute',
                   top: '14px',
@@ -507,7 +612,8 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                   padding: '8px 14px',
                   fontSize: '12px',
                   fontWeight: 600,
-                  cursor: 'pointer',
+                  cursor: isEditing ? 'pointer' : 'not-allowed',
+                  opacity: isEditing ? 1 : 0.48,
                   display: 'flex',
                   alignItems: 'center',
                   gap: '6px',
@@ -543,9 +649,9 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                   justifyContent: 'center',
                 }}
               >
-                {profile.profilePhoto ? (
+                {(profile.avatarUrl || profile.profilePhoto) ? (
                   <img
-                    src={profile.profilePhoto}
+                    src={profile.avatarUrl || profile.profilePhoto || ''}
                     alt="Foto de Perfil"
                     style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                   />
@@ -558,8 +664,9 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
 
               <button
                 type="button"
-                onClick={() => photoInputRef.current?.click()}
-                title="Escolha uma foto para este ambiente"
+                disabled={!isEditing}
+                onClick={() => isEditing && photoInputRef.current?.click()}
+                title={isEditing ? 'Escolha uma foto para este ambiente' : 'Clique em "Editar Perfil" abaixo para trocar a foto'}
                 style={{
                   backgroundColor: isLight ? '#FFFFFF' : '#1C1E22',
                   border: `1px solid ${borderColor}`,
@@ -568,7 +675,8 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                   padding: '6px 14px',
                   fontSize: '12px',
                   fontWeight: 600,
-                  cursor: 'pointer',
+                  cursor: isEditing ? 'pointer' : 'not-allowed',
+                  opacity: isEditing ? 1 : 0.48,
                   display: 'flex',
                   alignItems: 'center',
                   gap: '6px',
@@ -592,6 +700,18 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
             boxShadow: '0 4px 16px rgba(0,0,0,0.06)',
           }}
         >
+          <style>{`
+            .opensketch-profile-input:-webkit-autofill,
+            .opensketch-profile-input:-webkit-autofill:hover,
+            .opensketch-profile-input:-webkit-autofill:focus,
+            .opensketch-profile-input:-webkit-autofill:active {
+              -webkit-box-shadow: 0 0 0 1000px ${inputBg} inset !important;
+              box-shadow: 0 0 0 1000px ${inputBg} inset !important;
+              -webkit-text-fill-color: ${textColor} !important;
+              caret-color: ${textColor} !important;
+              transition: background-color 9999s ease-out 0s;
+            }
+          `}</style>
           <h2 style={{ margin: '0 0 6px 0', fontSize: '17px', fontWeight: 600, color: textColor }}>
             Dados Cadastrais do Perfil
           </h2>
@@ -600,170 +720,374 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
           </p>
 
           <form onSubmit={handleSaveProfile}>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '16px', marginBottom: '20px' }}>
-              <div>
-                <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: mutedText, marginBottom: '6px' }}>
-                  Nome Completo / Razão Social
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={profile.fullName}
-                  onChange={(e) => setProfile({ ...profile, fullName: e.target.value })}
-                  style={{
-                    width: '100%',
-                    padding: '11px 14px',
-                    backgroundColor: inputBg,
-                    border: `1px solid ${borderColor}`,
-                    borderRadius: '8px',
-                    color: textColor,
-                    fontSize: '14px',
-                    outline: 'none',
-                    boxSizing: 'border-box',
-                  }}
-                />
-              </div>
+            {(() => {
+              const fieldStyle: React.CSSProperties = {
+                width: '100%',
+                padding: '11px 14px',
+                backgroundColor: inputBg,
+                border: `1px solid ${isEditing ? '#4A7296' : borderColor}`,
+                borderRadius: '8px',
+                color: textColor,
+                fontSize: '14px',
+                outline: 'none',
+                boxSizing: 'border-box',
+                opacity: isEditing ? 1 : 0.72,
+                cursor: isEditing ? 'text' : 'not-allowed',
+                transition: 'border-color 0.15s ease, opacity 0.15s ease',
+              };
+              return (
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '16px', marginBottom: '20px' }}>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: mutedText, marginBottom: '6px' }}>
+                      Nome Completo / Razão Social
+                    </label>
+                    <input
+                      ref={fullNameInputRef}
+                      type="text"
+                      required
+                      disabled={!isEditing}
+                      value={profile.fullName}
+                      onChange={(e) => setProfile({ ...profile, fullName: e.target.value })}
+                      style={fieldStyle}
+                    />
+                  </div>
 
-              <div>
-                <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: mutedText, marginBottom: '6px' }}>
-                  Nome de Usuário (@)
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={profile.username}
-                  onChange={(e) => setProfile({ ...profile, username: e.target.value })}
-                  style={{
-                    width: '100%',
-                    padding: '11px 14px',
-                    backgroundColor: inputBg,
-                    border: `1px solid ${borderColor}`,
-                    borderRadius: '8px',
-                    color: textColor,
-                    fontSize: '14px',
-                    outline: 'none',
-                    boxSizing: 'border-box',
-                  }}
-                />
-              </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: mutedText, marginBottom: '6px' }}>
+                      Nome de Usuário (@)
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      disabled={!isEditing}
+                      value={profile.username}
+                      onChange={(e) => setProfile({ ...profile, username: e.target.value })}
+                      style={fieldStyle}
+                    />
+                  </div>
 
-              <div>
-                <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: mutedText, marginBottom: '6px' }}>
-                  {isCorporate ? 'Atividade Principal da Empresa' : 'Profissão / Ocupação Principal'}
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={profile.profession}
-                  onChange={(e) => setProfile({ ...profile, profession: e.target.value })}
-                  placeholder={isCorporate ? 'Ex: Comércio e Varejo, Tecnologia...' : 'Ex: Consultor, Arquiteto, Advogado...'}
-                  style={{
-                    width: '100%',
-                    padding: '11px 14px',
-                    backgroundColor: inputBg,
-                    border: `1px solid ${borderColor}`,
-                    borderRadius: '8px',
-                    color: textColor,
-                    fontSize: '14px',
-                    outline: 'none',
-                    boxSizing: 'border-box',
-                  }}
-                />
-              </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: mutedText, marginBottom: '6px' }}>
+                      {isCorporate ? 'Atividade Principal da Empresa' : 'Profissão / Ocupação Principal'}
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      disabled={!isEditing}
+                      value={profile.profession}
+                      onChange={(e) => setProfile({ ...profile, profession: e.target.value })}
+                      placeholder={isCorporate ? 'Ex: Comércio e Varejo, Tecnologia...' : 'Ex: Consultor, Arquiteto, Advogado...'}
+                      style={fieldStyle}
+                    />
+                  </div>
 
-              <div>
-                <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: mutedText, marginBottom: '6px' }}>
-                  Área de Atuação / Segmento
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={profile.segment || ''}
-                  onChange={(e) => setProfile({ ...profile, segment: e.target.value })}
-                  placeholder="Ex: Atendimento e Vendas Diretas, Execução de Projetos..."
-                  style={{
-                    width: '100%',
-                    padding: '11px 14px',
-                    backgroundColor: inputBg,
-                    border: `1px solid ${borderColor}`,
-                    borderRadius: '8px',
-                    color: textColor,
-                    fontSize: '14px',
-                    outline: 'none',
-                    boxSizing: 'border-box',
-                  }}
-                />
-              </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: mutedText, marginBottom: '6px' }}>
+                      Área de Atuação / Segmento
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      disabled={!isEditing}
+                      value={profile.segment || ''}
+                      onChange={(e) => setProfile({ ...profile, segment: e.target.value })}
+                      placeholder="Ex: Atendimento e Vendas Diretas, Execução de Projetos..."
+                      style={fieldStyle}
+                    />
+                  </div>
 
-              <div>
-                <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: mutedText, marginBottom: '6px' }}>
-                  E-mail de Contato
-                </label>
-                <input
-                  type="email"
-                  required
-                  value={profile.email}
-                  onChange={(e) => setProfile({ ...profile, email: e.target.value })}
-                  style={{
-                    width: '100%',
-                    padding: '11px 14px',
-                    backgroundColor: inputBg,
-                    border: `1px solid ${borderColor}`,
-                    borderRadius: '8px',
-                    color: textColor,
-                    fontSize: '14px',
-                    outline: 'none',
-                    boxSizing: 'border-box',
-                  }}
-                />
-              </div>
+                  {isCorporate && (
+                    <div>
+                      <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: mutedText, marginBottom: '6px' }}>
+                        Regime Tributário Padrão da Empresa (Alíquota de Imposto)
+                      </label>
+                      <select
+                        disabled={!isEditing}
+                        value={profile.taxRegime || 'informal'}
+                        onChange={(e) => {
+                          const selected = TAX_REGIME_OPTIONS.find((r) => r.id === e.target.value);
+                          if (!selected) return;
+                          setProfile({
+                            ...profile,
+                            taxRegime: selected.id,
+                            defaultTaxRate: selected.rate,
+                          });
+                        }}
+                        style={{
+                          ...fieldStyle,
+                          cursor: isEditing ? 'pointer' : 'not-allowed',
+                        }}
+                      >
+                        {TAX_REGIME_OPTIONS.map((regime) => (
+                          <option key={regime.id} value={regime.id}>
+                            {regime.label}
+                          </option>
+                        ))}
+                      </select>
+                      <div style={{ fontSize: '11.5px', color: mutedText, marginTop: '6px' }}>
+                        Essa alíquota ({typeof profile.defaultTaxRate === 'number' ? `${profile.defaultTaxRate}%` : '0%'}) já vem preenchida automaticamente na calculadora do Centro de Inteligência.
+                      </div>
+                    </div>
+                  )}
 
-              <div>
-                <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: mutedText, marginBottom: '6px' }}>
-                  Telefone / WhatsApp
-                </label>
-                <input
-                  type="text"
-                  value={profile.phone || ''}
-                  onChange={(e) => setProfile({ ...profile, phone: e.target.value })}
-                  placeholder="(11) 98765-4321"
-                  style={{
-                    width: '100%',
-                    padding: '11px 14px',
-                    backgroundColor: inputBg,
-                    border: `1px solid ${borderColor}`,
-                    borderRadius: '8px',
-                    color: textColor,
-                    fontSize: '14px',
-                    outline: 'none',
-                    boxSizing: 'border-box',
-                  }}
-                />
-              </div>
-            </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: mutedText, marginBottom: '6px' }}>
+                      E-mail de Contato
+                    </label>
+                    <input
+                      className="opensketch-profile-input"
+                      type="email"
+                      required
+                      disabled={!isEditing}
+                      value={profile.email}
+                      onChange={(e) => setProfile({ ...profile, email: e.target.value })}
+                      style={fieldStyle}
+                    />
+                  </div>
 
-            <button
-              type="submit"
-              style={{
-                width: 'fit-content',
-                height: '34px',
-                padding: '6px 14px',
-                backgroundColor: '#3D5A73',
-                border: 'none',
-                color: '#FFFFFF',
-                borderRadius: '7px',
-                fontSize: '12px',
-                fontWeight: 600,
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-                boxShadow: '0 2px 6px rgba(61,90,115,0.2)',
-              }}
-            >
-              <span>💾</span>
-              <span>Salvar Dados do Perfil</span>
-            </button>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: mutedText, marginBottom: '6px' }}>
+                      Telefone / WhatsApp
+                    </label>
+                    <input
+                      className="opensketch-profile-input"
+                      type="text"
+                      disabled={!isEditing}
+                      value={profile.phone || ''}
+                      onChange={(e) => setProfile({ ...profile, phone: e.target.value })}
+                      placeholder="(11) 98765-4321"
+                      style={fieldStyle}
+                    />
+                  </div>
+
+                  {isCorporate ? (
+                    <div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                        <label style={{ fontSize: '13px', fontWeight: 600, color: mutedText }}>
+                          Código de Vínculo da Equipe
+                        </label>
+                        {activeTeamCode && codeRemainingSec > 0 && (
+                          <span style={{ fontSize: '11.5px', fontWeight: 700, color: '#F59E0B', fontVariantNumeric: 'tabular-nums' }}>
+                            Expira em 00:{String(codeRemainingSec).padStart(2, '0')}
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                        <input
+                          type="text"
+                          readOnly
+                          value={activeTeamCode || '--------'}
+                          style={{
+                            ...fieldStyle,
+                            flex: '1 1 130px',
+                            minWidth: '130px',
+                            opacity: 1,
+                            cursor: 'default',
+                            fontFamily: 'monospace',
+                            fontWeight: 700,
+                            letterSpacing: '0.14em',
+                            color: activeTeamCode ? '#93C5FD' : mutedText,
+                          }}
+                        />
+                        {activeTeamCode && codeRemainingSec > 0 && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await navigator.clipboard.writeText(activeTeamCode);
+                                setCodeCopied(true);
+                                setTimeout(() => setCodeCopied(false), 2500);
+                              } catch {}
+                            }}
+                            title="Copiar código"
+                            style={{
+                              height: '42px',
+                              padding: '0 12px',
+                              borderRadius: '8px',
+                              border: `1px solid ${borderColor}`,
+                              backgroundColor: inputBg,
+                              color: codeCopied ? '#10B981' : textColor,
+                              fontSize: '12px',
+                              fontWeight: 600,
+                              cursor: 'pointer',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {codeCopied ? '✓' : 'Copiar'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const { code, expiresAt } = AppStorage.generateCompanyTeamLinkCode(
+                              profile.username,
+                              profile.fullName
+                            );
+                            setActiveTeamCode(code);
+                            setCodeExpiresAt(expiresAt);
+                            setCodeRemainingSec(60);
+                            setCodeCopied(false);
+                            showToast(`✓ Código temporário gerado (válido por 60s): ${code}`);
+                          }}
+                          style={{
+                            height: '42px',
+                            padding: '0 12px',
+                            borderRadius: '8px',
+                            border: '1px solid #4A7296',
+                            backgroundColor: '#2C4863',
+                            color: '#FFFFFF',
+                            fontSize: '12px',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          Gerar Código
+                        </button>
+                      </div>
+                      <div style={{ fontSize: '11.5px', color: mutedText, marginTop: '6px' }}>
+                        {activeTeamCode
+                          ? 'Uso único e válido por 60 segundos. Compartilhe este código e o seu @ com o colaborador.'
+                          : 'Nenhum código ativo. Clique em "Gerar Código" para criar um token criptográfico de uso único (60s).'}
+                      </div>
+                    </div>
+                  ) : (
+                    <div
+                      style={{
+                        gridColumn: '1 / -1',
+                        padding: '16px',
+                        borderRadius: '10px',
+                        border: `1px solid ${borderColor}`,
+                        backgroundColor: inputBg,
+                      }}
+                    >
+                      <div style={{ fontSize: '13.5px', fontWeight: 700, color: textColor, marginBottom: '10px' }}>
+                        Vincular a uma Empresa
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', maxWidth: '420px' }}>
+                        <div>
+                          <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: mutedText, marginBottom: '4px' }}>
+                            Código da Empresa
+                          </label>
+                          <input
+                            className="opensketch-profile-input"
+                            type="text"
+                            value={linkCodeInput}
+                            onChange={(e) => setLinkCodeInput(e.target.value.toUpperCase())}
+                            placeholder="Ex: ESC-8492"
+                            style={{ ...fieldStyle, opacity: 1, cursor: 'text', fontFamily: 'monospace' }}
+                          />
+                        </div>
+                        <div>
+                          <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: mutedText, marginBottom: '4px' }}>
+                            @ da Empresa
+                          </label>
+                          <input
+                            className="opensketch-profile-input"
+                            type="text"
+                            value={linkUsernameInput}
+                            onChange={(e) => setLinkUsernameInput(e.target.value)}
+                            placeholder="Ex: @escorpids"
+                            style={{ ...fieldStyle, opacity: 1, cursor: 'text' }}
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const res = AppStorage.linkPersonalToCompany(linkUsernameInput, linkCodeInput);
+                            setLinkStatusMessage({ ok: res.ok, text: res.message });
+                            if (res.ok) {
+                              const refreshed = AppStorage.getProfile('PERSONAL');
+                              setProfile((prev) => ({ ...prev, linkedCompany: refreshed.linkedCompany }));
+                              showToast(res.message);
+                            }
+                          }}
+                          style={{
+                            width: 'fit-content',
+                            padding: '10px 16px',
+                            borderRadius: '8px',
+                            border: '1px solid #4A7296',
+                            backgroundColor: '#2C4863',
+                            color: '#FFFFFF',
+                            fontSize: '12.5px',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Vincular Metas
+                        </button>
+                        {linkStatusMessage && (
+                          <div style={{ fontSize: '12px', color: linkStatusMessage.ok ? '#10B981' : '#F87171' }}>
+                            {linkStatusMessage.text}
+                          </div>
+                        )}
+                        {profile.linkedCompany && (
+                          <div style={{ fontSize: '12px', color: '#93C5FD' }}>
+                            Vínculo ativo: <strong>{profile.linkedCompany.companyName}</strong> ({profile.linkedCompany.companyUsername})
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
+            {isEditing ? (
+              <button
+                key="btn-save-profile"
+                type="submit"
+                style={{
+                  width: 'fit-content',
+                  height: '36px',
+                  padding: '6px 16px',
+                  backgroundColor: '#2563EB',
+                  border: 'none',
+                  color: '#FFFFFF',
+                  borderRadius: '7px',
+                  fontSize: '12.5px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  boxShadow: '0 2px 8px rgba(37,99,235,0.28)',
+                }}
+              >
+                <span>💾</span>
+                <span>Salvar Dados do Perfil</span>
+              </button>
+            ) : (
+              <button
+                key="btn-edit-profile"
+                type="button"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setIsEditing(true);
+                  setTimeout(() => fullNameInputRef.current?.focus(), 0);
+                }}
+                style={{
+                  width: 'fit-content',
+                  height: '36px',
+                  padding: '6px 16px',
+                  backgroundColor: '#3D5A73',
+                  border: 'none',
+                  color: '#FFFFFF',
+                  borderRadius: '7px',
+                  fontSize: '12.5px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  boxShadow: '0 2px 6px rgba(61,90,115,0.2)',
+                }}
+              >
+                <span>✏️</span>
+                <span>Editar Perfil</span>
+              </button>
+            )}
           </form>
         </div>
 

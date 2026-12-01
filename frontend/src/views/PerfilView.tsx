@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { WorkspaceContext } from '../components/HeaderNavigation';
 import { AppStorage } from '../services/app-storage';
+import { CloudSyncService } from '../services/cloud-sync-service';
 import { escapeHtml } from '../security/sanitizer';
 
 interface PerfilViewProps {
@@ -41,14 +42,19 @@ export const PerfilView: React.FC<PerfilViewProps> = ({
   };
 
   useEffect(() => {
-    const saved = AppStorage.getProfile('PERSONAL');
-    if (saved.fullName) setFullName(saved.fullName);
-    if (saved.username) setUsername(saved.username);
-    if (saved.profession) setProfession(saved.profession);
-    if (saved.email) setEmail(saved.email);
-    if (saved.coverImage) setCoverImage(saved.coverImage);
-    if (saved.profilePhoto) setProfilePhoto(saved.profilePhoto);
-  }, []);
+    const loadProfile = () => {
+      const saved = AppStorage.getProfile(context.type);
+      setFullName(saved.fullName || (isCorporate ? 'Minha Empresa' : ''));
+      setUsername(saved.username || '');
+      setProfession(saved.profession || '');
+      setEmail(saved.email || userEmail);
+      setCoverImage(saved.coverUrl || saved.coverImage || null);
+      setProfilePhoto(saved.avatarUrl || saved.profilePhoto || null);
+    };
+    loadProfile();
+    window.addEventListener('opensketch:cloud-synced', loadProfile);
+    return () => window.removeEventListener('opensketch:cloud-synced', loadProfile);
+  }, [context.type, isCorporate, userEmail]);
 
   // Safe image compression helper to avoid exceeding localStorage quota
   const compressImage = (
@@ -101,8 +107,9 @@ export const PerfilView: React.FC<PerfilViewProps> = ({
     try {
       const compressed = await compressImage(file, 1200, 400, 0.8);
       setCoverImage(compressed);
-      const current = AppStorage.getProfile('PERSONAL');
-      AppStorage.saveProfile('PERSONAL', { ...current, coverImage: compressed, coverUrl: compressed });
+      const current = AppStorage.getProfile(context.type);
+      AppStorage.saveProfile(context.type, { ...current, coverImage: compressed, coverUrl: compressed });
+      void CloudSyncService.pushCurrentWorkspaceNow(context.type);
       showToast('Imagem de capa atualizada e sincronizada na nuvem!');
     } catch {
       alert('Não foi possível carregar a imagem de capa. Tente outra foto.');
@@ -117,8 +124,9 @@ export const PerfilView: React.FC<PerfilViewProps> = ({
     try {
       const compressed = await compressImage(file, 300, 300, 0.85);
       setProfilePhoto(compressed);
-      const current = AppStorage.getProfile('PERSONAL');
-      AppStorage.saveProfile('PERSONAL', { ...current, profilePhoto: compressed, avatarUrl: compressed });
+      const current = AppStorage.getProfile(context.type);
+      AppStorage.saveProfile(context.type, { ...current, profilePhoto: compressed, avatarUrl: compressed });
+      void CloudSyncService.pushCurrentWorkspaceNow(context.type);
       showToast('Foto de perfil atualizada e sincronizada na nuvem!');
     } catch {
       alert('Não foi possível carregar a foto de perfil. Tente outra imagem.');
@@ -128,14 +136,15 @@ export const PerfilView: React.FC<PerfilViewProps> = ({
   // Save personal fields
   const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
-    const current = AppStorage.getProfile('PERSONAL');
-    AppStorage.saveProfile('PERSONAL', {
+    const current = AppStorage.getProfile(context.type);
+    AppStorage.saveProfile(context.type, {
       ...current,
       fullName: fullName.trim(),
       username: username.trim(),
       profession: profession.trim(),
       email: email.trim(),
     });
+    void CloudSyncService.pushCurrentWorkspaceNow(context.type);
     showToast('✓ Seus dados de perfil foram salvos e sincronizados na nuvem!');
   };
 
