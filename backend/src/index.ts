@@ -6,6 +6,7 @@ import dotenv from 'dotenv';
 dotenv.config();
 
 import { buildServer, validateProductionEnv } from './server';
+import { SecretsVault } from './security/secrets-vault';
 import { Pool } from 'pg';
 import Redis from 'ioredis';
 
@@ -35,7 +36,7 @@ const redis = process.env.REDIS_URL
 
 redis.on('error', (err) => {
   if (process.env.REDIS_URL) {
-    console.warn('⚠️ Redis connection warning (falling back to in-memory rate limiter when unavailable):', err.message);
+    console.warn('⚠️ Redis connection warning (falling back to in-memory rate limiter when unavailable):', SecretsVault.redactSensitiveData(err.message));
   }
 });
 
@@ -47,7 +48,7 @@ const server = buildServer({
 
 server.listen({ port, host }, (err, address) => {
   if (err) {
-    console.error('Fatal error starting opensketch backend server:', err);
+    console.error('Fatal error starting opensketch backend server:', SecretsVault.redactSensitiveData(err?.message || 'Startup error'));
     process.exit(1);
   }
   console.log(`🚀 opensketch Backend API (ESCORP IDS) running securely at ${address}`);

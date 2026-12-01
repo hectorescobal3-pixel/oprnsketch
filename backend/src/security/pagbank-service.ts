@@ -380,7 +380,8 @@ export class PagBankBillingService {
           };
         } else {
           const errText = await res.text().catch(() => '');
-          console.warn(`[PagBank] Orders API returned ${res.status}: ${errText}`);
+          const safeErrText = SecretsVault.redactSensitiveData(errText).slice(0, 300);
+          console.warn(`[PagBank] Orders API returned ${res.status}: ${safeErrText}`);
           return {
             mode: 'pagbank_api_error' as const,
             checkoutId,
@@ -388,7 +389,7 @@ export class PagBankBillingService {
             plan: planSpec.id,
             amountCents: planSpec.amountCents,
             checkoutUrl: null,
-            message: `PagBank API retornou ${res.status}: ${errText || 'Verifique os dados do pedido.'}`,
+            message: `PagBank API retornou ${res.status}. Verifique os dados do pedido ou tente novamente.`,
           };
         }
       } catch {

@@ -5,15 +5,16 @@ node_modules/
 
 # Environment and sensitive keys
 .env
-.env.local
-.env.production
-.env.development.local
-.env.test.local
-.env.production.local
+.env.*
+!.env.example
+!.env.*.example
 *.pem
 *.key
 *.cert
+*.p12
+*.pfx
 service-account.json
+serviceAccountKey.json
 *firebase-adminsdk*.json
 
 # Production builds
