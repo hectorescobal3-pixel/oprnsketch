@@ -284,7 +284,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
     const masterEmail = String(process.env.OWNER_MASTER_EMAIL || 'escorpsystems@gmail.com').trim().toLowerCase();
     const isMasterOwner =
       Boolean(userSession?.isOwner) ||
-      Boolean(masterEmail && String(userSession?.email || '').trim().toLowerCase() === masterEmail);
+      Boolean(userSession?.emailVerified === true && masterEmail && String(userSession?.email || '').trim().toLowerCase() === masterEmail);
 
     if (hasByokAttempt && !isMasterOwner) {
       reply.status(403).send({
@@ -423,6 +423,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
           resolvedSession = {
             userId: verified.googleSub,
             email: verified.email,
+            emailVerified: verified.emailVerified === true,
             googleSub: verified.googleSub,
             sessionId: `bearer_${verified.googleSub}`,
             activeOrgId: null,
@@ -531,6 +532,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
       const session: AuthenticatedUserSession = {
         userId: verified.googleSub,
         email: verified.email,
+        emailVerified: verified.emailVerified === true,
         googleSub: verified.googleSub,
         sessionId,
         activeOrgId: targetScope === 'CORPORATE' ? organizationId : null,
@@ -786,7 +788,7 @@ Retorne APENAS um JSON válido com este formato:
     const masterEmail = String(process.env.OWNER_MASTER_EMAIL || 'escorpsystems@gmail.com').trim().toLowerCase();
     const isMasterOwner =
       Boolean(userSession?.isOwner) ||
-      Boolean(masterEmail && String(userSession?.email || '').trim().toLowerCase() === masterEmail);
+      Boolean(userSession?.emailVerified === true && masterEmail && String(userSession?.email || '').trim().toLowerCase() === masterEmail);
 
     if (hasByokAttempt && !isMasterOwner) {
       return reply.status(403).send({
@@ -1937,7 +1939,7 @@ REGRAS OBRIGATÓRIAS:
     const masterEmail = String(process.env.OWNER_MASTER_EMAIL || 'escorpsystems@gmail.com').trim().toLowerCase();
     const isMasterOwner =
       Boolean(user.isOwner) ||
-      Boolean(masterEmail && String(user.email || '').trim().toLowerCase() === masterEmail);
+      Boolean(user.emailVerified === true && masterEmail && String(user.email || '').trim().toLowerCase() === masterEmail);
 
     if (isMasterOwner) {
       return reply.send({
@@ -1967,7 +1969,7 @@ REGRAS OBRIGATÓRIAS:
     const masterEmail = String(process.env.OWNER_MASTER_EMAIL || 'escorpsystems@gmail.com').trim().toLowerCase();
     const isMasterOwner =
       Boolean(user.isOwner) ||
-      Boolean(masterEmail && String(user.email || '').trim().toLowerCase() === masterEmail);
+      Boolean(user.emailVerified === true && masterEmail && String(user.email || '').trim().toLowerCase() === masterEmail);
 
     if (isMasterOwner) {
       return reply.send({

@@ -179,7 +179,10 @@ export async function initDefaultFreeUserPlan(user: {
   email: string;
   name: string;
 }): Promise<UserPlanDocument> {
-  const uid = getFirebaseAuthClient()?.currentUser?.uid || user.uid || user.email.toLowerCase();
+  const uid = getFirebaseAuthClient()?.currentUser?.uid || user.uid;
+  if (!uid) {
+    throw new Error('UID_REQUIRED: Não é permitido inicializar perfil apenas por e-mail.');
+  }
 
   // 1. Consulta sempre o backend autenticado primeiro (valida JWT do Firebase e OWNER_MASTER_EMAIL no servidor)
   try {

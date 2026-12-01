@@ -39,9 +39,13 @@ export class AuthGuard {
     if (!payload || !payload.sub || !payload.email) {
       throw new Error('INVALID_OIDC_PAYLOAD: Missing sub or email from Google ID token.');
     }
+    if (payload.email_verified !== true) {
+      throw new Error('EMAIL_NOT_VERIFIED: OAuth provider did not verify this email.');
+    }
     return {
       googleSub: payload.sub,
       email: payload.email,
+      emailVerified: true,
       name: payload.name || '',
       avatar: payload.picture || '',
     };
