@@ -315,6 +315,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
 
     const userPlanRecord = await pagBankService.getOrInitUserPlan(ctx.userId, {
       email: userSession?.email,
+      emailVerified: userSession?.emailVerified === true,
       isOwner: false,
     });
     const plan = normalizePlanTier(
@@ -810,6 +811,7 @@ Retorne APENAS um JSON válido com este formato:
     }
     const userPlanRecord = await pagBankService.getOrInitUserPlan(ctx.userId, {
       email: userSession?.email,
+      emailVerified: userSession?.emailVerified === true,
       isOwner: false,
     });
     const plan = normalizePlanTier(
@@ -1945,6 +1947,7 @@ REGRAS OBRIGATÓRIAS:
       return reply.send({
         uid: user.userId,
         email: user.email,
+      emailVerified: user.emailVerified === true,
         name: typeof body.name === 'string' ? body.name.slice(0, 120) : undefined,
         role: 'owner',
         isOwner: true,
@@ -1958,6 +1961,7 @@ REGRAS OBRIGATÓRIAS:
 
     const record = await pagBankService.getOrInitUserPlan(user.userId, {
       email: typeof body.email === 'string' ? body.email.slice(0, 120) : user.email,
+      emailVerified: user.emailVerified === true,
       name: typeof body.name === 'string' ? body.name.slice(0, 120) : undefined,
       isOwner: false,
     });
@@ -1975,6 +1979,7 @@ REGRAS OBRIGATÓRIAS:
       return reply.send({
         uid: user.userId,
         email: user.email,
+      emailVerified: user.emailVerified === true,
         role: 'owner',
         isOwner: true,
         plan: 'pro_lifetime',
@@ -1987,6 +1992,7 @@ REGRAS OBRIGATÓRIAS:
 
     const record = await pagBankService.getOrInitUserPlan(user.userId, {
       email: user.email,
+      emailVerified: user.emailVerified === true,
       isOwner: false,
     });
     return reply.send(record);
@@ -1996,6 +2002,7 @@ REGRAS OBRIGATÓRIAS:
     const user = (req as any).userSession as AuthenticatedUserSession;
     const initial = await pagBankService.getOrInitUserPlan(user.userId, {
       email: user.email,
+      emailVerified: user.emailVerified === true,
       isOwner: Boolean(user.isOwner),
     });
 
@@ -2134,6 +2141,7 @@ REGRAS OBRIGATÓRIAS:
     const targetUid = user.userId;
     await pagBankService.getOrInitUserPlan(targetUid, {
       email: user.email || record.email,
+      emailVerified: user.emailVerified === true,
       name: record.name || (typeof body.name === 'string' ? body.name.slice(0, 120) : undefined),
     });
     const updatedPlan = await pagBankService.updateUserPlan(targetUid, record.plan, 'active');

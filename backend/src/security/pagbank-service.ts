@@ -169,7 +169,7 @@ export class PagBankBillingService {
 
   public async getOrInitUserPlan(
     uid: string,
-    profile?: { email?: string; name?: string; isOwner?: boolean }
+    profile?: { email?: string; emailVerified?: boolean; name?: string; isOwner?: boolean }
   ): Promise<UserPlanRecord> {
     if (profile?.isOwner) {
       const ownerRecord: UserPlanRecord = {
@@ -200,9 +200,9 @@ export class PagBankBillingService {
       return existing;
     }
 
-    // Evita sobrescrever com 'free' se houver ativação paga pendente para o e-mail
+    // Só vincula ativação pendente por e-mail se o provedor tiver verificado o e-mail
     const normalizedEmail = (profile?.email || '').trim().toLowerCase();
-    if (normalizedEmail) {
+    if (normalizedEmail && profile?.emailVerified === true) {
       for (const act of this.paidActivationsStore.values()) {
         if (act.email === normalizedEmail && act.status === 'pending_signup') {
           return this.updateUserPlan(uid, act.plan, 'active');
