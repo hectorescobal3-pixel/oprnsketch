@@ -1,9 +1,11 @@
 import React from 'react';
 import { SubscriptionPlan } from '../services/user-plan-service';
+import { APP_VERSION } from '../config/version';
 
 export type NavigationModuleId =
   | 'inicio'
   | 'clientes'
+  | 'equipe'
   | 'prospeccao'
   | 'financeiro'
   | 'anuncios'
@@ -70,6 +72,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const corporateModules: ModuleItem[] = [
     { id: 'inicio', label: 'Início', icon: '🏠' },
     { id: 'clientes', label: 'Clientes', icon: '👥' },
+    {
+      id: 'equipe',
+      label: 'Minha Equipe',
+      icon: '👥',
+      isExclusiveCorporate: true,
+      requiredPlan: 'pro_lifetime',
+      badgeLabel: 'CORP',
+    },
     {
       id: 'prospeccao',
       label: 'Prospecção & Mercado B2B',
@@ -237,7 +247,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           alignItems: 'center',
         }}
       >
-        <span>v0.1 • ESCORP</span>
+        <span>{APP_VERSION} • ESCORP</span>
         <span style={{ color: '#10B981', display: 'flex', alignItems: 'center', gap: '4px' }}>
           <span style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: '#10B981' }} />
           Online
