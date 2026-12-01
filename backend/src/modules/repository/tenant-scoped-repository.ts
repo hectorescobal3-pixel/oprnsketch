@@ -6,6 +6,7 @@
 
 import { PoolClient } from 'pg';
 import { TenantContextRunner, RequestTenantContext } from '../../security/tenant-context';
+import { decryptSensitiveField, encryptSensitiveField } from '../../security/crypto-utils';
 
 export class IdorViolationError extends Error {
   constructor(message: string) {
@@ -141,7 +142,7 @@ export class TenantScopedRepository {
         data.name,
         data.phone || null,
         data.email,
-        data.documentTaxId || 'Não informado',
+        encryptSensitiveField(data.documentTaxId || 'Não informado'),
         data.segment,
         data.status || 'ATIVO',
         data.notes || null,
@@ -303,7 +304,7 @@ export class TenantScopedRepository {
       name: row.name,
       phone: row.phone,
       email: row.email,
-      documentTaxId: row.document_tax_id,
+      documentTaxId: decryptSensitiveField(row.document_tax_id),
       segment: row.segment,
       status: row.status,
       notes: row.notes,

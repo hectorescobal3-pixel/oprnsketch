@@ -20,6 +20,8 @@ import { detectChatMode, listAgencyAgentsSummary, selectAgentsForPrompt } from '
 import { SecretsVault } from './security/secrets-vault';
 import { handleServerError } from './security/error-handler';
 import { maskEmail, toAdDTO, toClientDTO, toSessionUserDTO, toUserPlanDTO } from './security/response-dtos';
+import crypto from 'crypto';
+import { hashTokenSha256 } from './security/crypto-utils';
 import {
   AiQuotaGuard,
   AI_RATE_LIMIT_PER_DAY,
@@ -378,7 +380,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
    * Em development local permite fallback controlado para 'local_user' mantendo rate limit ativo.
    */
   const requireAuth = async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
-    const sessionId = req.cookies[SESSION_COOKIE_NAME];
+    const rawCookie = req.cookies[SESSION_COOKIE_NAME];
     const authHeader = req.headers.authorization;
     const bearerToken =
       typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
@@ -387,9 +389,11 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
 
     let resolvedSession: AuthenticatedUserSession | null = null;
 
+    const unsignedCookie = rawCookie ? req.unsignCookie(rawCookie) : null;
+    const sessionId = unsignedCookie?.valid ? unsignedCookie.value : '';
     if (sessionId && redis.get) {
       try {
-        const sessionRaw = await redis.get(`sess:${sessionId}`);
+        const sessionRaw = await redis.get(`sess:${hashTokenSha256(sessionId)}`);
         if (sessionRaw) {
           resolvedSession = JSON.parse(sessionRaw) as AuthenticatedUserSession;
         }
@@ -529,7 +533,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
 
     try {
       const verified = await authGuard.verifyGoogleIdToken(idToken);
-      const sessionId = `sess_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+      const sessionId = crypto.randomBytes(32).toString('hex');
 
       const session: AuthenticatedUserSession = {
         userId: verified.googleSub,
@@ -544,7 +548,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
 
       // Store session in Redis with 7 days TTL
       if (redis.set) {
-        await redis.set(`sess:${sessionId}`, JSON.stringify(session), 'EX', 60 * 60 * 24 * 7);
+        await redis.set(`sess:${hashTokenSha256(sessionId)}`, JSON.stringify(session), 'EX', 60 * 60 * 24 * 7);
       }
 
       // Set hardened session cookie
@@ -569,9 +573,12 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
   });
 
   app.post('/api/auth/logout', async (req, reply) => {
-    const sessionId = req.cookies[SESSION_COOKIE_NAME];
-    if (sessionId) {
-      await authGuard.revokeSession(sessionId);
+    const rawCookie = req.cookies[SESSION_COOKIE_NAME];
+    if (rawCookie) {
+      const unsigned = req.unsignCookie(rawCookie);
+      if (unsigned.valid && unsigned.value) {
+        await authGuard.revokeSession(unsigned.value);
+      }
     }
     CookieSecurityManager.clearSessionCookie(reply);
     return reply.send({ message: 'Sessão encerrada com sucesso.' });
@@ -1118,12 +1125,14 @@ DIRETRIZ DE LIBERDADE DE CENÁRIO, FORMATAÇÃO LIMPA E PRECISÃO:
 
   app.post('/api/prospecting/search', { preHandler: [requireAuth] }, async (req, reply) => {
     // 1. Session Auth (cookie or dev session)
-    const sessionId = req.cookies[SESSION_COOKIE_NAME];
+    const rawCookie = req.cookies[SESSION_COOKIE_NAME];
     let userId = 'local_user';
 
+    const unsignedCookie = rawCookie ? req.unsignCookie(rawCookie) : null;
+    const sessionId = unsignedCookie?.valid ? unsignedCookie.value : '';
     if (sessionId && redis.get) {
       try {
-        const sessionRaw = await redis.get(`sess:${sessionId}`);
+        const sessionRaw = await redis.get(`sess:${hashTokenSha256(sessionId)}`);
         if (sessionRaw) {
           const parsed = JSON.parse(sessionRaw);
           userId = parsed.userId || userId;
@@ -1997,6 +2006,29 @@ REGRAS OBRIGATÓRIAS:
       isOwner: false,
     });
     return reply.send(toUserPlanDTO(record));
+  });
+
+  app.delete('/api/users/me', { preHandler: [requireAuth] }, async (req, reply) => {
+    const user = (req as any).userSession as AuthenticatedUserSession;
+    try {
+      await pool.query('DELETE FROM clients WHERE user_id = $1', [user.userId]);
+      await pool.query('DELETE FROM ads WHERE user_id = $1', [user.userId]);
+    } catch {
+      // Postgres optional in Firestore-only deployments
+    }
+    await pagBankService.deleteUserData(user.userId);
+    if (user.sessionId) {
+      await authGuard.revokeSession(user.sessionId);
+    }
+    const rawCookie = req.cookies[SESSION_COOKIE_NAME];
+    if (rawCookie) {
+      const unsigned = req.unsignCookie(rawCookie);
+      if (unsigned.valid && unsigned.value) {
+        await authGuard.revokeSession(unsigned.value);
+      }
+    }
+    CookieSecurityManager.clearSessionCookie(reply);
+    return reply.send({ deleted: true });
   });
 
   app.get('/api/users/me/stream', { preHandler: [requireAuth] }, async (req, reply) => {

@@ -2,6 +2,7 @@ import { FastifyRequest, FastifyReply } from 'fastify';
 import { OAuth2Client } from 'google-auth-library';
 import Redis from 'ioredis';
 import { SESSION_COOKIE_NAME } from './cookie-manager';
+import { hashTokenSha256 } from './crypto-utils';
 
 export interface AuthenticatedUserSession {
   userId: string;
@@ -93,14 +94,19 @@ export class AuthGuard {
    * Fastify PreHandler Hook: Validates active session from secure cookie & Redis.
    */
   public async authenticate(request: FastifyRequest, reply: FastifyReply): Promise<void> {
-    const sessionId = request.cookies[SESSION_COOKIE_NAME];
-    if (!sessionId) {
+    const rawCookie = request.cookies[SESSION_COOKIE_NAME];
+    if (!rawCookie) {
       reply.status(401).send({ error: 'UNAUTHORIZED', message: 'Missing session cookie.' });
       return;
     }
+    const unsigned = request.unsignCookie(rawCookie);
+    if (!unsigned.valid || !unsigned.value) {
+      reply.status(401).send({ error: 'INVALID_SESSION_SIGNATURE', message: 'Invalid session cookie.' });
+      return;
+    }
 
-    // Check Redis session state
-    const sessionKey = `sess:${sessionId}`;
+    // Check Redis session state using SHA-256 digest of the session token
+    const sessionKey = `sess:${hashTokenSha256(unsigned.value)}`;
     const sessionRaw = await this.redis.get(sessionKey);
 
     if (!sessionRaw) {
@@ -142,6 +148,6 @@ export class AuthGuard {
    * Revokes session immediately in Redis (O(1)).
    */
   public async revokeSession(sessionId: string): Promise<void> {
-    await this.redis.del(`sess:${sessionId}`);
+    await this.redis.del(`sess:${hashTokenSha256(sessionId)}`);
   }
 }

@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { hashTokenSha256 } from './crypto-utils';
 import { EventEmitter } from 'events';
 import { SecretsVault } from './secrets-vault';
 import { createFirestoreGoogleAuth } from './google-auth-helper';
@@ -456,6 +457,7 @@ export class PagBankBillingService {
     }
 
     const activationToken = crypto.randomBytes(24).toString('hex');
+    const tokenHash = hashTokenSha256(activationToken);
     const record: PaidActivationRecord = {
       activationToken,
       referenceId: params.referenceId,
@@ -465,7 +467,7 @@ export class PagBankBillingService {
       status: 'pending_signup',
       paidAt: new Date().toISOString(),
     };
-    this.paidActivationsStore.set(activationToken, record);
+    this.paidActivationsStore.set(tokenHash, record);
 
     const projectId = this.getFirestoreProjectId();
     if (projectId) {
@@ -475,13 +477,13 @@ export class PagBankBillingService {
         if (token) {
           const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
             projectId
-          )}/databases/(default)/documents/paid_activations/${encodeURIComponent(activationToken)}`;
+          )}/databases/(default)/documents/paid_activations/${encodeURIComponent(tokenHash)}`;
           await fetch(url, {
             method: 'PATCH',
             headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
             body: JSON.stringify({
               fields: {
-                activationToken: { stringValue: record.activationToken },
+                activationTokenHash: { stringValue: tokenHash },
                 referenceId: { stringValue: record.referenceId },
                 email: { stringValue: record.email },
                 name: { stringValue: record.name },
@@ -500,11 +502,12 @@ export class PagBankBillingService {
 
   private parseFirestoreActivationDoc(doc: any): PaidActivationRecord | null {
     const f = doc?.fields;
-    if (!f?.activationToken?.stringValue) return null;
+    const tokenOrHash = f?.activationTokenHash?.stringValue || f?.activationToken?.stringValue;
+    if (!tokenOrHash) return null;
     const rawPlan = f?.plan?.stringValue === 'pro_lifetime' ? 'pro_lifetime' : 'essential_monthly';
     const rawStatus = f?.status?.stringValue === 'completed' ? 'completed' : 'pending_signup';
     return {
-      activationToken: String(f.activationToken.stringValue),
+      activationToken: String(tokenOrHash),
       referenceId: String(f?.referenceId?.stringValue || ''),
       email: String(f?.email?.stringValue || ''),
       name: String(f?.name?.stringValue || ''),
@@ -522,7 +525,11 @@ export class PagBankBillingService {
   }): Promise<PaidActivationRecord | null> {
     const cleanToken = (params.token || '').trim();
     const cleanRef = (params.ref || '').trim();
+    const tokenHash = cleanToken ? hashTokenSha256(cleanToken) : '';
 
+    if (tokenHash && this.paidActivationsStore.has(tokenHash)) {
+      return this.paidActivationsStore.get(tokenHash)!;
+    }
     if (cleanToken && this.paidActivationsStore.has(cleanToken)) {
       return this.paidActivationsStore.get(cleanToken)!;
     }
@@ -540,16 +547,16 @@ export class PagBankBillingService {
       const authToken = (await client.getAccessToken())?.token;
       if (!authToken) return null;
 
-      if (cleanToken) {
+      if (tokenHash) {
         const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
           projectId
-        )}/databases/(default)/documents/paid_activations/${encodeURIComponent(cleanToken)}`;
+        )}/databases/(default)/documents/paid_activations/${encodeURIComponent(tokenHash)}`;
         const res = await fetch(url, { headers: { Authorization: `Bearer ${authToken}` } });
         if (res.ok) {
           const parsed = this.parseFirestoreActivationDoc(await res.json());
           if (parsed) {
-            this.paidActivationsStore.set(parsed.activationToken, parsed);
-            return parsed;
+            this.paidActivationsStore.set(tokenHash, { ...parsed, activationToken: cleanToken });
+            return { ...parsed, activationToken: cleanToken };
           }
         }
       }
@@ -593,6 +600,7 @@ export class PagBankBillingService {
     const existing = await this.getPaidActivation({ token: activationToken });
     if (!existing) return null;
 
+    const tokenHash = hashTokenSha256(activationToken);
     const completedAt = new Date().toISOString();
     const updated: PaidActivationRecord = {
       ...existing,
@@ -600,7 +608,7 @@ export class PagBankBillingService {
       completedUid,
       completedAt,
     };
-    this.paidActivationsStore.set(activationToken, updated);
+    this.paidActivationsStore.set(tokenHash, updated);
 
     const projectId = this.getFirestoreProjectId();
     if (projectId) {
@@ -611,7 +619,7 @@ export class PagBankBillingService {
           const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
             projectId
           )}/databases/(default)/documents/paid_activations/${encodeURIComponent(
-            activationToken
+            tokenHash
           )}?updateMask.fieldPaths=status&updateMask.fieldPaths=completedUid&updateMask.fieldPaths=completedAt`;
           await fetch(url, {
             method: 'PATCH',
@@ -629,5 +637,25 @@ export class PagBankBillingService {
     }
 
     return updated;
+  }
+
+  public async deleteUserData(uid: string): Promise<void> {
+    this.usersStore.delete(uid);
+    const projectId = this.getFirestoreProjectId();
+    if (!projectId) return;
+    try {
+      const client = await this.googleAuth.getClient();
+      const token = (await client.getAccessToken())?.token;
+      if (!token) return;
+      for (const collection of ['users', 'user_plans']) {
+        const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+          projectId
+        )}/databases/(default)/documents/${collection}/${encodeURIComponent(uid)}`;
+        await fetch(url, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+        }).catch(() => {});
+      }
+    } catch {}
   }
 }

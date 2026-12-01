@@ -21,12 +21,14 @@ const host = process.env.HOST || '0.0.0.0';
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/opensketch_db',
   max: 20,
+  ssl: isProduction ? { rejectUnauthorized: false } : undefined,
 });
 
 const redis = process.env.REDIS_URL
   ? new Redis(process.env.REDIS_URL, {
       lazyConnect: true,
       maxRetriesPerRequest: 1,
+      tls: isProduction && process.env.REDIS_URL.startsWith('rediss://') ? { rejectUnauthorized: false } : undefined,
     })
   : new Redis({
       lazyConnect: true,

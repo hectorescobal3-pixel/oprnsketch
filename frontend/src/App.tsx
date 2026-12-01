@@ -19,6 +19,7 @@ import {
   clearCachedOwnerState,
   clearCachedPlanForUid,
   createAnonymousPagBankCheckout,
+  getApiBaseUrl,
   getCachedOwnerUnlockState,
   getCachedPlanForUid,
   initDefaultFreeUserPlan,
@@ -41,6 +42,7 @@ import { PerfilView } from './views/PerfilView';
 import { ConfiguracoesView } from './views/ConfiguracoesView';
 import { ProspeccaoView } from './views/ProspeccaoView';
 import { FinanceiroView } from './views/FinanceiroView';
+import { MinhaEquipeView } from './views/MinhaEquipeView';
 
 import { ExtractedInvoiceData } from './types/invoice';
 import { AppStorage } from './services/app-storage';
@@ -265,6 +267,52 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
+  useEffect(() => {
+    if (typeof document === 'undefined' || currentUser) return;
+    const seoByRoute: Record<string, { title: string; description: string; canonical: string }> = {
+      '/': {
+        title: 'opensketch — Assistente Comercial e Gestão Inteligente | ESCORP I.D.S.',
+        description:
+          'Plataforma de inteligência comercial, gestão de vendas, cálculo de margem, comissões e operação assistida por agentes de IA da ESCORP I.D.S.',
+        canonical: 'https://opensketch-e7eb1.web.app/',
+      },
+      '/recursos': {
+        title: 'Recursos e Módulos | opensketch • ESCORP I.D.S.',
+        description:
+          'Conheça o Copiloto IA, CRM de Clientes, Prospecção B2B, Centro de Inteligência Financeira e Gestão de Equipe do opensketch.',
+        canonical: 'https://opensketch-e7eb1.web.app/recursos',
+      },
+      '/blog': {
+        title: 'Blog e Guias Comerciais | opensketch • ESCORP I.D.S.',
+        description:
+          'Artigos práticos sobre margem líquida, comissão de vendedores, caderno digital e prospecção B2B inteligente.',
+        canonical: 'https://opensketch-e7eb1.web.app/blog',
+      },
+      '/planos': {
+        title: 'Planos e Preços | opensketch • ESCORP I.D.S.',
+        description:
+          'Compare os planos Gratuito, Essencial Mensal (R$ 39,99) e Completo Vitalício (R$ 119,99) do opensketch.',
+        canonical: 'https://opensketch-e7eb1.web.app/planos',
+      },
+      '/entrar': {
+        title: 'Entrar na Plataforma | opensketch • ESCORP I.D.S.',
+        description: 'Acesse sua conta no opensketch para gerenciar clientes, vendas, metas e agentes de IA.',
+        canonical: 'https://opensketch-e7eb1.web.app/entrar',
+      },
+      '/cadastro': {
+        title: 'Criar Conta | opensketch • ESCORP I.D.S.',
+        description: 'Crie sua conta no opensketch e comece a organizar vendas, clientes e comissões em minutos.',
+        canonical: 'https://opensketch-e7eb1.web.app/cadastro',
+      },
+    };
+    const meta = seoByRoute[publicRoute] || seoByRoute['/'];
+    document.title = meta.title;
+    const descEl = document.querySelector('meta[name="description"]');
+    if (descEl) descEl.setAttribute('content', meta.description);
+    const canonEl = document.querySelector('link[rel="canonical"]');
+    if (canonEl) canonEl.setAttribute('href', meta.canonical);
+  }, [publicRoute, currentUser]);
+
   const navigatePublic = (route: AppPublicRoute) => {
     if (typeof window !== 'undefined') {
       window.history.pushState({}, '', route);
@@ -281,10 +329,24 @@ export const App: React.FC = () => {
         return;
       }
       AppStorage.setActiveUserUid(fbUser.uid);
+      const isMasterFbUser = isMasterOwnerEmail(fbUser.email);
+      if (isMasterFbUser) {
+        AppStorage.seedMasterAccountDefaults(fbUser.uid);
+        setIsOwner(true);
+        setUserPlan('pro_lifetime');
+        setIsOnboardingActive(false);
+        saveWorkspaceContext({
+          type: 'CORPORATE',
+          organizationName: 'ESCORP I.D.S.',
+          role: 'ADMIN',
+        });
+      }
       setCurrentUser((prev) => {
         if (prev?.uid && prev.uid !== fbUser.uid) {
-          setIsEnvironmentSelected(false);
-          setIsOnboardingActive(false);
+          if (!isMasterFbUser) {
+            setIsEnvironmentSelected(false);
+            setIsOnboardingActive(false);
+          }
           setActiveModule('inicio');
           setChatResetKey((k) => k + 1);
         }
@@ -309,7 +371,7 @@ export const App: React.FC = () => {
         (window.location.search.includes('token=') || window.location.search.includes('ref='));
       if (isActivatingPaid) return;
       try {
-        const res = await fetch('/api/users/me/init', {
+        const res = await fetch(`${getApiBaseUrl()}/api/users/me/init`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -418,6 +480,7 @@ export const App: React.FC = () => {
 
   const [isOnboardingActive, setIsOnboardingActive] = useState<boolean>(() => {
     try {
+      if (isMasterOwnerEmail(currentUser?.email) || isOwner) return false;
       const activeCtx = validateAndParseWorkspaceContext(localStorage.getItem('opensketch_active_context'));
       const envSelected = localStorage.getItem('opensketch_environment_selected') === 'true';
       if (envSelected && activeCtx) {
@@ -441,6 +504,12 @@ export const App: React.FC = () => {
   // 4. Navigation & Transition State
   const [activeModule, setActiveModule] = useState<NavigationModuleId>('inicio');
   const [chatResetKey, setChatResetKey] = useState<number>(0);
+
+  useEffect(() => {
+    if (context.type !== 'CORPORATE' && activeModule === 'equipe') {
+      setActiveModule('inicio');
+    }
+  }, [context.type, activeModule]);
 
   useEffect(() => {
     if (!currentUser || isOwner) return;
@@ -518,12 +587,19 @@ export const App: React.FC = () => {
    * - Intercepts first access if onboarding has not been completed for that profile.
    */
   const handleSelectEnvironment = (selectedContext: WorkspaceContext) => {
+    const masterActive = isMasterOwnerEmail(currentUser?.email) || isOwner;
     if (selectedContext.type === 'CORPORATE') {
+      if (masterActive) {
+        saveWorkspaceContext({ ...selectedContext, organizationName: 'ESCORP I.D.S.', role: 'ADMIN' });
+        setIsOnboardingActive(false);
+        setActiveModule('inicio');
+        return;
+      }
       setPendingContext(selectedContext);
       setIsTransitioning(true);
     } else {
       saveWorkspaceContext(selectedContext);
-      if (!AppStorage.isOnboardingCompleted('PERSONAL')) {
+      if (!masterActive && !AppStorage.isOnboardingCompleted('PERSONAL')) {
         setIsOnboardingActive(true);
       } else {
         setIsOnboardingActive(false);
@@ -534,15 +610,16 @@ export const App: React.FC = () => {
   };
 
   const handleSwitchContext = (newContext: WorkspaceContext) => {
+    const masterActive = isMasterOwnerEmail(currentUser?.email) || isOwner;
     if (newContext.type === 'CORPORATE') {
       setPendingContext(newContext);
       setIsTransitioning(true);
     } else {
       saveWorkspaceContext(newContext);
-      if (activeModule === 'prospeccao') {
+      if (activeModule === 'prospeccao' || activeModule === 'equipe') {
         setActiveModule('inicio');
       }
-      if (!AppStorage.isOnboardingCompleted('PERSONAL')) {
+      if (!masterActive && !AppStorage.isOnboardingCompleted('PERSONAL')) {
         setIsOnboardingActive(true);
       } else {
         setIsOnboardingActive(false);
@@ -552,12 +629,13 @@ export const App: React.FC = () => {
   };
 
   const handleTransitionOverlayFinished = () => {
+    const masterActive = isMasterOwnerEmail(currentUser?.email) || isOwner;
     const targetCtx = pendingContext || { type: 'CORPORATE' as const };
     saveWorkspaceContext(targetCtx);
     setPendingContext(null);
     setIsTransitioning(false);
 
-    if (!AppStorage.isOnboardingCompleted(targetCtx.type)) {
+    if (!masterActive && !AppStorage.isOnboardingCompleted(targetCtx.type)) {
       setIsOnboardingActive(true);
     } else {
       setIsOnboardingActive(false);
@@ -688,6 +766,64 @@ export const App: React.FC = () => {
         );
       case 'clientes':
         return <ClientesView context={context} />;
+      case 'equipe':
+        if (context.type !== 'CORPORATE') {
+          return (
+            <HomeOperationsCenter
+              key={`home-${context.type}-${chatResetKey}`}
+              context={context}
+              userName={activeDisplayName}
+              onFileReceived={handleFileReceived}
+              uploadProgress={uploadProgress}
+              onLoadDemoInvoice={handleLoadDemoInvoice}
+              onNavigateModule={(id) => setActiveModule(id)}
+              userPlan={userPlan}
+              isOwner={isOwner}
+              onRequestUpgrade={openUpgradeModal}
+            />
+          );
+        }
+        if (!isOwner && userPlan !== 'pro_lifetime') {
+          return (
+            <div
+              style={{
+                flex: 1,
+                padding: '48px 24px',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                textAlign: 'center',
+                color: '#D9DEE4',
+              }}
+            >
+              <span style={{ fontSize: '48px', marginBottom: '16px' }}>🔒</span>
+              <h2 style={{ fontSize: '22px', fontWeight: 700, color: '#F8FAFC', marginBottom: '10px' }}>
+                Minha Equipe (Corporativo)
+              </h2>
+              <p style={{ maxWidth: '480px', color: '#94A3B8', fontSize: '14px', lineHeight: 1.6, marginBottom: '24px' }}>
+                Desbloqueie o módulo <strong>Minha Equipe</strong> assinando o <strong>Plano Completo Vitalício (R$ 119,99)</strong>.
+              </p>
+              <button
+                type="button"
+                onClick={() => openUpgradeModal('pro_lifetime', 'Minha Equipe')}
+                style={{
+                  padding: '12px 24px',
+                  backgroundColor: '#2C4863',
+                  color: '#FFFFFF',
+                  border: '1px solid #4A7296',
+                  borderRadius: '10px',
+                  fontSize: '14px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Desbloquear Plano Vitalício
+              </button>
+            </div>
+          );
+        }
+        return <MinhaEquipeView context={context} />;
       case 'anuncios':
         return <AnunciosView context={context} />;
       case 'metas':
@@ -880,7 +1016,19 @@ export const App: React.FC = () => {
           onLoginSuccess={(user) => {
             saveUserSession(user);
             initDefaultFreeUserPlan(user).then((doc) => setUserPlan(doc.plan));
-            handleSelectEnvironment({ type: 'PERSONAL' });
+            if (isMasterOwnerEmail(user.email)) {
+              AppStorage.seedMasterAccountDefaults(user.uid);
+              setIsOwner(true);
+              setUserPlan('pro_lifetime');
+              setIsOnboardingActive(false);
+              saveWorkspaceContext({
+                type: 'CORPORATE',
+                organizationName: 'ESCORP I.D.S.',
+                role: 'ADMIN',
+              });
+            } else {
+              handleSelectEnvironment({ type: 'PERSONAL' });
+            }
             if (typeof window !== 'undefined') {
               window.history.pushState({}, '', '/');
               const pending = localStorage.getItem('opensketch_pending_checkout_plan');
@@ -929,8 +1077,8 @@ export const App: React.FC = () => {
     );
   }
 
-  // 3. Guided Onboarding (Passo 3: Questionário de 2 passos exibido APENAS NO PRIMEIRO ACESSO do perfil)
-  if (isOnboardingActive) {
+  // 3. Guided Onboarding (Passo 3: Questionário de 2 passos exibido APENAS NO PRIMEIRO ACESSO do perfil, nunca para conta mestre)
+  if (isOnboardingActive && !isOwner && !isMasterOwnerEmail(currentUser?.email)) {
     return (
       <OnboardingScreen
         context={context}
@@ -1013,6 +1161,14 @@ export const App: React.FC = () => {
         }}
         onToggleMobileMenu={() => setIsMobileMenuOpen((prev) => !prev)}
         onLogout={() => {
+          const env = (typeof import.meta !== 'undefined' && (import.meta as any).env) || {};
+          const apiBase = String(env.VITE_API_BASE_URL || env.VITE_API_URL || '').replace(/\/+$/, '');
+          if (apiBase) {
+            fetch(`${apiBase}/api/auth/logout`, {
+              method: 'POST',
+              credentials: 'include',
+            }).catch(() => {});
+          }
           signOutFirebase();
           AppStorage.clearAllLocalSessionData();
           AppStorage.setActiveUserUid('anon');
