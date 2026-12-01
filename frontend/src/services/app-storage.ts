@@ -932,29 +932,44 @@ export class AppStorage {
 
     const existingCorp = this.getProfile('CORPORATE');
     const existingPersonal = this.getProfile('PERSONAL');
+    let corpClosed = false;
+    let personalClosed = false;
+    try {
+      const targetUid = (uid || this.activeUserUid || '').trim();
+      const rawWs = targetUid ? localStorage.getItem(`opensketch_${targetUid}_workspaces_status`) : null;
+      if (rawWs) {
+        const parsedWs = JSON.parse(rawWs);
+        corpClosed = parsedWs?.corporate === 'closed';
+        personalClosed = parsedWs?.personal === 'closed';
+      }
+    } catch {}
     this.isHydratingFromCloud = true;
     try {
-      this.saveProfile('CORPORATE', {
-        ...existingCorp,
-        ...masterBase,
-        fullName: 'ESCORP I.D.S.',
-        username: '@escorpids',
-        coverImage: existingCorp.coverUrl || existingCorp.coverImage || null,
-        coverUrl: existingCorp.coverUrl || existingCorp.coverImage || null,
-        profilePhoto: existingCorp.avatarUrl || existingCorp.profilePhoto || null,
-        avatarUrl: existingCorp.avatarUrl || existingCorp.profilePhoto || null,
-      });
+      if (!corpClosed) {
+        this.saveProfile('CORPORATE', {
+          ...existingCorp,
+          ...masterBase,
+          fullName: 'ESCORP I.D.S.',
+          username: '@escorpids',
+          coverImage: existingCorp.coverUrl || existingCorp.coverImage || null,
+          coverUrl: existingCorp.coverUrl || existingCorp.coverImage || null,
+          profilePhoto: existingCorp.avatarUrl || existingCorp.profilePhoto || null,
+          avatarUrl: existingCorp.avatarUrl || existingCorp.profilePhoto || null,
+        });
+      }
 
-      this.saveProfile('PERSONAL', {
-        ...existingPersonal,
-        ...masterBase,
-        fullName: existingPersonal.fullName?.trim() || 'ESCORP I.D.S.',
-        username: existingPersonal.username?.trim() || '@escorpids',
-        coverImage: existingPersonal.coverUrl || existingPersonal.coverImage || null,
-        coverUrl: existingPersonal.coverUrl || existingPersonal.coverImage || null,
-        profilePhoto: existingPersonal.avatarUrl || existingPersonal.profilePhoto || null,
-        avatarUrl: existingPersonal.avatarUrl || existingPersonal.profilePhoto || null,
-      });
+      if (!personalClosed) {
+        this.saveProfile('PERSONAL', {
+          ...existingPersonal,
+          ...masterBase,
+          fullName: existingPersonal.fullName?.trim() || 'ESCORP I.D.S.',
+          username: existingPersonal.username?.trim() || '@escorpids',
+          coverImage: existingPersonal.coverUrl || existingPersonal.coverImage || null,
+          coverUrl: existingPersonal.coverUrl || existingPersonal.coverImage || null,
+          profilePhoto: existingPersonal.avatarUrl || existingPersonal.profilePhoto || null,
+          avatarUrl: existingPersonal.avatarUrl || existingPersonal.profilePhoto || null,
+        });
+      }
     } finally {
       this.isHydratingFromCloud = false;
     }
@@ -994,11 +1009,16 @@ export class AppStorage {
 
   public static clearEnvironmentData(scope: ScopeType): void {
     const env = normalizeWorkspaceEnv(scope);
-    const prefix = `opensketch_${env}_`;
+    const legacyPrefix = `opensketch_${env}_`;
+    const scopedPrefix = `opensketch_${this.activeUserUid || 'anon'}_${env}_`;
     try {
       // Clear from in-memory fallback store
       for (const memKey of Array.from(this.memoryStore.keys())) {
-        if (memKey.startsWith(prefix) || memKey.startsWith(`opensketch_onboarding_completed_`)) {
+        if (
+          memKey.startsWith(scopedPrefix) ||
+          memKey.startsWith(legacyPrefix) ||
+          memKey.startsWith(`opensketch_onboarding_completed_`)
+        ) {
           this.memoryStore.delete(memKey);
         }
       }
@@ -1007,7 +1027,7 @@ export class AppStorage {
         const keysToRemove: string[] = [];
         for (let i = 0; i < localStorage.length; i++) {
           const key = localStorage.key(i);
-          if (key && key.startsWith(prefix)) {
+          if (key && (key.startsWith(scopedPrefix) || key.startsWith(legacyPrefix))) {
             keysToRemove.push(key);
           }
         }

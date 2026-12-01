@@ -330,17 +330,37 @@ export const App: React.FC = () => {
         return;
       }
       AppStorage.setActiveUserUid(fbUser.uid);
+      const wsStatus = await CloudSyncService.fetchWorkspacesStatus(fbUser.uid);
       const isMasterFbUser = isMasterOwnerEmail(fbUser.email);
       if (isMasterFbUser) {
         AppStorage.seedMasterAccountDefaults(fbUser.uid);
         setIsOwner(true);
         setUserPlan('pro_lifetime');
-        setIsOnboardingActive(false);
-        saveWorkspaceContext({
-          type: 'CORPORATE',
-          organizationName: 'ESCORP I.D.S.',
-          role: 'ADMIN',
-        });
+        if (wsStatus.corporate !== 'closed') {
+          setIsOnboardingActive(false);
+          saveWorkspaceContext({
+            type: 'CORPORATE',
+            organizationName: 'ESCORP I.D.S.',
+            role: 'ADMIN',
+          });
+        } else if (wsStatus.personal !== 'closed') {
+          setIsOnboardingActive(false);
+          saveWorkspaceContext({ type: 'PERSONAL' });
+        } else {
+          setIsEnvironmentSelected(false);
+          setIsOnboardingActive(false);
+        }
+      } else {
+        const activeKey = context.type === 'CORPORATE' ? 'corporate' : 'personal';
+        if (wsStatus[activeKey] === 'closed') {
+          if (wsStatus.personal !== 'closed') {
+            saveWorkspaceContext({ type: 'PERSONAL' });
+          } else if (wsStatus.corporate !== 'closed') {
+            saveWorkspaceContext({ type: 'CORPORATE' });
+          } else {
+            setIsEnvironmentSelected(false);
+          }
+        }
       }
       setCurrentUser((prev) => {
         if (prev?.uid && prev.uid !== fbUser.uid) {
@@ -520,11 +540,29 @@ export const App: React.FC = () => {
     };
     window.addEventListener('opensketch:cloud-synced', onCloudSynced);
     window.addEventListener('opensketch:cloud-sync-error', onCloudSyncError);
+    const onWorkspacesStatusChanged = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ status?: { personal: string; corporate: string } }>).detail;
+      const st = detail?.status;
+      if (!st) return;
+      const activeKey = context.type === 'CORPORATE' ? 'corporate' : 'personal';
+      if (st[activeKey] === 'closed') {
+        const otherType = context.type === 'CORPORATE' ? 'PERSONAL' : 'CORPORATE';
+        const otherKey = otherType === 'CORPORATE' ? 'corporate' : 'personal';
+        if (st[otherKey] !== 'closed') {
+          saveWorkspaceContext({ type: otherType });
+          setActiveModule('inicio');
+        } else {
+          setIsEnvironmentSelected(false);
+        }
+      }
+    };
+    window.addEventListener('opensketch:workspaces-status-changed', onWorkspacesStatusChanged);
     return () => {
       window.removeEventListener('opensketch:cloud-synced', onCloudSynced);
       window.removeEventListener('opensketch:cloud-sync-error', onCloudSyncError);
+      window.removeEventListener('opensketch:workspaces-status-changed', onWorkspacesStatusChanged);
     };
-  }, []);
+  }, [context.type]);
 
   const saveWorkspaceContext = (ctx: WorkspaceContext) => {
     const validated = validateAndParseWorkspaceContext(JSON.stringify(ctx));
@@ -628,7 +666,15 @@ export const App: React.FC = () => {
    * - Intercepts first access if onboarding has not been completed for that profile.
    */
   const handleSelectEnvironment = (selectedContext: WorkspaceContext) => {
+    const resolvedUid = currentUser?.uid || getFirebaseAuthClient()?.currentUser?.uid;
+    const isClosed = CloudSyncService.isWorkspaceClosed(resolvedUid, selectedContext.type);
     const masterActive = isMasterOwnerEmail(currentUser?.email) || isOwner;
+    if (isClosed) {
+      saveWorkspaceContext({ type: selectedContext.type });
+      setIsOnboardingActive(true);
+      setActiveModule('inicio');
+      return;
+    }
     if (selectedContext.type === 'CORPORATE') {
       if (masterActive) {
         saveWorkspaceContext({ ...selectedContext, organizationName: 'ESCORP I.D.S.', role: 'ADMIN' });
@@ -651,7 +697,17 @@ export const App: React.FC = () => {
   };
 
   const handleSwitchContext = (newContext: WorkspaceContext) => {
+    const resolvedUid = currentUser?.uid || getFirebaseAuthClient()?.currentUser?.uid;
+    const isClosed = CloudSyncService.isWorkspaceClosed(resolvedUid, newContext.type);
     const masterActive = isMasterOwnerEmail(currentUser?.email) || isOwner;
+    if (isClosed) {
+      saveWorkspaceContext({ type: newContext.type });
+      if (newContext.type === 'PERSONAL' && (activeModule === 'prospeccao' || activeModule === 'equipe')) {
+        setActiveModule('inicio');
+      }
+      setIsOnboardingActive(true);
+      return;
+    }
     if (newContext.type === 'CORPORATE') {
       setPendingContext(newContext);
       setIsTransitioning(true);
@@ -670,13 +726,15 @@ export const App: React.FC = () => {
   };
 
   const handleTransitionOverlayFinished = () => {
+    const resolvedUid = currentUser?.uid || getFirebaseAuthClient()?.currentUser?.uid;
     const masterActive = isMasterOwnerEmail(currentUser?.email) || isOwner;
     const targetCtx = pendingContext || { type: 'CORPORATE' as const };
+    const isClosed = CloudSyncService.isWorkspaceClosed(resolvedUid, targetCtx.type);
     saveWorkspaceContext(targetCtx);
     setPendingContext(null);
     setIsTransitioning(false);
 
-    if (!masterActive && !AppStorage.isOnboardingCompleted(targetCtx.type)) {
+    if (isClosed || (!masterActive && !AppStorage.isOnboardingCompleted(targetCtx.type))) {
       setIsOnboardingActive(true);
     } else {
       setIsOnboardingActive(false);
@@ -686,21 +744,27 @@ export const App: React.FC = () => {
   };
 
   const handleDeactivateCurrentProfile = () => {
+    const resolvedUid = currentUser?.uid || getFirebaseAuthClient()?.currentUser?.uid;
     const currentType = context.type;
     const otherType = currentType === 'CORPORATE' ? 'PERSONAL' : 'CORPORATE';
     const currentLabel = currentType === 'CORPORATE' ? 'Minha Empresa' : 'Meu Trabalho';
     const otherLabel = otherType === 'CORPORATE' ? 'Minha Empresa' : 'Meu Trabalho';
+    const masterActive = isMasterOwnerEmail(currentUser?.email) || isOwner;
 
-    // Limpa os dados locais e onboarding do ambiente atual
+    // Limpa os dados locais e onboarding do ambiente atual e remove da nuvem
     AppStorage.clearEnvironmentData(currentType);
+    void CloudSyncService.deleteWorkspaceFromCloud(resolvedUid, currentType);
 
-    // Verifica se o outro perfil já está ativo e inicializado
-    const isOtherActive = AppStorage.isOnboardingCompleted(otherType);
+    const isOtherClosed = CloudSyncService.isWorkspaceClosed(resolvedUid, otherType);
 
-    if (isOtherActive) {
-      saveWorkspaceContext({ type: otherType });
+    if (!isOtherClosed) {
+      saveWorkspaceContext(
+        otherType === 'CORPORATE' && masterActive
+          ? { type: 'CORPORATE', organizationName: 'ESCORP I.D.S.', role: 'ADMIN' }
+          : { type: otherType }
+      );
       setActiveModule('inicio');
-      setIsOnboardingActive(false);
+      setIsOnboardingActive(!masterActive && !AppStorage.isOnboardingCompleted(otherType));
       showToast(`Perfil ${currentLabel} encerrado. Você está operando agora em ${otherLabel}.`);
     } else {
       localStorage.removeItem('opensketch_environment_selected');
@@ -1119,12 +1183,16 @@ export const App: React.FC = () => {
   }
 
   // 3. Guided Onboarding (Passo 3: Questionário de 2 passos exibido APENAS NO PRIMEIRO ACESSO do perfil, nunca para conta mestre)
-  if (isOnboardingActive && !isOwner && !isMasterOwnerEmail(currentUser?.email)) {
+  const onboardingUid = currentUser?.uid || getFirebaseAuthClient()?.currentUser?.uid;
+  const isCurrentWorkspaceClosed = CloudSyncService.isWorkspaceClosed(onboardingUid, context.type);
+  if (isOnboardingActive && ((!isOwner && !isMasterOwnerEmail(currentUser?.email)) || isCurrentWorkspaceClosed)) {
     return (
       <OnboardingScreen
         context={context}
         userEmail={currentUser.email}
-        onComplete={() => {
+        onComplete={async () => {
+          await CloudSyncService.updateWorkspaceStatus(onboardingUid, context.type, 'active');
+          void CloudSyncService.pushCurrentWorkspaceNow(context.type);
           setIsOnboardingActive(false);
           setIsEnvironmentSelected(true);
           setActiveModule('inicio');

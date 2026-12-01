@@ -34,15 +34,20 @@ service cloud.firestore {
                     );
       allow update: if request.auth != null
                     && request.auth.uid == uid
-                    && resource.data.plan == 'free'
-                    && request.resource.data.planStatus == 'active'
-                    && (!('role' in request.resource.data) || request.resource.data.role == 'user')
-                    && (!('isOwner' in request.resource.data) || request.resource.data.isOwner == false)
-                    && (!('unlimitedQuota' in request.resource.data) || request.resource.data.unlimitedQuota == false)
-                    && request.auth.token.email != null
-                    && request.auth.token.email_verified == true
-                    && exists(/databases/$(database)/documents/pending_subscriptions/$(request.auth.token.email))
-                    && request.resource.data.plan == get(/databases/$(database)/documents/pending_subscriptions/$(request.auth.token.email)).data.plan;
+                    && (
+                      request.resource.data.diff(resource.data).affectedKeys().hasOnly(['workspacesStatus', 'updatedAt'])
+                      || (
+                        resource.data.plan == 'free'
+                        && request.resource.data.planStatus == 'active'
+                        && (!('role' in request.resource.data) || request.resource.data.role == 'user')
+                        && (!('isOwner' in request.resource.data) || request.resource.data.isOwner == false)
+                        && (!('unlimitedQuota' in request.resource.data) || request.resource.data.unlimitedQuota == false)
+                        && request.auth.token.email != null
+                        && request.auth.token.email_verified == true
+                        && exists(/databases/$(database)/documents/pending_subscriptions/$(request.auth.token.email))
+                        && request.resource.data.plan == get(/databases/$(database)/documents/pending_subscriptions/$(request.auth.token.email)).data.plan
+                      )
+                    );
       allow delete: if false;
     }
 
