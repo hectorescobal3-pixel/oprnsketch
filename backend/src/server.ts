@@ -19,6 +19,7 @@ import { PromptSanitizer } from './ai/prompt-sanitizer';
 import { detectChatMode, listAgencyAgentsSummary, selectAgentsForPrompt } from './ai/agency-router';
 import { SecretsVault } from './security/secrets-vault';
 import { handleServerError } from './security/error-handler';
+import { maskEmail, toAdDTO, toClientDTO, toSessionUserDTO, toUserPlanDTO } from './security/response-dtos';
 import {
   AiQuotaGuard,
   AI_RATE_LIMIT_PER_DAY,
@@ -564,7 +565,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
 
   app.get('/api/auth/session', { preHandler: [authGuard.authenticate.bind(authGuard)] }, async (req, reply) => {
     const user = (req as any).userSession;
-    return reply.send({ user: SecretsVault.redactSensitiveData(user) });
+    return reply.send({ user: toSessionUserDTO(user) });
   });
 
   app.post('/api/auth/logout', async (req, reply) => {
@@ -583,7 +584,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
   app.get('/api/clients', { preHandler: [authGuard.authenticate.bind(authGuard)] }, async (req, reply) => {
     const context = extractContext(req);
     const clients = await repository.listClients(context);
-    return reply.send({ clients });
+    return reply.send({ clients: clients.map(toClientDTO) });
   });
 
   app.post('/api/clients', { preHandler: [authGuard.authenticate.bind(authGuard)] }, async (req, reply) => {
@@ -610,7 +611,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
       lastInvoiceDate: body.lastInvoiceDate || new Date().toISOString().slice(0, 10),
     });
 
-    return reply.status(201).send({ client });
+    return reply.status(201).send({ client: toClientDTO(client) });
   });
 
   app.put('/api/clients/:id', { preHandler: [authGuard.authenticate.bind(authGuard)] }, async (req, reply) => {
@@ -622,7 +623,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
     if (body.notes) PromptSanitizer.validateSafeInput(body.notes);
 
     const updated = await repository.updateClient(context, id, body);
-    return reply.send({ client: updated });
+    return reply.send({ client: toClientDTO(updated) });
   });
 
   app.delete('/api/clients/:id', { preHandler: [authGuard.authenticate.bind(authGuard)] }, async (req, reply) => {
@@ -639,7 +640,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
   app.get('/api/ads', { preHandler: [authGuard.authenticate.bind(authGuard)] }, async (req, reply) => {
     const context = extractContext(req);
     const ads = await repository.listAds(context);
-    return reply.send({ ads });
+    return reply.send({ ads: ads.map(toAdDTO) });
   });
 
   app.post('/api/ads', { preHandler: [authGuard.authenticate.bind(authGuard)] }, async (req, reply) => {
@@ -662,7 +663,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
       aspectRatioLabel: body.aspectRatioLabel || 'Stories / Reels (9:16)',
     });
 
-    return reply.status(201).send({ ad });
+    return reply.status(201).send({ ad: toAdDTO(ad) });
   });
 
   app.delete('/api/ads/:id', { preHandler: [authGuard.authenticate.bind(authGuard)] }, async (req, reply) => {
@@ -1965,7 +1966,7 @@ REGRAS OBRIGATÓRIAS:
       name: typeof body.name === 'string' ? body.name.slice(0, 120) : undefined,
       isOwner: false,
     });
-    return reply.send(record);
+    return reply.send(toUserPlanDTO(record));
   });
 
   app.get('/api/users/me', { preHandler: [requireAuth] }, async (req, reply) => {
@@ -1995,7 +1996,7 @@ REGRAS OBRIGATÓRIAS:
       emailVerified: user.emailVerified === true,
       isOwner: false,
     });
-    return reply.send(record);
+    return reply.send(toUserPlanDTO(record));
   });
 
   app.get('/api/users/me/stream', { preHandler: [requireAuth] }, async (req, reply) => {
@@ -2011,11 +2012,11 @@ REGRAS OBRIGATÓRIAS:
       'Cache-Control': 'no-cache, no-transform',
       Connection: 'keep-alive',
     });
-    reply.raw.write(`data: ${JSON.stringify(initial)}\n\n`);
+    reply.raw.write(`data: ${JSON.stringify(toUserPlanDTO(initial))}\n\n`);
 
     const unsubscribe = pagBankService.subscribeUserPlan(user.userId, (updated) => {
       try {
-        reply.raw.write(`data: ${JSON.stringify(updated)}\n\n`);
+        reply.raw.write(`data: ${JSON.stringify(toUserPlanDTO(updated))}\n\n`);
       } catch {
         // connection closed
       }
@@ -2110,9 +2111,9 @@ REGRAS OBRIGATÓRIAS:
       valid: true,
       status: record.status,
       activationToken: record.activationToken,
-      referenceId: record.referenceId,
-      email: record.email,
-      name: record.name,
+      maskedEmail: maskEmail(record.email),
+
+
       plan: record.plan,
     });
   });
@@ -2149,7 +2150,7 @@ REGRAS OBRIGATÓRIAS:
 
     return reply.send({
       activated: true,
-      userPlan: updatedPlan,
+      userPlan: toUserPlanDTO(updatedPlan),
     });
   });
 
@@ -2248,7 +2249,7 @@ REGRAS OBRIGATÓRIAS:
           plan: rawPlan,
         });
         if (activation.alreadyExisted || processedWebhookRefs.has(referenceId)) {
-          return reply.send({ received: true, idempotent: true, activationToken: activation.activationToken });
+          return reply.send({ received: true, idempotent: true });
         }
         recordProcessedWebhookRef(referenceId);
         const frontendUrl = (process.env.FRONTEND_URL || process.env.APP_URL || 'http://localhost:3000').replace(/\/+$/, '');
@@ -2264,7 +2265,7 @@ REGRAS OBRIGATÓRIAS:
           activationUrl,
         }).catch(() => {});
 
-        return reply.send({ received: true, activationCreated: true, activationToken: activation.activationToken });
+        return reply.send({ received: true });
       }
 
       if (processedWebhookRefs.has(referenceId)) {
@@ -2283,7 +2284,7 @@ REGRAS OBRIGATÓRIAS:
           nextBillingDate: updated.nextBillingDate,
         }).catch(() => {});
       }
-      return reply.send({ received: true, updated });
+      return reply.send({ received: true });
     }
 
     return reply.send({ received: true, ignored: true });

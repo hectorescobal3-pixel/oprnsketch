@@ -46,6 +46,11 @@ export interface AdEntity {
   createdAt: string;
 }
 
+const CLIENT_COLUMNS =
+  'id, user_id, organization_id, context_scope, name, phone, email, document_tax_id, segment, status, notes, total_invoiced, invoices_count, last_invoice_date, created_at';
+const AD_COLUMNS =
+  'id, user_id, organization_id, context_scope, title, format, caption, image_url, status, aspect_ratio_label, created_at';
+
 export class TenantScopedRepository {
   constructor(private readonly runner: TenantContextRunner) {}
 
@@ -63,14 +68,14 @@ export class TenantScopedRepository {
 
       if (context.contextScope === 'PERSONAL') {
         query = `
-          SELECT * FROM clients 
+          SELECT ${CLIENT_COLUMNS} FROM clients 
           WHERE user_id = $1 AND context_scope = 'PERSONAL' AND organization_id IS NULL 
           ORDER BY created_at DESC
         `;
         values = [context.userId];
       } else {
         query = `
-          SELECT * FROM clients 
+          SELECT ${CLIENT_COLUMNS} FROM clients 
           WHERE organization_id = $1 AND context_scope = 'CORPORATE' 
           ORDER BY created_at DESC
         `;
@@ -93,8 +98,8 @@ export class TenantScopedRepository {
       // Direct query with ownership filter
       const query =
         context.contextScope === 'PERSONAL'
-          ? `SELECT * FROM clients WHERE id = $1 AND user_id = $2 AND context_scope = 'PERSONAL' AND organization_id IS NULL`
-          : `SELECT * FROM clients WHERE id = $1 AND organization_id = $2 AND context_scope = 'CORPORATE'`;
+          ? `SELECT ${CLIENT_COLUMNS} FROM clients WHERE id = $1 AND user_id = $2 AND context_scope = 'PERSONAL' AND organization_id IS NULL`
+          : `SELECT ${CLIENT_COLUMNS} FROM clients WHERE id = $1 AND organization_id = $2 AND context_scope = 'CORPORATE'`;
       const values = [clientId, context.contextScope === 'PERSONAL' ? context.userId : context.organizationId];
 
       const result = await client.query(query, values);
@@ -227,8 +232,8 @@ export class TenantScopedRepository {
     return this.runner.runInIsolatedContext(context, async (client: PoolClient) => {
       const query =
         context.contextScope === 'PERSONAL'
-          ? `SELECT * FROM ads WHERE user_id = $1 AND context_scope = 'PERSONAL' AND organization_id IS NULL ORDER BY created_at DESC`
-          : `SELECT * FROM ads WHERE organization_id = $1 AND context_scope = 'CORPORATE' ORDER BY created_at DESC`;
+          ? `SELECT ${AD_COLUMNS} FROM ads WHERE user_id = $1 AND context_scope = 'PERSONAL' AND organization_id IS NULL ORDER BY created_at DESC`
+          : `SELECT ${AD_COLUMNS} FROM ads WHERE organization_id = $1 AND context_scope = 'CORPORATE' ORDER BY created_at DESC`;
       const values = [context.contextScope === 'PERSONAL' ? context.userId : context.organizationId];
 
       const result = await client.query(query, values);

@@ -51,6 +51,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
       if (res.valid) {
         if (res.name) setFullName(res.name);
         if (res.email) setEmail(res.email);
+        const ownerHint = res.maskedEmail ? ` (${res.maskedEmail})` : '';
         setActivationState({
           checked: true,
           valid: true,
@@ -58,7 +59,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
           resolvedToken: res.activationToken || activationToken || undefined,
           notice: `Pagamento confirmado (${
             res.plan === 'pro_lifetime' ? 'Plano Completo Vitalício' : 'Plano Essencial Mensal'
-          }). Defina sua senha abaixo para liberar o acesso imediato.`,
+          })${ownerHint}. Defina sua senha abaixo para liberar o acesso imediato.`,
         });
       } else {
         setActivationState({

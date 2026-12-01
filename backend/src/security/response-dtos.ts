@@ -1,0 +1,65 @@
+import { AdEntity, ClientEntity } from '../modules/repository/tenant-scoped-repository';
+import { AuthenticatedUserSession } from './auth-guard';
+import { UserPlanRecord } from './pagbank-service';
+
+export function toSessionUserDTO(session: AuthenticatedUserSession) {
+  return {
+    id: session.userId,
+    email: session.email,
+    scope: session.scope,
+    organizationId: session.activeOrgId ?? null,
+  };
+}
+
+export function toClientDTO(c: ClientEntity) {
+  return {
+    id: c.id,
+    name: c.name,
+    phone: c.phone ?? '',
+    email: c.email,
+    documentTaxId: c.documentTaxId,
+    segment: c.segment,
+    status: c.status,
+    notes: c.notes ?? '',
+    totalInvoiced: c.totalInvoiced,
+    invoicesCount: c.invoicesCount,
+    lastInvoiceDate: c.lastInvoiceDate,
+    createdAt: c.createdAt,
+  };
+}
+
+export function toAdDTO(a: AdEntity) {
+  return {
+    id: a.id,
+    title: a.title,
+    format: a.format,
+    caption: a.caption ?? '',
+    imageUrl: a.imageUrl ?? '',
+    status: a.status,
+    aspectRatioLabel: a.aspectRatioLabel,
+    createdAt: a.createdAt,
+  };
+}
+
+export function toUserPlanDTO(u: UserPlanRecord) {
+  return {
+    uid: u.uid,
+    email: u.email,
+    name: u.name,
+    role: u.role,
+    isOwner: u.isOwner,
+    plan: u.plan,
+    planStatus: u.planStatus,
+    lifetimeAccess: u.lifetimeAccess,
+    unlimitedQuota: u.unlimitedQuota,
+    updatedAt: u.updatedAt,
+  };
+}
+
+export function maskEmail(email?: string): string {
+  const clean = String(email || '').trim();
+  const [local, domain] = clean.split('@');
+  if (!local || !domain) return '';
+  const visible = local.slice(0, 2);
+  return `${visible}***@${domain}`;
+}

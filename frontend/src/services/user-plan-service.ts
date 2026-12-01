@@ -524,6 +524,7 @@ export async function validatePaidActivation(params: {
 }): Promise<{
   valid: boolean;
   status?: 'pending_signup' | 'completed' | 'not_found';
+  maskedEmail?: string;
   activationToken?: string;
   referenceId?: string;
   email?: string;
