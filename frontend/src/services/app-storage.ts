@@ -12,15 +12,36 @@ export function normalizeWorkspaceEnv(scope?: ScopeType): ActiveWorkspace {
   return 'individual';
 }
 
+export const TAX_REGIME_OPTIONS = [
+  { id: 'informal', label: 'Sem CNPJ / Informal (0%)', rate: 0 },
+  { id: 'mei', label: 'MEI (0%)', rate: 0 },
+  { id: 'simples', label: 'ME / Simples Nacional (6%)', rate: 6 },
+  { id: 'presumido', label: 'Ltda / Lucro Presumido (13,33%)', rate: 13.33 },
+  { id: 'real', label: 'Lucro Real (18,5%)', rate: 18.5 },
+] as const;
+
 export interface UserProfileData {
+  ownerUid?: string;
   fullName: string;
   username: string;
   profession: string;
   segment?: string;
   phone?: string;
   email: string;
+  taxRegime?: string;
+  defaultTaxRate?: number;
+  teamLinkCode?: string;
+  linkedCompany?: {
+    companyUsername: string;
+    companyName: string;
+    code: string;
+    role?: 'colaborador';
+    linkedAt: string;
+  } | null;
   coverImage?: string | null;
   profilePhoto?: string | null;
+  coverUrl?: string | null;
+  avatarUrl?: string | null;
   onboardingCompleted?: boolean;
 }
 
@@ -82,6 +103,32 @@ export interface LibraryDocument {
   description?: string;
   contentDataUrl?: string;
   aiAccessible?: boolean;
+}
+
+export interface TeamSaleRecord {
+  id: string;
+  productName: string;
+  grossAmount: number;
+  commissionRate: number;
+  commissionAmount: number;
+  soldAt: string;
+}
+
+export interface TeamMemberRecord {
+  id: string;
+  ownerUid?: string;
+  companyHandle?: string;
+  name: string;
+  handleOrEmail: string;
+  status: 'ATIVO' | 'VINCULADO';
+  commissionPct: number;
+  goalAmount: number;
+  weeklyGoal?: number;
+  monthlyGoal?: number;
+  yearlyGoal?: number;
+  goalSalesCount?: number;
+  linkedAt: string;
+  sales: TeamSaleRecord[];
 }
 
 export interface B2BLead {
@@ -290,6 +337,58 @@ const DEFAULT_LEADS: B2BLead[] = [];
 
 export class AppStorage {
   private static memoryStore: Map<string, string> = new Map();
+  private static isHydratingFromCloud = false;
+  private static cloudSyncHook: ((uid: string, env: ActiveWorkspace, immediate?: boolean) => void) | null = null;
+
+  public static registerCloudSyncHook(
+    hook: (uid: string, env: ActiveWorkspace, immediate?: boolean) => void
+  ): void {
+    this.cloudSyncHook = hook;
+  }
+
+  public static hydrateWorkspaceFromCloud(uid: string, env: ActiveWorkspace, data: any): void {
+    if (!uid || this.activeUserUid !== uid || !data || typeof data !== 'object') return;
+    this.isHydratingFromCloud = true;
+    try {
+      if (data.perfil && typeof data.perfil === 'object') {
+        this.safeSetItem(this.getKey('perfil', env), JSON.stringify(data.perfil));
+      }
+      if (Array.isArray(data.clientes)) {
+        this.safeSetItem(this.getKey('clientes', env), JSON.stringify(data.clientes));
+      }
+      if (Array.isArray(data.anuncios)) {
+        const localAds = this.getAds(env);
+        const localMap = new Map(localAds.map((a) => [a.id, a]));
+        const mergedAds = data.anuncios.map((a: any) => ({
+          ...a,
+          imageUrl: a.imageUrl || localMap.get(a.id)?.imageUrl,
+        }));
+        this.safeSetItem(this.getKey('anuncios', env), JSON.stringify(mergedAds));
+      }
+      if (data.metas && typeof data.metas === 'object') {
+        this.safeSetItem(this.getKey('metas', env), JSON.stringify(data.metas));
+      }
+      if (Array.isArray(data.biblioteca)) {
+        const localDocs = this.getDocuments(env);
+        const localMap = new Map(localDocs.map((d) => [d.id, d]));
+        const mergedDocs = data.biblioteca.map((d: any) => ({
+          ...d,
+          contentDataUrl: d.contentDataUrl || localMap.get(d.id)?.contentDataUrl,
+        }));
+        this.safeSetItem(this.getKey('biblioteca', env), JSON.stringify(mergedDocs));
+      }
+      if (env === 'empresa') {
+        if (Array.isArray(data.equipe)) {
+          this.safeSetItem(this.getKey('equipe', 'empresa'), JSON.stringify(data.equipe));
+        }
+        if (Array.isArray(data.leads)) {
+          this.safeSetItem(this.getKey('leads', 'CORPORATE'), JSON.stringify(data.leads));
+        }
+      }
+    } finally {
+      this.isHydratingFromCloud = false;
+    }
+  }
 
   public static isQuotaExceededError(err: any): boolean {
     return (
@@ -330,6 +429,16 @@ export class AppStorage {
         throw new Error(friendlyMsg);
       }
       throw err;
+    } finally {
+      if (!this.isHydratingFromCloud && this.activeUserUid !== 'anon' && this.cloudSyncHook) {
+        const indPrefix = `opensketch_${this.activeUserUid}_individual_`;
+        const empPrefix = `opensketch_${this.activeUserUid}_empresa_`;
+        if (key.startsWith(indPrefix)) {
+          this.cloudSyncHook(this.activeUserUid, 'individual', key.endsWith('_perfil'));
+        } else if (key.startsWith(empPrefix)) {
+          this.cloudSyncHook(this.activeUserUid, 'empresa', key.endsWith('_perfil'));
+        }
+      }
     }
   }
 
@@ -456,8 +565,338 @@ export class AppStorage {
   public static saveProfile(scope: ScopeType, profile: UserProfileData): UserProfileData {
     const env = normalizeWorkspaceEnv(scope);
     const key = this.getKey('perfil', env);
-    this.safeSetItem(key, JSON.stringify(profile));
-    return profile;
+    const normalizedCover = profile.coverUrl ?? profile.coverImage ?? null;
+    const normalizedAvatar = profile.avatarUrl ?? profile.profilePhoto ?? null;
+    const payload: UserProfileData = {
+      ...profile,
+      ownerUid: this.activeUserUid,
+      coverImage: normalizedCover,
+      coverUrl: normalizedCover,
+      profilePhoto: normalizedAvatar,
+      avatarUrl: normalizedAvatar,
+    };
+    this.safeSetItem(key, JSON.stringify(payload));
+    return payload;
+  }
+
+  private static getTeamLinksRegistry(): Record<
+    string,
+    { companyUsername: string; companyName: string; ownerUid?: string; code: string; expiresAt: number; updatedAt: string }
+  > {
+    try {
+      const raw = localStorage.getItem('opensketch_team_links_registry');
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  private static normalizeCompanyHandle(raw: string): string {
+    const clean = (raw || '').trim().toLowerCase().replace(/^@+/, '');
+    return clean ? `@${clean}` : '';
+  }
+
+  public static clearCompanyTeamLinkCode(companyUsername?: string): void {
+    const currentCorp = this.getProfile('CORPORATE');
+    const handle = this.normalizeCompanyHandle(companyUsername || currentCorp.username || '');
+    if (handle) {
+      const registry = this.getTeamLinksRegistry();
+      if (registry[handle]) {
+        delete registry[handle];
+        this.safeSetItem('opensketch_team_links_registry', JSON.stringify(registry));
+      }
+    }
+    if (currentCorp.teamLinkCode) {
+      this.saveProfile('CORPORATE', { ...currentCorp, teamLinkCode: undefined });
+    }
+  }
+
+  public static generateCompanyTeamLinkCode(
+    companyUsername?: string,
+    companyName?: string
+  ): { code: string; expiresAt: number } {
+    const currentCorp = this.getProfile('CORPORATE');
+    const handle = this.normalizeCompanyHandle(companyUsername || currentCorp.username || '@escorpids');
+    const cleanName = (companyName || currentCorp.fullName || 'Minha Empresa').trim();
+
+    // Alfabeto inequívoco (sem 0, O, 1, I) com exatamente 8 caracteres via Web Crypto API
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    const randomBytes = new Uint32Array(8);
+    if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+      window.crypto.getRandomValues(randomBytes);
+    } else {
+      throw new Error('CRYPTO_UNAVAILABLE');
+    }
+    let newCode = '';
+    for (let i = 0; i < 8; i++) {
+      newCode += alphabet[randomBytes[i] % alphabet.length];
+    }
+
+    const expiresAt = Date.now() + 60_000;
+    const registry = this.getTeamLinksRegistry();
+    if (handle) {
+      registry[handle] = {
+        companyUsername: handle,
+        companyName: cleanName,
+        ownerUid: this.activeUserUid,
+        code: newCode,
+        expiresAt,
+        updatedAt: new Date().toISOString(),
+      };
+      this.safeSetItem('opensketch_team_links_registry', JSON.stringify(registry));
+    }
+
+    return { code: newCode, expiresAt };
+  }
+
+  public static linkPersonalToCompany(
+    companyUsername: string,
+    code: string
+  ): { ok: boolean; companyName?: string; message: string } {
+    const guardKey = `opensketch_${this.activeUserUid}_team_link_guard`;
+    const now = Date.now();
+    let guardState = { failures: 0, lockedUntil: 0 };
+    try {
+      const rawGuard = localStorage.getItem(guardKey);
+      if (rawGuard) {
+        const parsed = JSON.parse(rawGuard);
+        if (parsed && typeof parsed === 'object') {
+          guardState = {
+            failures: Number(parsed.failures) || 0,
+            lockedUntil: Number(parsed.lockedUntil) || 0,
+          };
+        }
+      }
+    } catch {}
+
+    if (guardState.lockedUntil > now) {
+      const waitSec = Math.ceil((guardState.lockedUntil - now) / 1000);
+      return {
+        ok: false,
+        message: `Muitas tentativas inválidas. Aguarde ${Math.ceil(waitSec / 60)} min para tentar novamente.`,
+      };
+    }
+
+    const normalizedHandle = this.normalizeCompanyHandle(companyUsername);
+    const normalizedCode = (code || '').trim().toUpperCase();
+
+    const registerFailure = (msg: string) => {
+      const nextFailures = guardState.failures + 1;
+      const lockedUntil = nextFailures >= 3 ? now + 5 * 60 * 1000 : 0;
+      this.safeSetItem(
+        guardKey,
+        JSON.stringify({
+          failures: nextFailures >= 3 ? 0 : nextFailures,
+          lockedUntil,
+        })
+      );
+      return {
+        ok: false,
+        message: lockedUntil > 0
+          ? '3 tentativas falhas consecutivas. Vínculo bloqueado por 5 minutos por segurança.'
+          : msg,
+      };
+    };
+
+    if (!normalizedHandle || !/^[A-Z0-9]{8}$/.test(normalizedCode)) {
+      return registerFailure('Código ou @ da Empresa inválido.');
+    }
+
+    const registry = this.getTeamLinksRegistry();
+    const regEntry = registry[normalizedHandle];
+
+    if (!regEntry || regEntry.code !== normalizedCode || now >= Number(regEntry.expiresAt || 0)) {
+      if (regEntry && now >= Number(regEntry.expiresAt || 0)) {
+        delete registry[normalizedHandle];
+        this.safeSetItem('opensketch_team_links_registry', JSON.stringify(registry));
+      }
+      return registerFailure('Código ou @ da Empresa inválido ou expirado.');
+    }
+
+    // Uso único (Burn-on-Use): invalida e destrói imediatamente após validação
+    const targetOwnerUid = regEntry.ownerUid || this.activeUserUid;
+    const resolvedName = regEntry.companyName || normalizedHandle;
+    delete registry[normalizedHandle];
+    this.safeSetItem('opensketch_team_links_registry', JSON.stringify(registry));
+    try {
+      localStorage.removeItem(guardKey);
+    } catch {}
+
+    // Isolamento estrito: concede exclusivamente role 'colaborador' em PERSONAL (Meu Trabalho)
+    const personalProfile = this.getProfile('PERSONAL');
+    this.saveProfile('PERSONAL', {
+      ...personalProfile,
+      linkedCompany: {
+        companyUsername: normalizedHandle,
+        companyName: resolvedName,
+        code: normalizedCode,
+        role: 'colaborador',
+        linkedAt: new Date().toISOString(),
+      },
+    });
+
+    // Registra o colaborador no escopo da empresa dona do código (sem vazar dados de outros gestores)
+    const corpTeamKey = `opensketch_${targetOwnerUid}_empresa_equipe`;
+    let existingMembers: TeamMemberRecord[] = [];
+    try {
+      const raw = localStorage.getItem(corpTeamKey);
+      existingMembers = raw ? (JSON.parse(raw) as TeamMemberRecord[]) : [];
+      if (!Array.isArray(existingMembers)) existingMembers = [];
+    } catch {
+      existingMembers = [];
+    }
+
+    const collabName = (personalProfile.fullName || 'Colaborador').trim();
+    const collabHandle = (personalProfile.username || personalProfile.email || '@colaborador').trim();
+    const existingIdx = existingMembers.findIndex(
+      (m) => m.handleOrEmail.toLowerCase() === collabHandle.toLowerCase()
+    );
+    if (existingIdx >= 0) {
+      existingMembers[existingIdx] = {
+        ...existingMembers[existingIdx],
+        ownerUid: targetOwnerUid,
+        companyHandle: normalizedHandle,
+        name: collabName,
+        status: 'VINCULADO',
+      };
+    } else {
+      existingMembers.unshift({
+        id: `MEM-${Date.now()}`,
+        ownerUid: targetOwnerUid,
+        companyHandle: normalizedHandle,
+        name: collabName,
+        handleOrEmail: collabHandle,
+        status: 'VINCULADO',
+        commissionPct: 20,
+        goalAmount: 2000,
+        linkedAt: new Date().toISOString(),
+        sales: [],
+      });
+    }
+    this.safeSetItem(corpTeamKey, JSON.stringify(existingMembers));
+
+    return {
+      ok: true,
+      companyName: resolvedName,
+      message: `✓ Conta vinculada como colaborador em ${resolvedName} (${normalizedHandle})!`,
+    };
+  }
+
+  public static getTeamMembers(): TeamMemberRecord[] {
+    const key = this.getKey('equipe', 'empresa');
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      // Proteção anti-IDOR: garante que apenas registros pertencentes ao UID ativo sejam retornados
+      return parsed.filter((m: TeamMemberRecord) => !m.ownerUid || m.ownerUid === this.activeUserUid);
+    } catch {
+      return [];
+    }
+  }
+
+  public static saveTeamMembers(members: TeamMemberRecord[]): TeamMemberRecord[] {
+    const key = this.getKey('equipe', 'empresa');
+    const scoped = members
+      .filter((m) => !m.ownerUid || m.ownerUid === this.activeUserUid)
+      .map((m) => ({ ...m, ownerUid: m.ownerUid || this.activeUserUid }));
+    this.safeSetItem(key, JSON.stringify(scoped));
+    return scoped;
+  }
+
+  public static addTeamMember(params: {
+    name: string;
+    handleOrEmail: string;
+    goalAmount?: number;
+    commissionPct?: number;
+  }): TeamMemberRecord[] {
+    const members = this.getTeamMembers();
+    const corp = this.getProfile('CORPORATE');
+    const newMember: TeamMemberRecord = {
+      id: `MEM-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      ownerUid: this.activeUserUid,
+      companyHandle: this.normalizeCompanyHandle(corp.username || ''),
+      name: params.name.trim(),
+      handleOrEmail: params.handleOrEmail.trim(),
+      status: 'ATIVO',
+      commissionPct: Math.max(0, Math.min(100, params.commissionPct ?? 20)),
+      goalAmount: Math.max(0, params.goalAmount ?? 2000),
+      linkedAt: new Date().toISOString(),
+      sales: [],
+    };
+    return this.saveTeamMembers([newMember, ...members]);
+  }
+
+  public static updateTeamMemberGoal(
+    memberId: string,
+    goalAmount: number,
+    commissionPct: number,
+    goalSalesCount?: number,
+    periodKey?: 'week' | 'month' | 'year'
+  ): TeamMemberRecord[] {
+    const cleanGoal = Math.max(0, goalAmount);
+    const members = this.getTeamMembers().map((m) => {
+      if (m.id !== memberId || (m.ownerUid && m.ownerUid !== this.activeUserUid)) return m;
+      return {
+        ...m,
+        goalAmount: periodKey === 'month' || !periodKey ? cleanGoal : m.goalAmount,
+        weeklyGoal: periodKey === 'week' ? cleanGoal : m.weeklyGoal,
+        monthlyGoal: periodKey === 'month' ? cleanGoal : m.monthlyGoal,
+        yearlyGoal: periodKey === 'year' ? cleanGoal : m.yearlyGoal,
+        commissionPct: Math.max(0, Math.min(100, commissionPct)),
+        goalSalesCount: typeof goalSalesCount === 'number' ? Math.max(0, goalSalesCount) : m.goalSalesCount,
+      };
+    });
+    return this.saveTeamMembers(members);
+  }
+
+  public static addTeamMemberSale(
+    memberId: string,
+    sale: { productName: string; grossAmount: number; commissionRate?: number; soldAt?: string }
+  ): TeamMemberRecord[] {
+    const members = this.getTeamMembers().map((m) => {
+      if (m.id !== memberId || (m.ownerUid && m.ownerUid !== this.activeUserUid)) return m;
+      const rate = typeof sale.commissionRate === 'number' ? sale.commissionRate : m.commissionPct;
+      const gross = Math.max(0, sale.grossAmount);
+      const commissionAmount = Number(((gross * rate) / 100).toFixed(2));
+      const newSale: TeamSaleRecord = {
+        id: `SALE-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        productName: sale.productName.trim() || 'Plano / Serviço',
+        grossAmount: gross,
+        commissionRate: rate,
+        commissionAmount,
+        soldAt: sale.soldAt || new Date().toISOString(),
+      };
+      return {
+        ...m,
+        sales: [newSale, ...m.sales],
+      };
+    });
+    return this.saveTeamMembers(members);
+  }
+
+  public static removeTeamMemberSale(memberId: string, saleId: string): TeamMemberRecord[] {
+    const members = this.getTeamMembers().map((m) =>
+      m.id === memberId && (!m.ownerUid || m.ownerUid === this.activeUserUid)
+        ? { ...m, sales: m.sales.filter((s) => s.id !== saleId) }
+        : m
+    );
+    return this.saveTeamMembers(members);
+  }
+
+  public static clearTeamMemberSales(memberId: string, saleIds?: string[]): TeamMemberRecord[] {
+    const idSet = saleIds ? new Set(saleIds) : null;
+    const members = this.getTeamMembers().map((m) => {
+      if (m.id !== memberId || (m.ownerUid && m.ownerUid !== this.activeUserUid)) return m;
+      return {
+        ...m,
+        sales: idSet ? m.sales.filter((s) => !idSet.has(s.id)) : [],
+      };
+    });
+    return this.saveTeamMembers(members);
   }
 
   public static completeOnboarding(
@@ -477,9 +916,75 @@ export class AppStorage {
     return this.saveProfile(scope, updated);
   }
 
+  public static seedMasterAccountDefaults(uid?: string): void {
+    if (uid && uid !== 'anon') {
+      this.setActiveUserUid(uid);
+    }
+    const masterBase: Omit<UserProfileData, 'fullName' | 'username'> = {
+      profession: 'Tecnologia & Software',
+      segment: 'SaaS & Sistemas sob Medida',
+      taxRegime: 'informal',
+      defaultTaxRate: 0,
+      phone: '(92) 98585-8661',
+      email: 'escorpsystems@gmail.com',
+      onboardingCompleted: true,
+    };
+
+    const existingCorp = this.getProfile('CORPORATE');
+    this.saveProfile('CORPORATE', {
+      ...existingCorp,
+      ...masterBase,
+      fullName: 'ESCORP I.D.S.',
+      username: '@escorpids',
+      coverImage: existingCorp.coverUrl || existingCorp.coverImage || null,
+      coverUrl: existingCorp.coverUrl || existingCorp.coverImage || null,
+      profilePhoto: existingCorp.avatarUrl || existingCorp.profilePhoto || null,
+      avatarUrl: existingCorp.avatarUrl || existingCorp.profilePhoto || null,
+    });
+
+    const existingPersonal = this.getProfile('PERSONAL');
+    this.saveProfile('PERSONAL', {
+      ...existingPersonal,
+      ...masterBase,
+      fullName: existingPersonal.fullName?.trim() || 'ESCORP I.D.S.',
+      username: existingPersonal.username?.trim() || '@escorpids',
+      coverImage: existingPersonal.coverUrl || existingPersonal.coverImage || null,
+      coverUrl: existingPersonal.coverUrl || existingPersonal.coverImage || null,
+      profilePhoto: existingPersonal.avatarUrl || existingPersonal.profilePhoto || null,
+      avatarUrl: existingPersonal.avatarUrl || existingPersonal.profilePhoto || null,
+    });
+
+    try {
+      localStorage.setItem(
+        'opensketch_owner_state',
+        JSON.stringify({
+          plan: 'pro_lifetime',
+          isOwner: true,
+          role: 'owner',
+          lifetimeAccess: true,
+          unlimitedQuota: true,
+          isLifetime: true,
+        })
+      );
+    } catch {}
+  }
+
   public static isOnboardingCompleted(scope?: ScopeType): boolean {
+    try {
+      const rawUser = localStorage.getItem('opensketch_current_user');
+      if (rawUser) {
+        const parsed = JSON.parse(rawUser);
+        if (String(parsed?.email || '').trim().toLowerCase() === 'escorpsystems@gmail.com') {
+          return true;
+        }
+      }
+    } catch {}
     const profile = this.getProfile(scope);
-    return Boolean(profile.onboardingCompleted && profile.profession && profile.profession.trim().length > 0);
+    return Boolean(
+      profile.onboardingCompleted ||
+        (profile.profession && profile.profession.trim().length > 0) ||
+        (profile.segment && profile.segment.trim().length > 0)
+    );
   }
 
   public static clearEnvironmentData(scope: ScopeType): void {

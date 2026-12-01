@@ -46,6 +46,12 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Workspaces do usuário ("Meu Trabalho" = individual, "Minha Empresa" = empresa):
+    // Leitura e escrita estritamente isoladas ao próprio uid autenticado.
+    match /users/{uid}/workspaces/{workspaceId} {
+      allow read, write: if request.auth != null && request.auth.uid == uid;
+    }
+
     // Franquia mensal de IA: somente leitura pelo próprio usuário autenticado.
     // Toda escrita/incremento atômico é exclusiva do backend via Admin/ADC.
     match /usage/{uid} {

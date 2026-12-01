@@ -32,6 +32,7 @@ import {
   subscribeFirebaseAuthState,
   syncWorkspaceSummaryToFirestore,
 } from './services/firebase-client';
+import { CloudSyncService } from './services/cloud-sync-service';
 
 // Import Native Independent Views for each Module (Eliminating all generic placeholders)
 import { ClientesView } from './views/ClientesView';
@@ -439,7 +440,20 @@ export const App: React.FC = () => {
         return resolved;
       });
     }, currentUser.email);
-    return () => unsubscribe();
+
+    let stopWorkspaceSync: (() => void) | null = null;
+    if (resolvedUid) {
+      AppStorage.registerCloudSyncHook((uid, env, immediate) => {
+        CloudSyncService.schedulePush(uid, env, immediate);
+      });
+      void CloudSyncService.pullAllWorkspaces(resolvedUid);
+      stopWorkspaceSync = CloudSyncService.startRealtimeSync(resolvedUid);
+    }
+
+    return () => {
+      unsubscribe();
+      stopWorkspaceSync?.();
+    };
   }, [currentUser?.uid, currentUser?.email]);
 
   const saveUserSession = (user: { uid?: string; email: string; name: string } | null) => {
@@ -492,6 +506,26 @@ export const App: React.FC = () => {
     }
   });
 
+  const [cloudSyncVersion, setCloudSyncVersion] = useState<number>(0);
+
+  useEffect(() => {
+    const onCloudSynced = () => {
+      setCloudSyncVersion((v) => v + 1);
+    };
+    const onCloudSyncError = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ message?: string }>).detail;
+      if (detail?.message) {
+        showToast(detail.message);
+      }
+    };
+    window.addEventListener('opensketch:cloud-synced', onCloudSynced);
+    window.addEventListener('opensketch:cloud-sync-error', onCloudSyncError);
+    return () => {
+      window.removeEventListener('opensketch:cloud-synced', onCloudSynced);
+      window.removeEventListener('opensketch:cloud-sync-error', onCloudSyncError);
+    };
+  }, []);
+
   const saveWorkspaceContext = (ctx: WorkspaceContext) => {
     const validated = validateAndParseWorkspaceContext(JSON.stringify(ctx));
     setContext(validated);
@@ -499,6 +533,13 @@ export const App: React.FC = () => {
     localStorage.setItem('opensketch_environment_selected', 'true');
     setIsEnvironmentSelected(true);
     setChatResetKey((k) => k + 1);
+    const resolvedUid = currentUser?.uid || getFirebaseAuthClient()?.currentUser?.uid;
+    if (resolvedUid) {
+      void CloudSyncService.pullWorkspaceFromCloud(
+        resolvedUid,
+        validated.type === 'CORPORATE' ? 'empresa' : 'individual'
+      );
+    }
   };
 
   // 4. Navigation & Transition State
@@ -1169,6 +1210,7 @@ export const App: React.FC = () => {
               credentials: 'include',
             }).catch(() => {});
           }
+          CloudSyncService.stopRealtimeSync();
           signOutFirebase();
           AppStorage.clearAllLocalSessionData();
           AppStorage.setActiveUserUid('anon');
@@ -1287,7 +1329,7 @@ export const App: React.FC = () => {
 
           {/* Column 2: Expansive Right Dynamic Work Area (100% on Mobile) */}
           <main style={{ flex: 1, display: 'flex', overflow: 'hidden', backgroundColor: '#121417', width: '100%' }}>
-            {renderActiveModuleView()}
+            <React.Fragment key={cloudSyncVersion}>{renderActiveModuleView()}</React.Fragment>
           </main>
         </div>
       )}

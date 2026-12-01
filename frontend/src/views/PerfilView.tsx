@@ -101,8 +101,9 @@ export const PerfilView: React.FC<PerfilViewProps> = ({
     try {
       const compressed = await compressImage(file, 1200, 400, 0.8);
       setCoverImage(compressed);
-      localStorage.setItem('opensketch_profile_cover', compressed);
-      showToast('Imagem de capa atualizada com sucesso!');
+      const current = AppStorage.getProfile('PERSONAL');
+      AppStorage.saveProfile('PERSONAL', { ...current, coverImage: compressed, coverUrl: compressed });
+      showToast('Imagem de capa atualizada e sincronizada na nuvem!');
     } catch {
       alert('Não foi possível carregar a imagem de capa. Tente outra foto.');
     }
@@ -116,8 +117,9 @@ export const PerfilView: React.FC<PerfilViewProps> = ({
     try {
       const compressed = await compressImage(file, 300, 300, 0.85);
       setProfilePhoto(compressed);
-      localStorage.setItem('opensketch_profile_photo', compressed);
-      showToast('Foto de perfil atualizada com sucesso!');
+      const current = AppStorage.getProfile('PERSONAL');
+      AppStorage.saveProfile('PERSONAL', { ...current, profilePhoto: compressed, avatarUrl: compressed });
+      showToast('Foto de perfil atualizada e sincronizada na nuvem!');
     } catch {
       alert('Não foi possível carregar a foto de perfil. Tente outra imagem.');
     }
@@ -126,11 +128,15 @@ export const PerfilView: React.FC<PerfilViewProps> = ({
   // Save personal fields
   const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
-    localStorage.setItem('opensketch_profile_name', fullName.trim());
-    localStorage.setItem('opensketch_profile_username', username.trim());
-    localStorage.setItem('opensketch_profile_profession', profession.trim());
-    localStorage.setItem('opensketch_profile_email', email.trim());
-    showToast('✓ Seus dados de perfil foram salvos com sucesso!');
+    const current = AppStorage.getProfile('PERSONAL');
+    AppStorage.saveProfile('PERSONAL', {
+      ...current,
+      fullName: fullName.trim(),
+      username: username.trim(),
+      profession: profession.trim(),
+      email: email.trim(),
+    });
+    showToast('✓ Seus dados de perfil foram salvos e sincronizados na nuvem!');
   };
 
   // "Baixar meus dados" - downloads real data from all modules in a clean human-readable HTML format
