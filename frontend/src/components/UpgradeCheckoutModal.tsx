@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { createPagBankCheckout, SubscriptionPlan } from '../services/user-plan-service';
+import { encryptCardWithPagBankSdk } from '../services/pagbank-sdk';
 import { PixPaymentModal, PixPaymentData } from './PixPaymentModal';
+import { asErrorLike } from '../utils/safe-log';
 
 interface UpgradeCheckoutModalProps {
   isOpen: boolean;
@@ -22,6 +24,13 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
   const [loadingPlan, setLoadingPlan] = useState<'essential_monthly' | 'pro_lifetime' | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [pixData, setPixData] = useState<PixPaymentData | null>(null);
+  const [paymentMethod, setPaymentMethod] = useState<'PIX' | 'CREDIT_CARD'>('PIX');
+  const [cardHolder, setCardHolder] = useState('');
+  const [cardNumber, setCardNumber] = useState('');
+  const [cardExpMonth, setCardExpMonth] = useState('');
+  const [cardExpYear, setCardExpYear] = useState('');
+  const [cardCvv, setCardCvv] = useState('');
+  const [installments, setInstallments] = useState(1);
 
   useEffect(() => {
     if (!isOpen) {
@@ -37,8 +46,39 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
     setStatusMessage(null);
     setPixData(null);
     try {
-      const result = await createPagBankCheckout(plan, userName);
-      if (result.pixCopyPaste) {
+      let result;
+      if (paymentMethod === 'CREDIT_CARD') {
+        if (!cardHolder.trim() || !cardNumber.trim() || !cardExpMonth.trim() || !cardExpYear.trim() || !cardCvv.trim()) {
+          setStatusMessage('Preencha todos os dados do cartão de crédito para continuar.');
+          setLoadingPlan(null);
+          return;
+        }
+        const encrypted = encryptCardWithPagBankSdk({
+          holder: cardHolder,
+          number: cardNumber,
+          expMonth: cardExpMonth,
+          expYear: cardExpYear,
+          securityCode: cardCvv,
+        });
+        result = await createPagBankCheckout(plan, userName, {
+          paymentMethod: 'CREDIT_CARD',
+          encryptedCard: encrypted.encryptedCard,
+          cardHolderName: encrypted.holderName,
+          installments,
+        });
+        setCardNumber('');
+        setCardCvv('');
+      } else {
+        result = await createPagBankCheckout(plan, userName, { paymentMethod: 'PIX' });
+      }
+      if (result.mode === 'pagbank_card') {
+        const st = String(result.chargeStatus || '').toUpperCase();
+        setStatusMessage(
+          st === 'PAID' || st === 'AUTHORIZED'
+            ? '✓ Pagamento no Cartão de Crédito aprovado! Seus módulos estão sendo liberados.'
+            : `Cobrança registrada (${st || 'EM PROCESSAMENTO'}). Aguardando confirmação do PagBank.`
+        );
+      } else if (result.pixCopyPaste) {
         setPixData({
           plan: result.plan,
           amountCents: result.amountCents,
@@ -59,7 +99,8 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
             'Não foi possível gerar a cobrança PIX no PagBank. Tente novamente em instantes.'
         );
       }
-    } catch (err: any) {
+    } catch (rawErr: unknown) {
+      const err = asErrorLike(rawErr);
       setStatusMessage(err?.message || 'Erro ao iniciar checkout PagBank.');
     } finally {
       setLoadingPlan(null);
@@ -144,6 +185,110 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
             }}
           >
             <div>{statusMessage}</div>
+          </div>
+        )}
+
+        <div style={{ display: 'flex', gap: '8px', marginBottom: '16px', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            onClick={() => setPaymentMethod('PIX')}
+            style={{
+              padding: '8px 14px',
+              borderRadius: '8px',
+              border: paymentMethod === 'PIX' ? '1px solid #10B981' : '1px solid #2A2F38',
+              backgroundColor: paymentMethod === 'PIX' ? 'rgba(16, 185, 129, 0.14)' : '#090B0E',
+              color: '#F8FAFC',
+              fontSize: '12.5px',
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            PIX (Aprovação Imediata)
+          </button>
+          <button
+            type="button"
+            onClick={() => setPaymentMethod('CREDIT_CARD')}
+            style={{
+              padding: '8px 14px',
+              borderRadius: '8px',
+              border: paymentMethod === 'CREDIT_CARD' ? '1px solid #4A7296' : '1px solid #2A2F38',
+              backgroundColor: paymentMethod === 'CREDIT_CARD' ? 'rgba(74, 114, 150, 0.2)' : '#090B0E',
+              color: '#F8FAFC',
+              fontSize: '12.5px',
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            Cartão de Crédito (SDK Criptografado)
+          </button>
+        </div>
+
+        {paymentMethod === 'CREDIT_CARD' && (
+          <div
+            style={{
+              marginBottom: '18px',
+              padding: '14px',
+              borderRadius: '12px',
+              backgroundColor: '#090B0E',
+              border: '1px solid #2A2F38',
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
+              gap: '10px',
+            }}
+          >
+            <input
+              type="text"
+              placeholder="Nome impresso no cartão"
+              value={cardHolder}
+              onChange={(e) => setCardHolder(e.target.value)}
+              style={{ padding: '9px 11px', borderRadius: '8px', border: '1px solid #2A2F38', backgroundColor: '#11151C', color: '#F8FAFC', fontSize: '13px' }}
+            />
+            <input
+              type="text"
+              inputMode="numeric"
+              placeholder="Número do cartão"
+              value={cardNumber}
+              onChange={(e) => setCardNumber(e.target.value)}
+              style={{ padding: '9px 11px', borderRadius: '8px', border: '1px solid #2A2F38', backgroundColor: '#11151C', color: '#F8FAFC', fontSize: '13px' }}
+            />
+            <div style={{ display: 'flex', gap: '8px' }}>
+              <input
+                type="text"
+                inputMode="numeric"
+                placeholder="MM"
+                maxLength={2}
+                value={cardExpMonth}
+                onChange={(e) => setCardExpMonth(e.target.value)}
+                style={{ width: '56px', padding: '9px 10px', borderRadius: '8px', border: '1px solid #2A2F38', backgroundColor: '#11151C', color: '#F8FAFC', fontSize: '13px' }}
+              />
+              <input
+                type="text"
+                inputMode="numeric"
+                placeholder="AAAA"
+                maxLength={4}
+                value={cardExpYear}
+                onChange={(e) => setCardExpYear(e.target.value)}
+                style={{ width: '74px', padding: '9px 10px', borderRadius: '8px', border: '1px solid #2A2F38', backgroundColor: '#11151C', color: '#F8FAFC', fontSize: '13px' }}
+              />
+              <input
+                type="password"
+                inputMode="numeric"
+                placeholder="CVV"
+                maxLength={4}
+                value={cardCvv}
+                onChange={(e) => setCardCvv(e.target.value)}
+                style={{ width: '68px', padding: '9px 10px', borderRadius: '8px', border: '1px solid #2A2F38', backgroundColor: '#11151C', color: '#F8FAFC', fontSize: '13px' }}
+              />
+            </div>
+            <select
+              value={installments}
+              onChange={(e) => setInstallments(Number(e.target.value) || 1)}
+              style={{ padding: '9px 11px', borderRadius: '8px', border: '1px solid #2A2F38', backgroundColor: '#11151C', color: '#F8FAFC', fontSize: '13px' }}
+            >
+              <option value={1}>1x sem juros</option>
+              <option value={2}>2x</option>
+              <option value={3}>3x</option>
+            </select>
           </div>
         )}
 

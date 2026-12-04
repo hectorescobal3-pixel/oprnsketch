@@ -5,6 +5,7 @@ import { sanitizePlainText, sanitizeEmail, sanitizePhone } from '../security/san
 import { formatCpfCnpj, sanitizeCpfCnpj, validateCpfCnpj } from '../security/cpf-cnpj-validator';
 import { getCurrentFirebaseIdToken } from '../services/firebase-client';
 import { getApiBaseUrl } from '../services/user-plan-service';
+import { useToast } from '../hooks/useToast';
 
 interface ClientesViewProps {
   context: WorkspaceContext;
@@ -14,6 +15,7 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
   const isCorporate = context.type === 'CORPORATE';
   const [clients, setClients] = useState<ClientRecord[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
+  const { toastMessage, showToast } = useToast(3500);
 
   // Modal State for New / Edit Client & View Full Card
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -211,7 +213,7 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
     e.preventDefault();
     const cleanName = sanitizePlainText(formName);
     if (!cleanName) {
-      alert('Por favor, informe o Nome ou Razão Social do cliente.');
+      showToast('Por favor, informe o Nome ou Razão Social do cliente.');
       return;
     }
 
@@ -263,6 +265,26 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
 
   return (
     <div className="responsive-view-container" style={{ flex: 1, padding: '32px 36px', overflowY: 'auto', boxSizing: 'border-box' }}>
+      {toastMessage && (
+        <div
+          style={{
+            position: 'fixed',
+            bottom: '28px',
+            right: '28px',
+            backgroundColor: '#1E252F',
+            color: '#E5E7EB',
+            border: '1px solid #3A4656',
+            borderRadius: '10px',
+            padding: '12px 18px',
+            fontSize: '13px',
+            fontWeight: 600,
+            zIndex: 4000,
+            boxShadow: '0 8px 24px rgba(0, 0, 0, 0.45)',
+          }}
+        >
+          {toastMessage}
+        </div>
+      )}
       {/* Header amigável e despoluído */}
       <div
         style={{

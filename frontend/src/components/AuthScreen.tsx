@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { LegalModal, LegalTab } from './LegalModal';
+import { asErrorLike } from '../utils/safe-log';
 import {
   sendPasswordResetFirebase,
   signInWithEmailFirebase,
@@ -60,7 +61,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         name: fbUser.name,
       });
       return;
-    } catch (err: any) {
+    } catch (rawErr: unknown) {
+      const err = asErrorLike(rawErr);
       const code = String(err?.code || err?.message || '');
       if (code !== 'FIREBASE_NOT_CONFIGURED') {
         setIsLoading(false);
@@ -126,7 +128,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           email: fbUser.email,
           name: fbUser.name,
         });
-      } catch (err: any) {
+      } catch (rawErr: unknown) {
+      const err = asErrorLike(rawErr);
         setIsLoading(false);
         const code = String(err?.code || '');
         if (code.includes('invalid-credential') || code.includes('wrong-password') || code.includes('user-not-found')) {

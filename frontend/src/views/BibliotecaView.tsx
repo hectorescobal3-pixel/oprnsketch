@@ -4,6 +4,7 @@ import { AppStorage, LibraryDocument, LibraryCategory } from '../services/app-st
 import { isSafeMediaUrl, sanitizePlainText } from '../security/sanitizer';
 import { AiConversationalService } from '../services/ai-conversational-service';
 import { SubscriptionPlan } from '../services/user-plan-service';
+import { useToast } from '../hooks/useToast';
 
 const READY_PLAYBOOKS = [
   {
@@ -52,7 +53,7 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
   const [previewDoc, setPreviewDoc] = useState<LibraryDocument | null>(null);
 
   // Toast Notification State
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const { toastMessage, showToast } = useToast(3200);
 
   // Playbooks Comerciais & IA State
   const [playbookTopic, setPlaybookTopic] = useState('');
@@ -80,11 +81,6 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
   };
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-
-  const showToast = (msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3200);
-  };
 
   useEffect(() => {
     setDocuments(AppStorage.getDocuments(context.type));
@@ -242,8 +238,9 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
       showToast(`${added.length} arquivo(s) adicionado(s) com sucesso à Biblioteca!`);
     }
     if (invalid > 0) {
-      alert(
-        `${invalid} arquivo(s) foram ignorados. A Biblioteca aceita exclusivamente Imagens, Vídeos e Documentos PDF.`
+      showToast(
+        `${invalid} arquivo(s) foram ignorados. A Biblioteca aceita exclusivamente Imagens, Vídeos e Documentos PDF.`,
+        5000
       );
     }
   };

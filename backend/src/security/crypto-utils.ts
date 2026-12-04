@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { logNonFatalError } from './safe-log';
 
 /**
  * Computes a deterministic SHA-256 hex digest for storing high-entropy tokens
@@ -49,7 +50,8 @@ export function decryptSensitiveField(payload: string): string {
       decipher.final(),
     ]);
     return decrypted.toString('utf8');
-  } catch {
+  } catch (err: unknown) {
+    logNonFatalError('CryptoUtils.decryptSensitiveField', err);
     return '';
   }
 }

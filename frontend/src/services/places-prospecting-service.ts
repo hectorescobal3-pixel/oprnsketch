@@ -5,6 +5,8 @@
 
 import { getCurrentFirebaseIdToken } from './firebase-client';
 import { getApiBaseUrl } from './user-plan-service';
+import { STATE_CENTERS } from '../constants/brazil-states';
+import { logClientWarning } from '../utils/safe-log';
 
 export interface PlaceOpportunity {
   id: string;
@@ -31,35 +33,6 @@ export interface PlaceOpportunity {
   notes: string;
 }
 
-const STATE_CENTERS: Record<string, { capital: string; lat: number; lng: number }> = {
-  AC: { capital: 'Rio Branco', lat: -9.97499, lng: -67.8243 },
-  AL: { capital: 'Maceió', lat: -9.66599, lng: -35.735 },
-  AP: { capital: 'Macapá', lat: 0.034934, lng: -51.0694 },
-  AM: { capital: 'Manaus', lat: -3.1190275, lng: -60.0217314 },
-  BA: { capital: 'Salvador', lat: -12.977749, lng: -38.50163 },
-  CE: { capital: 'Fortaleza', lat: -3.731862, lng: -38.52667 },
-  DF: { capital: 'Brasília', lat: -15.793889, lng: -47.882778 },
-  ES: { capital: 'Vitória', lat: -20.3155, lng: -40.3128 },
-  GO: { capital: 'Goiânia', lat: -16.6869, lng: -49.2648 },
-  MA: { capital: 'São Luís', lat: -2.53073, lng: -44.3068 },
-  MT: { capital: 'Cuiabá', lat: -15.6014, lng: -56.0979 },
-  MS: { capital: 'Campo Grande', lat: -20.4697, lng: -54.6201 },
-  MG: { capital: 'Belo Horizonte', lat: -19.9167, lng: -43.9345 },
-  PA: { capital: 'Belém', lat: -1.4558, lng: -48.5039 },
-  PB: { capital: 'João Pessoa', lat: -7.1195, lng: -34.845 },
-  PR: { capital: 'Curitiba', lat: -25.4284, lng: -49.2733 },
-  PE: { capital: 'Recife', lat: -8.0476, lng: -34.877 },
-  PI: { capital: 'Teresina', lat: -5.092, lng: -42.8038 },
-  RJ: { capital: 'Rio de Janeiro', lat: -22.9068, lng: -43.1729 },
-  RN: { capital: 'Natal', lat: -5.7793, lng: -35.2009 },
-  RS: { capital: 'Porto Alegre', lat: -30.0346, lng: -51.2177 },
-  RO: { capital: 'Porto Velho', lat: -8.7612, lng: -63.9004 },
-  RR: { capital: 'Boa Vista', lat: 2.8235, lng: -60.6758 },
-  SC: { capital: 'Florianópolis', lat: -27.5954, lng: -48.548 },
-  SP: { capital: 'São Paulo', lat: -23.5505, lng: -46.6333 },
-  SE: { capital: 'Aracaju', lat: -10.9472, lng: -37.0731 },
-  TO: { capital: 'Palmas', lat: -10.2491, lng: -48.3243 },
-};
 
 function getSectorSearchSpec(profFilter: string): { selectors: string[]; terms: string[] } {
   const p = profFilter.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
@@ -192,12 +165,12 @@ export class PlacesProspectingService {
       if (response.ok && ct.includes('application/json')) {
         const data = await response.json();
         if (Array.isArray(data?.opportunities)) {
-          return data.opportunities.map((raw: any) => {
+          return (data.opportunities as Array<Partial<PlaceOpportunity> & { category?: string; address?: string; phone?: string; latitude?: number; longitude?: number }>).map((raw, idx) => {
             const lat = typeof raw.latitude === 'number' ? raw.latitude : (typeof raw.coordinates?.lat === 'number' ? raw.coordinates.lat : -14.235);
             const lng = typeof raw.longitude === 'number' ? raw.longitude : (typeof raw.coordinates?.lng === 'number' ? raw.coordinates.lng : -51.925);
             return {
-              id: raw.id,
-              name: raw.name,
+              id: raw.id || `place-opp-${idx}`,
+              name: raw.name || 'Empresa mapeada',
               cnpj: raw.cnpj || '',
               profession: raw.profession || prof,
               area: raw.area || raw.category || 'Comércio',
@@ -222,8 +195,8 @@ export class PlacesProspectingService {
           });
         }
       }
-    } catch {
-      // Fallback direto para consulta multi-polo OpenStreetMap
+    } catch (err: unknown) {
+      logClientWarning('placesProspecting.backendFallback', err);
     }
 
     // Fallback direto client-side nos 3 Polos Empresariais/Industriais (Overpass + Nominatim)
@@ -240,13 +213,15 @@ export class PlacesProspectingService {
           )}&format=json&limit=1`
         );
         if (geoRes.ok) {
-          const geoItems = (await geoRes.json()) as any[];
+          const geoItems = (await geoRes.json()) as Array<{ lat?: string | number; lon?: string | number; display_name?: string }>;
           if (geoItems?.[0]) {
             centerLat = Number(geoItems[0].lat) || centerLat;
             centerLng = Number(geoItems[0].lon) || centerLng;
           }
         }
-      } catch {}
+      } catch (err: unknown) {
+      logClientWarning('placesProspecting.osm_9753', err);
+    }
     }
 
     const spec = getSectorSearchSpec(prof);
@@ -268,7 +243,7 @@ export class PlacesProspectingService {
         body: `data=${encodeURIComponent(query)}`,
       });
       if (ovRes.ok) {
-        const ovJson = (await ovRes.json()) as { elements?: any[] };
+        const ovJson = (await ovRes.json()) as { elements?: Array<{ id?: number | string; lat?: number; lon?: number; center?: { lat?: number; lon?: number }; tags?: Record<string, string> }> };
         for (const el of ovJson.elements || []) {
           const name = String(el?.tags?.name || '').trim();
           if (!name || seen.has(name.toLowerCase())) continue;
@@ -303,7 +278,9 @@ export class PlacesProspectingService {
           if (results.length >= 15) break;
         }
       }
-    } catch {}
+    } catch (err: unknown) {
+      logClientWarning('placesProspecting.osm_12295', err);
+    }
 
     return results;
   }

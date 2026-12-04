@@ -21,7 +21,7 @@ export const CATEGORY_PERSONA_MAP: Record<
   { displayName: string; badge: string; label: string; emoji: string }
 > = {
   sales: { displayName: 'Lana', badge: 'Lana • Vendas', label: 'Vendas', emoji: '💼' },
-  marketing: { displayName: 'Clowe', badge: 'Clowe • Marketing', label: 'Marketing', emoji: '📣' },
+  marketing: { displayName: 'Chloe', badge: 'Chloe • Marketing', label: 'Marketing', emoji: '📣' },
   'paid-media': { displayName: 'Lois', badge: 'Lois • Anúncios', label: 'Anúncios', emoji: '🎯' },
   finance: { displayName: 'Mike', badge: 'Mike • Finanças', label: 'Finanças', emoji: '💰' },
   strategy: { displayName: 'Lex', badge: 'Lex • Estratégia', label: 'Estratégia', emoji: '♟️' },

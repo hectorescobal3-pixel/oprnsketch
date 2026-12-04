@@ -1,5 +1,20 @@
 import Redis from 'ioredis';
 import { createFirestoreGoogleAuth } from './google-auth-helper';
+import { fetchWithTimeout } from './fetch-with-timeout';
+import {
+  buildFirestoreDocumentUrl,
+  getFirestoreProjectId,
+} from './firestore-rest-client';
+import { logNonFatalError } from './safe-log';
+
+type RedisQuotaClient = Partial<Pick<Redis, 'get' | 'incr' | 'decr' | 'expire' | 'del'>>;
+
+interface FirestoreUsageDoc {
+  fields?: {
+    count?: { integerValue?: string | number };
+    resetMonth?: { stringValue?: string };
+  };
+}
 
 export type PlanTier = 'free' | 'essential_monthly' | 'pro_lifetime';
 
@@ -71,12 +86,8 @@ export class AiQuotaGuard {
 
   constructor(private readonly redis: Redis) {}
 
-  private getFirestoreProjectId(): string | null {
-    return process.env.FIREBASE_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT || null;
-  }
-
   private async getFirestoreUsage(uid: string): Promise<{ count: number; resetMonth: string } | null> {
-    const projectId = this.getFirestoreProjectId();
+    const projectId = getFirestoreProjectId();
     if (!projectId) return null;
 
     try {
@@ -85,31 +96,32 @@ export class AiQuotaGuard {
       const accessToken = tokenResponse?.token;
       if (!accessToken) return null;
 
-      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-        projectId
-      )}/databases/(default)/documents/usage/${encodeURIComponent(uid)}`;
+      const url = buildFirestoreDocumentUrl(projectId, `usage/${encodeURIComponent(uid)}`);
 
-      const res = await fetch(url, {
-        headers: { Authorization: `Bearer ${accessToken}` },
-      });
+      const res = await fetchWithTimeout(
+        url,
+        { headers: { Authorization: `Bearer ${accessToken}` } },
+        6000
+      );
 
       if (res.status === 404) {
         return { count: 0, resetMonth: getCurrentMonthKey() };
       }
       if (!res.ok) return null;
 
-      const doc = (await res.json()) as any;
+      const doc = (await res.json()) as FirestoreUsageDoc;
       const fields = doc?.fields || {};
       const count = Number(fields?.count?.integerValue ?? 0);
       const resetMonth = String(fields?.resetMonth?.stringValue || getCurrentMonthKey());
       return { count: Number.isFinite(count) ? count : 0, resetMonth };
-    } catch {
+    } catch (err: unknown) {
+      logNonFatalError('AiQuotaGuard.getFirestoreUsage', err);
       return null;
     }
   }
 
   private async persistFirestoreUsage(uid: string, count: number, resetMonth: string, plan: PlanTier): Promise<void> {
-    const projectId = this.getFirestoreProjectId();
+    const projectId = getFirestoreProjectId();
     if (!projectId) return;
 
     try {
@@ -118,27 +130,33 @@ export class AiQuotaGuard {
       const accessToken = tokenResponse?.token;
       if (!accessToken) return;
 
-      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-        projectId
-      )}/databases/(default)/documents/usage/${encodeURIComponent(uid)}?updateMask.fieldPaths=count&updateMask.fieldPaths=resetMonth&updateMask.fieldPaths=plan&updateMask.fieldPaths=updatedAt`;
+      const url = buildFirestoreDocumentUrl(
+        projectId,
+        `usage/${encodeURIComponent(uid)}`,
+        'updateMask.fieldPaths=count&updateMask.fieldPaths=resetMonth&updateMask.fieldPaths=plan&updateMask.fieldPaths=updatedAt'
+      );
 
-      await fetch(url, {
-        method: 'PATCH',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          fields: {
-            count: { integerValue: String(count) },
-            resetMonth: { stringValue: resetMonth },
-            plan: { stringValue: plan },
-            updatedAt: { timestampValue: new Date().toISOString() },
+      await fetchWithTimeout(
+        url,
+        {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
           },
-        }),
-      });
-    } catch {
-      // Silencioso para manter resiliência caso ADC não esteja configurado localmente
+          body: JSON.stringify({
+            fields: {
+              count: { integerValue: String(count) },
+              resetMonth: { stringValue: resetMonth },
+              plan: { stringValue: plan },
+              updatedAt: { timestampValue: new Date().toISOString() },
+            },
+          }),
+        },
+        6000
+      );
+    } catch (err: unknown) {
+      logNonFatalError('AiQuotaGuard.persistFirestoreUsage', err);
     }
   }
 
@@ -163,9 +181,10 @@ export class AiQuotaGuard {
 
     // 2. Fallback Redis
     const redisKey = `ai_usage:${uid}:${currentMonth}`;
-    if (typeof (this.redis as any).get === 'function') {
+    const redisClient = this.redis as unknown as RedisQuotaClient;
+    if (typeof redisClient.get === 'function') {
       try {
-        const raw = await (this.redis as any).get(redisKey);
+        const raw = await redisClient.get(redisKey);
         if (raw !== null) {
           const used = Math.max(0, Number(raw) || 0);
           return {
@@ -178,8 +197,8 @@ export class AiQuotaGuard {
             byokActive,
           };
         }
-      } catch {
-        // Fallback para memória
+      } catch (err: unknown) {
+        logNonFatalError('AiQuotaGuard.getQuotaSnapshot.redis', err);
       }
     }
 
@@ -222,16 +241,17 @@ export class AiQuotaGuard {
     let nextCount = currentSnapshot.used + 1;
     const redisKey = `ai_usage:${uid}:${currentMonth}`;
 
-    if (typeof (this.redis as any).incr === 'function') {
+    const redisClient = this.redis as unknown as RedisQuotaClient;
+    if (typeof redisClient.incr === 'function') {
       try {
-        const incremented = await (this.redis as any).incr(redisKey);
-        if (incremented === 1 && typeof (this.redis as any).expire === 'function') {
-          await (this.redis as any).expire(redisKey, 35 * 24 * 60 * 60);
+        const incremented = await redisClient.incr(redisKey);
+        if (incremented === 1 && typeof redisClient.expire === 'function') {
+          await redisClient.expire(redisKey, 35 * 24 * 60 * 60);
         }
         nextCount = Math.max(nextCount, Number(incremented) || nextCount);
         if (nextCount > limit) {
-          if (typeof (this.redis as any).decr === 'function') {
-            await (this.redis as any).decr(redisKey);
+          if (typeof redisClient.decr === 'function') {
+            await redisClient.decr(redisKey);
           }
           return {
             allowed: false,
@@ -246,8 +266,8 @@ export class AiQuotaGuard {
             },
           };
         }
-      } catch {
-        // Segue com contador em memória
+      } catch (err: unknown) {
+        logNonFatalError('AiQuotaGuard.consumeMonthlyQuota.redis', err);
       }
     }
 
@@ -266,5 +286,18 @@ export class AiQuotaGuard {
         byokActive: false,
       },
     };
+  }
+
+  public async deleteUserUsage(uid: string): Promise<void> {
+    this.memoryUsage.delete(uid);
+    const redisKey = `ai_usage:${uid}:${getCurrentMonthKey()}`;
+    const redisClient = this.redis as unknown as RedisQuotaClient;
+    if (typeof redisClient.del === 'function') {
+      try {
+        await redisClient.del(redisKey);
+      } catch (err: unknown) {
+        logNonFatalError('AiQuotaGuard.deleteUserUsage', err);
+      }
+    }
   }
 }

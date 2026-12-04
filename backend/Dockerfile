@@ -28,6 +28,7 @@ COPY package*.json ./
 RUN npm ci --omit=dev
 
 COPY --from=builder /app/dist ./dist
+COPY --from=builder /app/src/ai/agency-agents ./dist/ai/agency-agents
 
 EXPOSE 8080
 

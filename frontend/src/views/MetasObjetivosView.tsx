@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { WorkspaceContext } from '../components/HeaderNavigation';
 import { AppStorage, MetasData } from '../services/app-storage';
+import { useToast } from '../hooks/useToast';
 
 interface MetasObjetivosViewProps {
   context: WorkspaceContext;
@@ -22,12 +23,7 @@ export const MetasObjetivosView: React.FC<MetasObjetivosViewProps> = ({ context 
   const [formDeadline, setFormDeadline] = useState('31/12/2026');
 
   // Toast feedback
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
-
-  const showToast = (msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3000);
-  };
+  const { toastMessage, showToast } = useToast(3000);
 
   useEffect(() => {
     const loaded = AppStorage.getMetas(context.type);

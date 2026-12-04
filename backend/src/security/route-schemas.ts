@@ -1,0 +1,179 @@
+import { MAX_AI_INPUT_CHARS } from './ai-quota-guard';
+
+export const idParamSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['id'],
+  properties: {
+    id: { type: 'string', minLength: 1, maxLength: 120 },
+  },
+} as const;
+
+export const authGoogleBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['idToken'],
+  properties: {
+    idToken: { type: 'string', minLength: 10, maxLength: 8192 },
+    targetScope: { type: 'string', enum: ['PERSONAL', 'CORPORATE'] },
+    organizationId: { type: 'string', maxLength: 120 },
+  },
+} as const;
+
+export const createClientBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['name', 'email'],
+  properties: {
+    name: { type: 'string', minLength: 1, maxLength: 160 },
+    email: { type: 'string', minLength: 3, maxLength: 160 },
+    phone: { type: 'string', maxLength: 40 },
+    documentTaxId: { type: 'string', maxLength: 32 },
+    segment: { type: 'string', maxLength: 100 },
+    status: { type: 'string', enum: ['ATIVO', 'POTENCIAL', 'INATIVO'] },
+    notes: { type: 'string', maxLength: 2000 },
+    totalInvoiced: { type: 'number', minimum: 0, maximum: 1000000000 },
+    invoicesCount: { type: 'integer', minimum: 0, maximum: 1000000 },
+    lastInvoiceDate: { type: 'string', maxLength: 40 },
+  },
+} as const;
+
+export const updateClientBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    name: { type: 'string', minLength: 1, maxLength: 160 },
+    email: { type: 'string', minLength: 3, maxLength: 160 },
+    phone: { type: 'string', maxLength: 40 },
+    documentTaxId: { type: 'string', maxLength: 32 },
+    segment: { type: 'string', maxLength: 100 },
+    status: { type: 'string', enum: ['ATIVO', 'POTENCIAL', 'INATIVO'] },
+    notes: { type: 'string', maxLength: 2000 },
+    totalInvoiced: { type: 'number', minimum: 0, maximum: 1000000000 },
+    invoicesCount: { type: 'integer', minimum: 0, maximum: 1000000 },
+    lastInvoiceDate: { type: 'string', maxLength: 40 },
+  },
+} as const;
+
+export const createAdBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['title'],
+  properties: {
+    title: { type: 'string', minLength: 1, maxLength: 200 },
+    format: { type: 'string', maxLength: 40 },
+    caption: { type: 'string', maxLength: 4000 },
+    imageUrl: { type: 'string', maxLength: 2048 },
+    status: { type: 'string', maxLength: 40 },
+    aspectRatioLabel: { type: 'string', maxLength: 80 },
+  },
+} as const;
+
+export const generatePhrasesBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    customPrompt: { type: 'string', maxLength: MAX_AI_INPUT_CHARS },
+    profession: { type: 'string', maxLength: 120 },
+    targetCompany: { type: 'string', maxLength: 160 },
+    city: { type: 'string', maxLength: 100 },
+    state: { type: 'string', maxLength: 40 },
+  },
+} as const;
+
+export const aiChatBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['prompt'],
+  properties: {
+    prompt: { type: 'string', minLength: 1, maxLength: MAX_AI_INPUT_CHARS },
+    agentId: { type: 'string', maxLength: 80 },
+    workspaceSnapshot: { type: 'object', additionalProperties: true },
+    attachment: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['mimeType', 'base64Data'],
+      properties: {
+        fileName: { type: 'string', maxLength: 160 },
+        mimeType: {
+          type: 'string',
+          enum: ['image/jpeg', 'image/png', 'image/webp', 'application/pdf', 'text/plain'],
+        },
+        base64Data: { type: 'string', minLength: 1, maxLength: 7500000 },
+      },
+    },
+  },
+} as const;
+
+export const prospectingSearchBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    query: { type: 'string', maxLength: 160 },
+    profession: { type: 'string', maxLength: 120 },
+    state: { type: 'string', maxLength: 40 },
+    city: { type: 'string', maxLength: 120 },
+  },
+} as const;
+
+export const extractDocumentBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['mimeType', 'base64Data'],
+  properties: {
+    fileName: { type: 'string', maxLength: 160 },
+    mimeType: {
+      type: 'string',
+      enum: ['image/jpeg', 'image/png', 'image/webp', 'application/pdf', 'text/plain'],
+    },
+    base64Data: { type: 'string', minLength: 1, maxLength: 7500000 },
+  },
+} as const;
+
+export const aiProspectionBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    profession: { type: 'string', maxLength: 120 },
+    state: { type: 'string', maxLength: 20 },
+    city: { type: 'string', maxLength: 120 },
+  },
+} as const;
+
+export const userInitBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    email: { type: 'string', maxLength: 160 },
+    name: { type: 'string', maxLength: 160 },
+  },
+} as const;
+
+export const checkoutBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['plan'],
+  properties: {
+    plan: { type: 'string', enum: ['essential_monthly', 'pro_lifetime'] },
+    email: { type: 'string', maxLength: 160 },
+    name: { type: 'string', maxLength: 160 },
+    cpf: { type: 'string', maxLength: 25 },
+    uid: { type: 'string', maxLength: 160 },
+    paymentMethod: { type: 'string', enum: ['PIX', 'CREDIT_CARD'] },
+    encryptedCard: { type: 'string', maxLength: 8192 },
+    cardHolderName: { type: 'string', maxLength: 160 },
+    installments: { type: 'integer', minimum: 1, maximum: 12 },
+  },
+} as const;
+
+export const completeActivationBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    token: { type: 'string', maxLength: 256 },
+    ref: { type: 'string', maxLength: 256 },
+    uid: { type: 'string', maxLength: 160 },
+    email: { type: 'string', maxLength: 160 },
+    name: { type: 'string', maxLength: 160 },
+  },
+} as const;

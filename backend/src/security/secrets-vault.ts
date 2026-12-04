@@ -89,7 +89,7 @@ export class SecretsVault {
     }
 
     if (typeof input === 'object') {
-      const copy: Record<string, any> = {};
+      const copy: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(input)) {
         const lowerKey = k.toLowerCase().replace(/[-_]/g, '');
         const isSensitive = this.SENSITIVE_KEYS.some((sk) =>

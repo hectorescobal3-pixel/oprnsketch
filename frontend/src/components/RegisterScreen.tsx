@@ -5,6 +5,7 @@ import {
   signInWithGoogleFirebase,
 } from '../services/firebase-client';
 import { completePaidActivation, validatePaidActivation } from '../services/user-plan-service';
+import { asErrorLike, logClientWarning } from '../utils/safe-log';
 
 interface RegisterScreenProps {
   onRegisterSuccess: (user: { uid?: string; email: string; name: string }) => void;
@@ -95,7 +96,8 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
         email: fbUser.email,
         name: fbUser.name,
       });
-    } catch (err: any) {
+    } catch (rawErr: unknown) {
+      const err = asErrorLike(rawErr);
       setIsLoading(false);
       const code = String(err?.code || '');
       if (code.includes('popup-closed-by-user')) {
@@ -145,14 +147,18 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
       if (rememberPassword) {
         try {
           localStorage.setItem('opensketch_remember_user', email.trim());
-        } catch (_) {}
+        } catch (rawErr: unknown) {
+      const err = asErrorLike(rawErr);
+      logClientWarning('RegisterScreen.cleanup', err);
+    }
       }
       onRegisterSuccess({
         uid: fbUser.uid,
         email: fbUser.email,
         name: fbUser.name,
       });
-    } catch (err: any) {
+    } catch (rawErr: unknown) {
+      const err = asErrorLike(rawErr);
       setIsLoading(false);
       const code = String(err?.code || '');
       if (code.includes('email-already-in-use')) {

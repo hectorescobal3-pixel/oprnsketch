@@ -1,7 +1,8 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { WorkspaceContext } from './HeaderNavigation';
-import { AppStorage } from '../services/app-storage';
-import { getFirebaseAuthClient, syncWorkspaceSummaryToFirestore } from '../services/firebase-client';
+import { AppStorage, normalizeWorkspaceEnv } from '../services/app-storage';
+import { getFirebaseAuthClient } from '../services/firebase-client';
+import { CloudSyncService } from '../services/cloud-sync-service';
 
 interface OnboardingScreenProps {
   context: WorkspaceContext;
@@ -257,11 +258,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
 
     const authUid = getFirebaseAuthClient()?.currentUser?.uid;
     if (authUid) {
-      void syncWorkspaceSummaryToFirestore(authUid, context.type, {
-        profession: finalProfession,
-        specialty: finalArea,
-        areaAtuacao: finalArea,
-      }).catch(() => {});
+      CloudSyncService.schedulePush(authUid, normalizeWorkspaceEnv(context.type), true);
     }
 
     onComplete();

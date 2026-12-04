@@ -1,5 +1,11 @@
 import { deleteDoc, doc, getDoc, onSnapshot, setDoc } from 'firebase/firestore';
 import { getCurrentFirebaseIdToken, getFirebaseAuthClient, getFirebaseFirestoreDb } from './firebase-client';
+import { clearByokGeminiKey } from './byok-key-store';
+import { logClientWarning } from '../utils/safe-log';
+
+const inFlightPlanInit = new Map<string, Promise<UserPlanDocument>>();
+const recentPlanInitCache = new Map<string, { ts: number; doc: UserPlanDocument }>();
+const PLAN_INIT_DEDUP_MS = 5000;
 
 export type SubscriptionPlan = 'free' | 'essential_monthly' | 'pro_lifetime';
 export type PlanStatus = 'active' | 'pending' | 'canceled';
@@ -8,6 +14,7 @@ export interface UserPlanDocument {
   uid: string;
   email?: string;
   name?: string;
+
   role?: 'owner' | 'user';
   isOwner?: boolean;
   plan: SubscriptionPlan;
@@ -31,7 +38,7 @@ export function isMasterOwnerEmail(email?: string | null): boolean {
 
 export function getApiBaseUrl(): string {
   try {
-    const env = typeof import.meta !== 'undefined' ? (import.meta as any).env : undefined;
+    const env = typeof import.meta !== 'undefined' ? (import.meta as { env?: Record<string, string | undefined> }).env : undefined;
     const raw = env?.VITE_API_BASE_URL || env?.VITE_API_URL || '';
     return String(raw).trim().replace(/\/+$/, '');
   } catch {
@@ -56,14 +63,18 @@ export function saveCachedPlanForUid(uid: string | undefined, plan: Subscription
   if (!uid || uid === 'owner') return;
   try {
     localStorage.setItem(`${USER_PLAN_CACHE_PREFIX}${uid}`, plan);
-  } catch {}
+  } catch (err: unknown) {
+      logClientWarning('userPlan.op_2248', err);
+    }
 }
 
 export function clearCachedPlanForUid(uid?: string | null): void {
   if (!uid) return;
   try {
     localStorage.removeItem(`${USER_PLAN_CACHE_PREFIX}${uid}`);
-  } catch {}
+  } catch (err: unknown) {
+      logClientWarning('userPlan.op_2430', err);
+    }
 }
 
 let activeRuntimePlan: SubscriptionPlan = 'free';
@@ -100,9 +111,14 @@ export function getCachedOwnerUnlockState(): boolean {
 export function clearCachedOwnerState(): void {
   activeIsOwner = false;
   activeRuntimePlan = 'free';
+  inFlightPlanInit.clear();
+  recentPlanInitCache.clear();
+  clearByokGeminiKey();
   try {
     localStorage.removeItem(OWNER_STATE_STORAGE_KEY);
-  } catch {}
+  } catch (err: unknown) {
+      logClientWarning('userPlan.op_3544', err);
+    }
 }
 
 /**
@@ -156,12 +172,16 @@ export function applyAuthenticatedPlanState(data: Partial<UserPlanDocument> & { 
     if (normalizedDoc.uid && normalizedDoc.uid !== 'owner') {
       saveCachedPlanForUid(normalizedDoc.uid, resolvedPlan);
     }
-  } catch {}
+  } catch (err: unknown) {
+      logClientWarning('userPlan.op_5500', err);
+    }
 
   runtimeListeners.forEach((cb) => {
     try {
       cb(normalizedDoc);
-    } catch {}
+    } catch (err: unknown) {
+      logClientWarning('userPlan.op_5593', err);
+    }
   });
 
   return normalizedDoc;
@@ -174,6 +194,23 @@ export function normalizeSubscriptionPlan(raw?: string | null): SubscriptionPlan
   return 'free';
 }
 
+export async function fetchCurrentUserPlanFromBackend(): Promise<UserPlanDocument | null> {
+  try {
+    const uid = getFirebaseAuthClient()?.currentUser?.uid || '';
+    const idToken = await getCurrentFirebaseIdToken();
+    const res = await fetch(`${getApiBaseUrl()}/api/users/me`, {
+      method: 'GET',
+      headers: idToken ? { Authorization: `Bearer ${idToken}` } : {},
+      credentials: 'include',
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as UserPlanDocument;
+    return applyAuthenticatedPlanState({ ...data, uid: data.uid || uid || 'user' });
+  } catch {
+    return null;
+  }
+}
+
 export async function initDefaultFreeUserPlan(user: {
   uid?: string;
   email: string;
@@ -184,28 +221,39 @@ export async function initDefaultFreeUserPlan(user: {
     throw new Error('UID_REQUIRED: Não é permitido inicializar perfil apenas por e-mail.');
   }
 
-  // 1. Consulta sempre o backend autenticado primeiro (valida JWT do Firebase e OWNER_MASTER_EMAIL no servidor)
-  try {
-    const idToken = await getCurrentFirebaseIdToken();
-    const res = await fetch(`${getApiBaseUrl()}/api/users/me/init`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
-      },
-      credentials: 'include',
-      body: JSON.stringify({ email: user.email, name: user.name }),
-    });
-    if (res.ok) {
-      const data = (await res.json()) as UserPlanDocument;
-      const applied = applyAuthenticatedPlanState({ ...data, uid: data.uid || uid });
-      if (applied.plan !== 'free' || applied.isOwner) {
-        return applied;
-      }
-    }
-  } catch {
-    // Fallback para Firestore client SDK se backend estiver indisponível
+  const cachedRecent = recentPlanInitCache.get(uid);
+  if (cachedRecent && Date.now() - cachedRecent.ts < PLAN_INIT_DEDUP_MS) {
+    return cachedRecent.doc;
   }
+
+  const existingFlight = inFlightPlanInit.get(uid);
+  if (existingFlight) {
+    return existingFlight;
+  }
+
+  const runInit = async (): Promise<UserPlanDocument> => {
+    // 1. Consulta sempre o backend autenticado primeiro (valida JWT do Firebase e OWNER_MASTER_EMAIL no servidor)
+    try {
+      const idToken = await getCurrentFirebaseIdToken();
+      const res = await fetch(`${getApiBaseUrl()}/api/users/me/init`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+        },
+        credentials: 'include',
+        body: JSON.stringify({ email: user.email, name: user.name }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as UserPlanDocument;
+        const applied = applyAuthenticatedPlanState({ ...data, uid: data.uid || uid });
+        if (applied.plan !== 'free' || applied.isOwner) {
+          return applied;
+        }
+      }
+    } catch (err: unknown) {
+      logClientWarning('userPlan.fallback_8094', err);
+    }
 
   const db = getFirestoreDb();
   if (db) {
@@ -214,16 +262,31 @@ export async function initDefaultFreeUserPlan(user: {
       const snap = await getDoc(ref);
       if (!snap.exists()) {
         const normalizedEmail = user.email.trim().toLowerCase();
-        let pendingPlanData: any = null;
+        interface RawFirestorePlanDoc {
+          uid?: string;
+          email?: string;
+          name?: string;
+          role?: 'user' | 'owner';
+          isOwner?: boolean;
+          plan?: string;
+          planStatus?: PlanStatus;
+          lifetimeAccess?: boolean;
+          unlimitedQuota?: boolean;
+          updatedAt?: string;
+          planStartedAt?: string | null;
+          planExpiresAt?: string | null;
+          nextBillingDate?: string | null;
+        }
+        let pendingPlanData: RawFirestorePlanDoc | null = null;
         try {
           const pendingRef = doc(db, 'pending_subscriptions', normalizedEmail);
           const pendingSnap = await getDoc(pendingRef);
           if (pendingSnap.exists()) {
-            pendingPlanData = pendingSnap.data();
+            pendingPlanData = pendingSnap.data() as RawFirestorePlanDoc;
           }
-        } catch {
-          // ignore if no pending subscription
-        }
+        } catch (err: unknown) {
+      logClientWarning('userPlan.fallback_8756', err);
+    }
 
         const resolvedPendingPlan = normalizeSubscriptionPlan(pendingPlanData?.plan);
         const initial: UserPlanDocument = {
@@ -241,7 +304,7 @@ export async function initDefaultFreeUserPlan(user: {
         await setDoc(ref, initial);
         return applyAuthenticatedPlanState(initial);
       } else {
-        const data = snap.data() as any;
+        const data = snap.data() as Partial<UserPlanDocument> | undefined;
         const isOwner = Boolean(data?.isOwner || data?.role === 'owner');
         const rawPlan = normalizeSubscriptionPlan(data?.plan);
         const lifetimeAccess = isOwner || Boolean(data?.lifetimeAccess) || rawPlan === 'pro_lifetime';
@@ -261,8 +324,8 @@ export async function initDefaultFreeUserPlan(user: {
           updatedAt: data?.updatedAt,
         });
       }
-    } catch {
-      // Fallback seguro para cache local do UID caso offline
+    } catch (err: unknown) {
+      logClientWarning('userPlan.fallback_10491', err);
     }
   }
 
@@ -284,20 +347,33 @@ export async function initDefaultFreeUserPlan(user: {
     };
   }
 
-  activeIsOwner = false;
-  setActiveRuntimePlan('free');
-  return {
-    uid,
-    email: user.email,
-    name: user.name,
-    role: 'user',
-    isOwner: false,
-    plan: 'free',
-    planStatus: 'active',
-    lifetimeAccess: false,
-    unlimitedQuota: false,
-    updatedAt: new Date().toISOString(),
+    activeIsOwner = false;
+    setActiveRuntimePlan('free');
+    return {
+      uid,
+      email: user.email,
+      name: user.name,
+      role: 'user',
+      isOwner: false,
+      plan: 'free',
+      planStatus: 'active',
+      lifetimeAccess: false,
+      unlimitedQuota: false,
+      updatedAt: new Date().toISOString(),
+    };
   };
+
+  const promise = runInit()
+    .then((result) => {
+      recentPlanInitCache.set(uid, { ts: Date.now(), doc: result });
+      return result;
+    })
+    .finally(() => {
+      inFlightPlanInit.delete(uid);
+    });
+
+  inFlightPlanInit.set(uid, promise);
+  return promise;
 }
 
 /**
@@ -322,10 +398,10 @@ export function subscribeUserPlanRealtime(
     .trim()
     .toLowerCase();
 
-  // Consulta imediata autenticada com Bearer token (/api/users/me/plan)
+  // Consulta imediata autenticada com Bearer token (/api/users/me)
   getCurrentFirebaseIdToken()
     .then((idToken) =>
-      fetch(`${getApiBaseUrl()}/api/users/me/plan`, {
+      fetch(`${getApiBaseUrl()}/api/users/me`, {
         method: 'GET',
         headers: idToken ? { Authorization: `Bearer ${idToken}` } : {},
         credentials: 'include',
@@ -337,11 +413,18 @@ export function subscribeUserPlanRealtime(
         applyAuthenticatedPlanState({ ...data, uid: data.uid || resolvedUid });
       }
     })
-    .catch(() => {});
+    .catch((err: unknown) => logClientWarning('userPlan.migratePending', err));
 
   const db = getFirestoreDb();
 
-  const migratePendingToUserDoc = async (pendingData: any, pendingEmail: string) => {
+  const migratePendingToUserDoc = async (pendingData: {
+    plan?: string;
+    name?: string;
+    lifetimeAccess?: boolean;
+    planStartedAt?: string | null;
+    planExpiresAt?: string | null;
+    nextBillingDate?: string | null;
+  }, pendingEmail: string) => {
     if (!db || !resolvedUid || !pendingData?.plan || pendingData.plan === 'free') return;
     const plan = normalizeSubscriptionPlan(pendingData.plan);
     const nowIso = new Date().toISOString();
@@ -369,8 +452,8 @@ export function subscribeUserPlanRealtime(
     try {
       await setDoc(doc(db, 'users', resolvedUid), migratedDoc, { merge: true });
       await deleteDoc(doc(db, 'pending_subscriptions', pendingEmail));
-    } catch {
-      // Caso já tenha sido migrado ou sem permissão, mantém estado aplicado
+    } catch (err: unknown) {
+      logClientWarning('userPlan.fallback_14352', err);
     }
   };
 
@@ -379,7 +462,7 @@ export function subscribeUserPlanRealtime(
       const ref = doc(db, 'users', resolvedUid);
       const unsubUser = onSnapshot(ref, async (snap) => {
         if (snap.exists()) {
-          const data = snap.data() as any;
+          const data = snap.data() as Partial<UserPlanDocument> | undefined;
           if (normalizeSubscriptionPlan(data?.plan) === 'free' && (data?.email || resolvedEmail)) {
             const targetEmail = String(data?.email || resolvedEmail).trim().toLowerCase();
             try {
@@ -388,14 +471,16 @@ export function subscribeUserPlanRealtime(
                 await migratePendingToUserDoc(pendingSnap.data(), targetEmail);
                 return;
               }
-            } catch {}
+            } catch (err: unknown) {
+      logClientWarning('userPlan.op_15204', err);
+    }
           }
           applyAuthenticatedPlanState({ ...data, uid: resolvedUid });
         }
       });
       cleanups.push(unsubUser);
-    } catch {
-      // fallback SSE abaixo
+    } catch (err: unknown) {
+      logClientWarning('userPlan.fallback_15351', err);
     }
   }
 
@@ -409,27 +494,56 @@ export function subscribeUserPlanRealtime(
         }
       });
       cleanups.push(unsubPending);
-    } catch {
-      // ignore pending listener errors
+    } catch (err: unknown) {
+      logClientWarning('userPlan.fallback_15858', err);
     }
   }
 
-  if (typeof window !== 'undefined' && typeof EventSource !== 'undefined') {
-    try {
-      const es = new EventSource('/api/users/me/stream', { withCredentials: true });
-      es.onmessage = (evt) => {
+  if (typeof window !== 'undefined' && typeof fetch !== 'undefined') {
+    const apiBase = getApiBaseUrl();
+    if (apiBase) {
+      const streamAbort = new AbortController();
+      cleanups.push(() => streamAbort.abort());
+      void (async () => {
         try {
-          const parsed = JSON.parse(evt.data) as UserPlanDocument;
-          if (parsed && parsed.plan) {
-            applyAuthenticatedPlanState({ ...parsed, uid: parsed.uid || uid });
+          const idToken = await getCurrentFirebaseIdToken();
+          const res = await fetch(`${apiBase}/api/users/me/stream`, {
+            method: 'GET',
+            headers: {
+              Accept: 'text/event-stream',
+              ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+            },
+            credentials: 'include',
+            signal: streamAbort.signal,
+          });
+          if (!res.ok || !res.body) return;
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder('utf-8');
+          let buffer = '';
+          while (!streamAbort.signal.aborted) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split(/\r?\n/);
+            buffer = lines.pop() || '';
+            for (const line of lines) {
+              if (!line.startsWith('data:')) continue;
+              const jsonStr = line.slice(5).trim();
+              if (!jsonStr) continue;
+              try {
+                const parsed = JSON.parse(jsonStr) as UserPlanDocument;
+                if (parsed && parsed.plan) {
+                  applyAuthenticatedPlanState({ ...parsed, uid: parsed.uid || resolvedUid });
+                }
+              } catch (err: unknown) {
+      logClientWarning('userPlan.fallback_17531', err);
+    }
+            }
           }
-        } catch {
-          // ignore malformed event
-        }
-      };
-      cleanups.push(() => es.close());
-    } catch {
-      // ignore SSE init errors
+        } catch (err: unknown) {
+      logClientWarning('userPlan.fallback_17642', err);
+    }
+      })();
     }
   }
 
@@ -438,17 +552,28 @@ export function subscribeUserPlanRealtime(
   };
 }
 
+export interface PagBankPaymentOptions {
+  paymentMethod?: 'PIX' | 'CREDIT_CARD';
+  encryptedCard?: string;
+  cardHolderName?: string;
+  installments?: number;
+}
+
 export async function createPagBankCheckout(
   plan: 'essential_monthly' | 'pro_lifetime',
-  name?: string
+  name?: string,
+  options?: PagBankPaymentOptions
 ): Promise<{
   mode: string;
   checkoutId: string;
   referenceId: string;
   plan: 'essential_monthly' | 'pro_lifetime';
+
   amountCents: number;
   checkoutUrl: string | null;
   orderId?: string;
+  chargeId?: string | null;
+  chargeStatus?: string | null;
   pixCopyPaste?: string | null;
   pixQrCodeUrl?: string | null;
   pixExpiresAt?: string | null;
@@ -469,6 +594,14 @@ export async function createPagBankCheckout(
       name: name || authUser?.displayName || undefined,
       uid: authUser?.uid || undefined,
       email: authUser?.email || undefined,
+      paymentMethod: options?.paymentMethod || 'PIX',
+      ...(options?.paymentMethod === 'CREDIT_CARD'
+        ? {
+            encryptedCard: options.encryptedCard,
+            cardHolderName: options.cardHolderName,
+            installments: options.installments || 1,
+          }
+        : {}),
     }),
   });
 
@@ -477,7 +610,9 @@ export async function createPagBankCheckout(
     try {
       const errJson = await res.json();
       if (errJson?.message) errMsg = String(errJson.message);
-    } catch {}
+    } catch (err: unknown) {
+      logClientWarning('userPlan.op_19734', err);
+    }
     throw new Error(errMsg);
   }
 
@@ -485,15 +620,19 @@ export async function createPagBankCheckout(
 }
 
 export async function createAnonymousPagBankCheckout(
-  plan: 'essential_monthly' | 'pro_lifetime'
+  plan: 'essential_monthly' | 'pro_lifetime',
+  options?: PagBankPaymentOptions
 ): Promise<{
   mode: string;
   checkoutId: string;
   referenceId: string;
   plan: 'essential_monthly' | 'pro_lifetime';
+
   amountCents: number;
   checkoutUrl: string | null;
   orderId?: string;
+  chargeId?: string | null;
+  chargeStatus?: string | null;
   pixCopyPaste?: string | null;
   pixQrCodeUrl?: string | null;
   pixExpiresAt?: string | null;
@@ -503,7 +642,17 @@ export async function createAnonymousPagBankCheckout(
   const res = await fetch(`${apiBase}/api/payments/checkout`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ plan }),
+    body: JSON.stringify({
+      plan,
+      paymentMethod: options?.paymentMethod || 'PIX',
+      ...(options?.paymentMethod === 'CREDIT_CARD'
+        ? {
+            encryptedCard: options.encryptedCard,
+            cardHolderName: options.cardHolderName,
+            installments: options.installments || 1,
+          }
+        : {}),
+    }),
   });
 
   if (!res.ok) {
@@ -511,7 +660,9 @@ export async function createAnonymousPagBankCheckout(
     try {
       const errJson = await res.json();
       if (errJson?.message) errMsg = String(errJson.message);
-    } catch {}
+    } catch (err: unknown) {
+      logClientWarning('userPlan.op_21083', err);
+    }
     throw new Error(errMsg);
   }
 
@@ -529,6 +680,7 @@ export async function validatePaidActivation(params: {
   referenceId?: string;
   email?: string;
   name?: string;
+
   plan?: 'essential_monthly' | 'pro_lifetime';
   message?: string;
 }> {

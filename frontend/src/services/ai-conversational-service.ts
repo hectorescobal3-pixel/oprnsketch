@@ -7,6 +7,8 @@
 import { AppStorage, ScopeType, normalizeWorkspaceEnv } from './app-storage';
 import { applyAuthenticatedPlanState, getActiveRuntimePlan, getApiBaseUrl, isActiveOwner } from './user-plan-service';
 import { getCurrentFirebaseIdToken } from './firebase-client';
+import { getByokGeminiKey, hasByokGeminiKey } from './byok-key-store';
+import { asErrorLike, logClientWarning } from '../utils/safe-log';
 
 export interface ChatHistoryMessage {
   id: string;
@@ -406,14 +408,14 @@ ${leadsSummary}
     try {
       const plan = getActiveRuntimePlan();
       headers['X-Workspace-Plan'] = plan;
-      if (isActiveOwner() && typeof localStorage !== 'undefined') {
-        const userKey = localStorage.getItem('opensketch_user_gemini_key')?.trim();
+      if (isActiveOwner()) {
+        const userKey = getByokGeminiKey();
         if (userKey) {
           headers['X-Gemini-User-Key'] = userKey;
         }
       }
-    } catch {
-      // ignore storage errors
+    } catch (err: unknown) {
+      logClientWarning('aiConversational.fallback_15771', err);
     }
     return headers;
   }
@@ -427,10 +429,7 @@ ${leadsSummary}
     byokActive: boolean;
   }> {
     const defaultPlan = getActiveRuntimePlan();
-    let byokActive = false;
-    try {
-      byokActive = Boolean(localStorage.getItem('opensketch_user_gemini_key')?.trim());
-    } catch {}
+    const byokActive = hasByokGeminiKey();
 
     const defaultLimit = defaultPlan === 'free' ? 30 : defaultPlan === 'essential_monthly' ? 100 : 150;
     const now = new Date();
@@ -447,7 +446,16 @@ ${leadsSummary}
         credentials: 'include',
       });
       if (res.ok) {
-        const data = (await res.json()) as any;
+        const data = (await res.json()) as {
+          plan: 'free' | 'essential_monthly' | 'pro_lifetime';
+          used: number;
+          limit: number;
+          remaining: number;
+          resetMonth: string;
+          byokActive: boolean;
+          isOwner?: boolean;
+          role?: string;
+        };
         if (data?.isOwner === true || data?.role === 'owner') {
           applyAuthenticatedPlanState({
             plan: 'pro_lifetime',
@@ -460,12 +468,14 @@ ${leadsSummary}
         if (typeof data?.remaining === 'number' && typeof data?.limit === 'number') {
           try {
             localStorage.setItem('opensketch_ai_quota_snapshot', JSON.stringify(data));
-          } catch {}
+          } catch (err: unknown) {
+      logClientWarning('aiConversational.op_17519', err);
+    }
           return data;
         }
       }
-    } catch {
-      // fallback local
+    } catch (err: unknown) {
+      logClientWarning('aiConversational.fallback_17531', err);
     }
 
     try {
@@ -476,7 +486,9 @@ ${leadsSummary}
           return { ...parsed, byokActive };
         }
       }
-    } catch {}
+    } catch (err: unknown) {
+      logClientWarning('aiConversational.op_17952', err);
+    }
 
     return {
       plan: defaultPlan,
@@ -531,7 +543,7 @@ ${leadsSummary}
         return null;
       }
 
-      const data = (await response.json()) as any;
+      const data = (await response.json()) as { text?: string; reply?: string; message?: string; fallback?: boolean; agentUsed?: AgentUsedMetadata | null; agentName?: string; agentRole?: string; agentEmoji?: string; isOwner?: boolean; role?: string; quota?: { dailyUsed?: number; dailyLimit?: number; remaining?: number; isOwner?: boolean } };
       if (data?.isOwner === true || data?.role === 'owner' || data?.quota?.isOwner === true) {
         applyAuthenticatedPlanState({
           plan: 'pro_lifetime',
@@ -544,7 +556,9 @@ ${leadsSummary}
       if (data?.quota) {
         try {
           localStorage.setItem('opensketch_ai_quota_snapshot', JSON.stringify(data.quota));
-        } catch {}
+        } catch (err: unknown) {
+      logClientWarning('aiConversational.op_20334', err);
+    }
       }
       if (data && data.text && !data.fallback) {
         let toolAction: AiChatResponse['toolAction'] = undefined;
@@ -648,7 +662,8 @@ ${leadsSummary}
         text: textOutput.trim(),
         toolAction,
       };
-    } catch (err: any) {
+    } catch (rawErr: unknown) {
+      const err = asErrorLike(rawErr);
       if (err.name === 'AbortError') {
         console.warn('[OPENsketch Gemini Gateway] Timeout na conexão com a Gemini API (>6s). Ativando fallback cognitivo local.');
       } else {
@@ -771,7 +786,7 @@ ${leadsSummary}
   private static buildDynamicContextualResponse(
     query: string,
     snapshot: WorkspaceContextSnapshot,
-    history: ChatHistoryMessage[]
+    _history: ChatHistoryMessage[]
   ): AiChatResponse {
     const q = query.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 
@@ -990,7 +1005,7 @@ Você pode acessar o módulo **Prospecção** no menu lateral e acionar a busca 
       const topLeads = snapshot.leads.slice(0, 4);
       const leadsLines = topLeads
         .map(
-          (l, idx) =>
+          (l, _idx) =>
             `• **${l.companyName}** (${l.segment})\n  Fit Score: **${l.fitScore}%** | Status: ${l.status} | Região: ${l.region}`
         )
         .join('\n\n');
@@ -1060,7 +1075,7 @@ Deseja que eu te sugira uma abordagem comercial para este cliente?`,
       // Lista geral
       const clientLines = snapshot.clients
         .map(
-          (c, idx) =>
+          (c, _idx) =>
             `• **${c.name}**\n  Telefone: ${c.phone} | Status: ${c.status} | Total faturado: R$ ${c.totalInvoiced.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
         )
         .join('\n\n');
@@ -1212,7 +1227,7 @@ Você pode guardar imagens, fotos de trabalhos, vídeos ou contratos em PDF para
       }
 
       const docLines = snapshot.documents
-        .map((d, idx) => `• **${d.fileName}** (${d.category}) — ${d.description || 'Salvo em ' + d.uploadedAt}`)
+        .map((d, _idx) => `• **${d.fileName}** (${d.category}) — ${d.description || 'Salvo em ' + d.uploadedAt}`)
         .join('\n');
 
       return {
@@ -1336,8 +1351,8 @@ Como podemos ajudar você agora?`,
           return data.phrases;
         }
       }
-    } catch {
-      // Fallback local resiliente quando offline ou backend indisponível
+    } catch (err: unknown) {
+      logClientWarning('aiConversational.fallback_54497', err);
     }
 
     // 1. Normalização rigorosa de Localidade: nunca exibe "TODOS" ou "- TODOS"
@@ -1420,14 +1435,16 @@ Como podemos ajudar você agora?`,
       .replace(/\s+/g, ' ')
       .trim();
 
-    const targetName = params.targetCompany || cleanSector;
-
     // 4. Roteamento Seguro via Backend (/api/prospecting/generate-phrases)
     try {
       const fetchImpl = typeof window !== 'undefined' ? window.fetch.bind(window) : fetch;
-      const res = await fetchImpl('/api/prospecting/generate-phrases', {
+      const idToken = await getCurrentFirebaseIdToken();
+      const res = await fetchImpl(`${getApiBaseUrl()}/api/prospecting/generate-phrases`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+        },
         credentials: 'include',
         body: JSON.stringify({
           customPrompt: customText,
@@ -1437,13 +1454,13 @@ Como podemos ajudar você agora?`,
       });
 
       if (res.ok) {
-        const data = (await res.json()) as any;
+        const data = (await res.json()) as { phrases?: Array<{ id: string; title: string; channel: string; text: string }>; error?: string };
         if (data && data.phrases && Array.isArray(data.phrases) && data.phrases.length === 3) {
           return data.phrases;
         }
       }
-    } catch {
-      // Fallback gracioso para gerador dinâmico cognitivo local
+    } catch (err: unknown) {
+      logClientWarning('aiConversational.fallback_61660', err);
     }
 
     // 5. Motor Cognitivo Dinâmico Inteligente (Fallback em português impecável, adaptado ao pedido real)

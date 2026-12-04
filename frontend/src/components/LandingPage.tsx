@@ -851,7 +851,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     overflow: 'hidden',
                     border: '1px solid #263447',
                     backgroundColor: '#11151C',
-                    backgroundImage: "url('/assets/use-case-office.jpg')",
+                    backgroundImage: "url('/assets/use-case-office.webp')",
                     backgroundSize: 'cover',
                     backgroundPosition: 'center right',
                     minHeight: '380px',

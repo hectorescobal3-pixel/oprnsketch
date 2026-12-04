@@ -1,6 +1,9 @@
 import { GoogleAuth } from 'google-auth-library';
 
-const DATASTORE_SCOPES = ['https://www.googleapis.com/auth/datastore'];
+const DATASTORE_SCOPES = [
+  'https://www.googleapis.com/auth/datastore',
+  'https://www.googleapis.com/auth/identitytoolkit',
+];
 
 /**
  * Cria cliente GoogleAuth para Firestore REST API com suporte a:

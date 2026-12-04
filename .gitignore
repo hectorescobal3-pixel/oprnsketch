@@ -30,7 +30,11 @@ yarn-error.log*
 .system_generated/
 test-screenshots/*.png
 !test-screenshots/.gitkeep
+frontend/test-screenshots/
 
 # Operating System
 .DS_Store
 Thumbs.db
+
+# Firebase CLI local cache
+.firebase/

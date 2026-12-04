@@ -3,6 +3,7 @@ import { WorkspaceContext } from '../components/HeaderNavigation';
 import { AppStorage, AdItem } from '../services/app-storage';
 import { sanitizeAndCompressImage } from '../security/file-security';
 import { sanitizePlainText } from '../security/sanitizer';
+import { useToast } from '../hooks/useToast';
 
 interface AnunciosViewProps {
   context?: WorkspaceContext;
@@ -12,7 +13,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
   const scope = context?.type || 'PERSONAL';
   const [ads, setAds] = useState<AdItem[]>([]);
   const [activeFormatFilter, setActiveFormatFilter] = useState<'TODOS' | AdItem['format']>('TODOS');
-  const [notification, setNotification] = useState<string | null>(null);
+  const { toastMessage: notification, showToast } = useToast(3500);
 
   // Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -59,11 +60,6 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
     };
   };
 
-  const showToast = (msg: string) => {
-    setNotification(msg);
-    setTimeout(() => setNotification(null), 3500);
-  };
-
   useEffect(() => {
     setAds(AppStorage.getAds(scope));
   }, [scope]);
@@ -97,9 +93,10 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
       const compressedDataUrl = await sanitizeAndCompressImage(file, 480, 0.65);
       setFormImagePreview(compressedDataUrl);
       showToast('✓ Imagem validada e protegida com sucesso.');
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.warn('OPENsketch File Armor: Upload bloqueado por segurança:', err);
-      alert(err?.message || 'Arquivo não permitido ou inválido. Envie apenas fotos JPG, PNG ou WEBP.');
+      const errMsg = err instanceof Error && err.message ? err.message : 'Arquivo não permitido ou inválido. Envie apenas fotos JPG, PNG ou WEBP.';
+      showToast(errMsg, 4500);
       setFormImagePreview(null);
       if (e.target) e.target.value = '';
     } finally {
@@ -112,7 +109,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
 
     const cleanTitle = sanitizePlainText(formTitle);
     if (!cleanTitle) {
-      alert('Por favor, informe o título da sua ideia ou anúncio.');
+      showToast('Por favor, informe o título da sua ideia ou anúncio.');
       return;
     }
 
@@ -153,7 +150,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
     } catch (error) {
       console.error('Falha ao salvar anúncio:', error);
       setIsSaving(false);
-      alert('Não foi possível salvar o anúncio. Tente novamente sem a imagem.');
+      showToast('Não foi possível salvar o anúncio. Tente novamente sem a imagem.', 4500);
     }
   };
 
@@ -253,7 +250,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
         ].map((tab) => (
           <button
             key={tab.id}
-            onClick={() => setActiveFormatFilter(tab.id as any)}
+            onClick={() => setActiveFormatFilter(tab.id as 'TODOS' | AdItem['format'])}
             style={{
               padding: '10px 18px',
               minHeight: '40px',
@@ -517,7 +514,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
                   <label style={simpleLabelStyle}>Onde você vai postar?</label>
                   <select
                     value={formFormat}
-                    onChange={(e) => setFormFormat(e.target.value as any)}
+                    onChange={(e) => setFormFormat(e.target.value as AdItem['format'])}
                     style={simpleInputStyle}
                   >
                     <option value="9:16">📱 Stories / Reels (Vídeo em pé no celular)</option>

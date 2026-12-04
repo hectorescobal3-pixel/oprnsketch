@@ -5,13 +5,15 @@ import {
   createUserWithEmailAndPassword,
   getAuth,
   onAuthStateChanged,
+  sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
   updateProfile,
 } from 'firebase/auth';
-import { Firestore, doc, getFirestore, setDoc } from 'firebase/firestore';
+import { Firestore, getFirestore } from 'firebase/firestore';
+import { logClientWarning } from '../utils/safe-log';
 
 export interface FirebaseSessionUser {
   uid: string;
@@ -21,7 +23,7 @@ export interface FirebaseSessionUser {
 }
 
 export function getFirebaseWebConfig() {
-  const env = (typeof import.meta !== 'undefined' && (import.meta as any).env) || {};
+  const env = (typeof import.meta !== 'undefined' && (import.meta as { env?: Record<string, string | undefined> }).env) || {};
   const apiKey = env.VITE_FIREBASE_API_KEY;
   const projectId = env.VITE_FIREBASE_PROJECT_ID;
   if (!apiKey || !projectId) return null;
@@ -168,6 +170,7 @@ export async function registerWithEmailFirebase(
   if (name.trim()) {
     await updateProfile(cred.user, { displayName: name.trim() });
   }
+  sendEmailVerification(cred.user).catch((err: unknown) => logClientWarning('firebase.sendEmailVerification', err));
   const idToken = await cred.user.getIdToken();
   lastIdToken = idToken;
   return {
@@ -191,26 +194,5 @@ export async function signOutFirebase(): Promise<void> {
   const auth = getFirebaseAuthClient();
   if (auth) {
     await signOut(auth);
-  }
-}
-
-export async function syncWorkspaceSummaryToFirestore(
-  uid: string,
-  scope: 'PERSONAL' | 'CORPORATE',
-  payload: Record<string, unknown>
-): Promise<void> {
-  const db = getFirebaseFirestoreDb();
-  if (!db || !uid) return;
-  try {
-    await setDoc(
-      doc(db, 'users', uid, 'workspaces', scope.toLowerCase()),
-      {
-        ...payload,
-        updatedAt: new Date().toISOString(),
-      },
-      { merge: true }
-    );
-  } catch {
-    // Regras de segurança ou modo offline tratados silenciosamente
   }
 }

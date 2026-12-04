@@ -1,4 +1,10 @@
 import { createFirestoreGoogleAuth } from './google-auth-helper';
+import { fetchWithTimeout } from './fetch-with-timeout';
+import {
+  buildFirestoreDocumentUrl,
+  buildFirestoreRunQueryUrl,
+  getFirestoreProjectId,
+} from './firestore-rest-client';
 import {
   sendOverdue7DaysEmail,
   sendRenewalReminder3DaysEmail,
@@ -10,10 +16,6 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const googleAuth = createFirestoreGoogleAuth();
 
 let jobStarted = false;
-
-function getProjectId(): string | null {
-  return process.env.FIREBASE_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT || null;
-}
 
 function getAppBaseUrl(): string {
   const origins = (process.env.ALLOWED_ORIGINS || process.env.ALLOWED_ORIGIN || '').split(',')[0]?.trim();
@@ -27,26 +29,32 @@ async function patchUserReminderFlag(
   field: 'reminder3DaysSentFor' | 'overdue7DaysSentFor',
   value: string
 ): Promise<void> {
-  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-    projectId
-  )}/databases/(default)/documents/users/${encodeURIComponent(uid)}?updateMask.fieldPaths=${field}`;
+  const url = buildFirestoreDocumentUrl(
+    projectId,
+    `users/${encodeURIComponent(uid)}`,
+    `updateMask.fieldPaths=${field}`
+  );
 
-  await fetch(url, {
-    method: 'PATCH',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      fields: {
-        [field]: { stringValue: value },
+  await fetchWithTimeout(
+    url,
+    {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
       },
-    }),
-  });
+      body: JSON.stringify({
+        fields: {
+          [field]: { stringValue: value },
+        },
+      }),
+    },
+    8000
+  );
 }
 
 export async function runBillingReminderCheck(): Promise<void> {
-  const projectId = getProjectId();
+  const projectId = getFirestoreProjectId();
   if (!projectId) return;
 
   try {
@@ -54,32 +62,41 @@ export async function runBillingReminderCheck(): Promise<void> {
     const token = (await client.getAccessToken())?.token;
     if (!token) return;
 
-    const queryUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-      projectId
-    )}/databases/(default)/documents:runQuery`;
+    const queryUrl = buildFirestoreRunQueryUrl(projectId);
 
-    const res = await fetch(queryUrl, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        structuredQuery: {
-          from: [{ collectionId: 'users' }],
-          where: {
-            fieldFilter: {
-              field: { fieldPath: 'plan' },
-              op: 'EQUAL',
-              value: { stringValue: 'essential_monthly' },
+    const res = await fetchWithTimeout(
+      queryUrl,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: 'users' }],
+            where: {
+              fieldFilter: {
+                field: { fieldPath: 'plan' },
+                op: 'EQUAL',
+                value: { stringValue: 'essential_monthly' },
+              },
             },
           },
-        },
-      }),
-    });
+        }),
+      },
+      10000
+    );
 
+    type FirestoreUserFieldValue = {
+      stringValue?: string;
+      booleanValue?: boolean;
+      timestampValue?: string;
+    };
     if (!res.ok) return;
-    const rows = (await res.json()) as Array<{ document?: { name?: string; fields?: Record<string, any> } }>;
+    const rows = (await res.json()) as Array<{
+      document?: { name?: string; fields?: Record<string, FirestoreUserFieldValue> };
+    }>;
     if (!Array.isArray(rows)) return;
 
     const nowMs = Date.now();

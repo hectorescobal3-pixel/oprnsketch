@@ -1,10 +1,5 @@
 User-agent: *
 Allow: /
-Allow: /recursos
-Allow: /blog
-Allow: /planos
-Allow: /entrar
-Allow: /privacidade
-Allow: /termos
+Disallow: /api/
 
-Sitemap: https://opensketch.com.br/sitemap.xml
+Sitemap: https://opensketch-e7eb1.web.app/sitemap.xml

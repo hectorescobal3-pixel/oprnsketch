@@ -1,23 +1,96 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { WorkspaceContext } from '../components/HeaderNavigation';
 import { AiConversationalService } from '../services/ai-conversational-service';
+import { AppStorage, TAX_REGIME_OPTIONS } from '../services/app-storage';
+import { getCurrentFirebaseIdToken } from '../services/firebase-client';
+import { getApiBaseUrl } from '../services/user-plan-service';
+import { formatBRL } from '../utils/formatters';
 
 interface FinanceiroViewProps {
   context: WorkspaceContext;
 }
 
+function renderInlineMarkdown(text: string): React.ReactNode[] {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={idx} style={{ color: '#F8FAFC', fontWeight: 700 }}>
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    return <React.Fragment key={idx}>{part.replace(/\*\*/g, '')}</React.Fragment>;
+  });
+}
+
+function renderFormattedMarkdown(markdown: string): React.ReactNode {
+  const lines = markdown.split(/\r?\n/);
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+      {lines.map((rawLine, idx) => {
+        const line = rawLine.trim();
+        if (!line) return <div key={idx} style={{ height: '4px' }} />;
+
+        if (line.startsWith('### ')) {
+          return (
+            <div key={idx} style={{ fontSize: '14px', fontWeight: 700, color: '#93C5FD', marginTop: '6px' }}>
+              {renderInlineMarkdown(line.slice(4))}
+            </div>
+          );
+        }
+        if (line.startsWith('## ')) {
+          return (
+            <div key={idx} style={{ fontSize: '15px', fontWeight: 700, color: '#F8FAFC', marginTop: '6px' }}>
+              {renderInlineMarkdown(line.slice(3))}
+            </div>
+          );
+        }
+        if (/^[-•*]\s+/.test(line)) {
+          return (
+            <div key={idx} style={{ display: 'flex', gap: '8px', paddingLeft: '4px' }}>
+              <span style={{ color: '#60A5FA', fontWeight: 700 }}>•</span>
+              <span>{renderInlineMarkdown(line.replace(/^[-•*]\s+/, ''))}</span>
+            </div>
+          );
+        }
+        return <div key={idx}>{renderInlineMarkdown(line)}</div>;
+      })}
+    </div>
+  );
+}
+
 export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
   const isPersonalEnv = context.type === 'PERSONAL';
 
-  // === Estado: Minha Empresa (CORPORATE) ===
+  const loadDefaultTaxFromProfile = () => {
+    const profile = AppStorage.getProfile(context.type);
+    return typeof profile.defaultTaxRate === 'number' ? String(profile.defaultTaxRate) : '0';
+  };
+
+  // === Estado: Minha Empresa (CORPORATE - 5 campos essenciais) ===
+  const [currentPrice, setCurrentPrice] = useState<string>('119.99');
   const [unitCost, setUnitCost] = useState<string>('0');
-  const [taxPercent, setTaxPercent] = useState<string>('0');
-  const [selectedTaxRegime, setSelectedTaxRegime] = useState<string | null>(null);
-  const [commissionPercent, setCommissionPercent] = useState<string>('0');
-  const [targetMarginPercent, setTargetMarginPercent] = useState<string>('0');
-  const [currentPrice, setCurrentPrice] = useState<string>('0');
-  const [requestedDiscount, setRequestedDiscount] = useState<string>('0');
-  const [monthlyProfitGoal, setMonthlyProfitGoal] = useState<string>('0');
+  const [commissionPercent, setCommissionPercent] = useState<string>('20');
+  const [taxPercent, setTaxPercent] = useState<string>(() => loadDefaultTaxFromProfile());
+  const [monthlyProfitGoal, setMonthlyProfitGoal] = useState<string>('1000');
+
+  const [simSnapshot, setSimSnapshot] = useState(() => ({
+    price: 119.99,
+    cost: 0,
+    commissionPct: 20,
+    taxPct: Number(loadDefaultTaxFromProfile()) || 0,
+    profitGoal: 1000,
+  }));
+
+  useEffect(() => {
+    const nextTax = loadDefaultTaxFromProfile();
+    setTaxPercent(nextTax);
+    setSimSnapshot((prev) => ({
+      ...prev,
+      taxPct: Number(nextTax) || 0,
+    }));
+  }, [context.type]);
 
   // === Estado: Meu Trabalho (PERSONAL) ===
   const [saleTablePrice, setSaleTablePrice] = useState<string>('0');
@@ -39,33 +112,35 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
   const [aiAgentBadge, setAiAgentBadge] = useState<string>('Mike • Finanças');
   const [isLoadingAi, setIsLoadingAi] = useState<boolean>(false);
 
-  const taxRegimes = [
-    { id: 'mei', label: 'MEI (0%)', rate: '0' },
-    { id: 'simples', label: 'Simples Nacional (6%)', rate: '6' },
-    { id: 'presumido', label: 'Lucro Presumido (13,33%)', rate: '13.33' },
-    { id: 'real', label: 'Lucro Real (18,5%)', rate: '18.5' },
-  ];
+  const activeProfile = AppStorage.getProfile(context.type);
+  const activeRegimeLabel =
+    TAX_REGIME_OPTIONS.find((r) => r.id === activeProfile.taxRegime)?.label || 'Não definido (0%)';
 
-  // Cálculos: Minha Empresa
-  const cost = Math.max(0, Number(unitCost) || 0);
-  const tax = Math.max(0, Math.min(80, Number(taxPercent) || 0)) / 100;
-  const comm = Math.max(0, Math.min(80, Number(commissionPercent) || 0)) / 100;
-  const margin = Math.max(0, Math.min(90, Number(targetMarginPercent) || 0)) / 100;
+  // Cálculos ao vivo dos inputs + snapshot confirmado em "Calcular e Simular"
   const price = Math.max(0, Number(currentPrice) || 0);
-  const discount = Math.max(0, Number(requestedDiscount) || 0);
+  const cost = Math.max(0, Number(unitCost) || 0);
+  const commPct = Math.max(0, Math.min(80, Number(commissionPercent) || 0));
+  const taxPct = Math.max(0, Math.min(80, Number(taxPercent) || 0));
   const profitGoal = Math.max(0, Number(monthlyProfitGoal) || 0);
+  const liveCommissionPerSale = price * (commPct / 100);
 
-  const denominator = 1 - margin - tax - comm;
-  const minSafePrice = denominator > 0.01 ? cost / denominator : 0;
-  const priceAfterDiscount = Math.max(0, price - discount);
-  const netProfitAtCurrent = price * (1 - tax - comm) - cost;
-  const netProfitAfterDiscount = priceAfterDiscount * (1 - tax - comm) - cost;
-  const maxSafeDiscountReais = Math.max(0, price - minSafePrice);
-  const maxSafeDiscountPct = price > 0 ? (maxSafeDiscountReais / price) * 100 : 0;
-  const isDiscountSafe = priceAfterDiscount >= minSafePrice && minSafePrice > 0;
+  const handleSimulateCorporate = () => {
+    setSimSnapshot({
+      price,
+      cost,
+      commissionPct: commPct,
+      taxPct,
+      profitGoal,
+    });
+  };
 
-  const requiredSalesForGoal = netProfitAtCurrent > 0 ? Math.ceil(profitGoal / netProfitAtCurrent) : 0;
-  const requiredRevenueForGoal = requiredSalesForGoal * price;
+  const simCommissionReais = simSnapshot.price * (simSnapshot.commissionPct / 100);
+  const simTaxReais = simSnapshot.price * (simSnapshot.taxPct / 100);
+  const simNetProfitPerSale = simSnapshot.price - simSnapshot.cost - simCommissionReais - simTaxReais;
+  const simNetMarginPct = simSnapshot.price > 0 ? (simNetProfitPerSale / simSnapshot.price) * 100 : 0;
+  const simRequiredSales =
+    simNetProfitPerSale > 0 ? Math.ceil(simSnapshot.profitGoal / simNetProfitPerSale) : 0;
+  const simRequiredRevenue = simRequiredSales * simSnapshot.price;
 
   // Cálculos: Meu Trabalho (Comissão & Desconto Estratégico)
   const tablePrice = Math.max(0, Number(saleTablePrice) || 0);
@@ -85,9 +160,6 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
   const salesNeededForCommissionGoal =
     netCommissionAfterDiscount > 0 ? Math.ceil(commGoal / netCommissionAfterDiscount) : 0;
 
-  const formatBRL = (val: number) =>
-    val.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
-
   const handleCalculateStrategicDiscount = () => {
     if (tablePrice <= 0) {
       setStrategicSuggestion({
@@ -100,8 +172,6 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
       return;
     }
 
-    // Estratégia: se o cliente pediu acima do teto, ancora na metade da margem autorizada ou no teto seguro;
-    // se pediu dentro ou nada, oferece no máximo 40% da folga autorizada para fechar rápido preservando comissão.
     const anchorTargetReais =
       clientDiscReais > maxAllowedDiscountReais
         ? maxAllowedDiscountReais * 0.75
@@ -129,20 +199,144 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
     });
   };
 
+  const buildDynamicMikeAnalysis = (questionText: string): string => {
+    if (isPersonalEnv) {
+      return [
+        `### Análise Financeira — Mike • Finanças (Meu Trabalho)`,
+        `- **Preço de Tabela:** ${formatBRL(tablePrice)} | **Comissão:** ${personalCommissionPct}% (${formatBRL(grossCommission)})`,
+        `- **Fechamento com Desconto:** ${formatBRL(finalClosingPrice)} | **Sua Comissão Líquida:** ${formatBRL(netCommissionAfterDiscount)}`,
+        `- **Meta Mensal:** ${formatBRL(commGoal)} (${salesNeededForCommissionGoal} venda(s) necessária(s))`,
+        questionText
+          ? `- **Resposta à sua pergunta:** "${questionText}" — preserve seu piso mínimo de ${formatBRL(minAuthorizedClosingPrice)} e ancore valor em entrega e prazo antes de ceder desconto.`
+          : `- **Recomendação:** Defenda o valor cheio de ${formatBRL(tablePrice)} e só use até ${maxAuthorizedDiscountPct}% de desconto em último caso.`,
+      ].join('\n');
+    }
+
+    // Extrai nome do colaborador se citado (ex: "funcionário Carlos", "vendedor João")
+    const nameMatch = questionText.match(
+      /(?:funcion[aá]ri[oa]|vendedor(?:a)?|colaborador(?:a)?|atendente|consultor(?:a)?|para\s+[oa]|pr[oa])\s+([A-ZÀ-Úa-zà-ú]{2,24})/i
+    );
+    const stopWords = new Set(['de', 'da', 'do', 'um', 'uma', 'que', 'com', 'e', 'ou', 'sobre', 'meu', 'minha', 'seu', 'sua', 'esse', 'essa', 'plano', 'valor']);
+    const rawName = nameMatch?.[1] && !stopWords.has(nameMatch[1].toLowerCase()) ? nameMatch[1] : null;
+    const collaboratorName = rawName
+      ? rawName.charAt(0).toUpperCase() + rawName.slice(1).toLowerCase()
+      : null;
+
+    // Extrai valores monetários com ou sem "R$" (BR: 110,00 / 1.200,50 | US: 39.99)
+    const parseDecimalToken = (token: string): number => {
+      if (token.includes(',') && token.includes('.')) {
+        return Number(token.replace(/\./g, '').replace(',', '.'));
+      }
+      if (token.includes(',')) {
+        return Number(token.replace(',', '.'));
+      }
+      return Number(token);
+    };
+
+    const priceMatches = Array.from(
+      questionText.matchAll(/(?:R\$\s*(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d{1,6}(?:[.,]\d{1,2})?)|(\d{1,3}(?:\.\d{3})*,\d{1,2}|\d{1,6}\.\d{1,2}))(?!\s*%)/gi)
+    )
+      .map((m) => parseDecimalToken(m[1] || m[2] || ''))
+      .filter((n) => Number.isFinite(n) && n > 0);
+
+    const hasCommissionIntent =
+      /comiss[aã]o|como[cç][aã]o|comi[cç][aã]o|porcentagem|percentual|repasse/i.test(questionText);
+
+    const pctMatch = questionText.match(/(\d{1,2}(?:[.,]\d{1,2})?)\s*%/);
+    const mentionedCommPct = pctMatch ? Number(pctMatch[1].replace(',', '.')) : null;
+    const effectiveCommPct =
+      mentionedCommPct !== null && mentionedCommPct > 0 && mentionedCommPct <= 60
+        ? mentionedCommPct
+        : commPct > 0
+        ? commPct
+        : 20;
+
+    const uniqueMentioned = Array.from(new Set(priceMatches));
+    const targetPrices =
+      uniqueMentioned.length > 0
+        ? price > 0 && !uniqueMentioned.some((v) => Math.abs(v - price) < 0.01)
+          ? [...uniqueMentioned, price]
+          : uniqueMentioned
+        : [price];
+
+    const lines: string[] = [
+      `### Diagnóstico Prático${collaboratorName ? ` para ${collaboratorName}` : ''} — Mike • Finanças`,
+      `Considerando **Imposto de ${taxPct}%** (${activeRegimeLabel}), **Custo de ${formatBRL(cost)}** e **${hasCommissionIntent ? 'Comissão sugerida' : 'Comissão'} de ${effectiveCommPct}%**${collaboratorName ? ` para **${collaboratorName}**` : ''}:`,
+    ];
+
+    targetPrices.forEach((p, idx) => {
+      const commVal = p * (effectiveCommPct / 100);
+      const taxVal = p * (taxPct / 100);
+      const netVal = p - cost - commVal - taxVal;
+      const netPct = p > 0 ? (netVal / p) * 100 : 0;
+      const salesGoal = netVal > 0 && profitGoal > 0 ? Math.ceil(profitGoal / netVal) : 0;
+      const isCalcFallback = uniqueMentioned.length > 0 && Math.abs(p - price) < 0.01 && !uniqueMentioned.includes(p);
+
+      lines.push(
+        `- **${isCalcFallback ? 'Cenário da Calculadora' : `Plano/Valor ${targetPrices.length > 1 ? idx + 1 : 'Atual'}`} (${formatBRL(p)}):** Repasse para ${collaboratorName || 'o colaborador'} = **${effectiveCommPct}% (${formatBRL(commVal)})** | Imposto = **${formatBRL(taxVal)}** | Lucro líquido limpo = **${formatBRL(netVal)} (${netPct.toFixed(1)}%)**${salesGoal > 0 ? ` • **${salesGoal} venda(s)** para bater ${formatBRL(profitGoal)}` : ''}`
+      );
+    });
+
+    lines.push(
+      `- **Regra de Ouro:** Para manter saúde de caixa com ${taxPct}% de imposto, mantenha a comissão entre **15% e ${Math.min(30, Math.max(15, Math.round(100 - taxPct - 45)))}%**, garantindo margem líquida positiva acima de **45%** por venda.`
+    );
+    return lines.join('\n');
+  };
+
   const handleAskMike = async (customPrompt?: string) => {
     setIsLoadingAi(true);
-    try {
-      const promptToSend =
-        customPrompt ||
-        (isPersonalEnv
-          ? `Mike • Finanças, analise minha negociação no ambiente Meu Trabalho: valor de tabela ${formatBRL(tablePrice)}, minha comissão ${personalCommissionPct}%, desconto máximo autorizado ${maxAuthorizedDiscountPct}%, desconto pedido pelo cliente ${formatBRL(clientDiscReais)} e meta mensal de comissão ${formatBRL(commGoal)}. Comissão líquida após desconto está em ${formatBRL(netCommissionAfterDiscount)}. Como fechar sem queimar minha comissão?`
-          : `Mike • Finanças, analise meu cenário atual: custo R$ ${cost.toFixed(2)}, impostos ${taxPercent}%, comissão ${commissionPercent}%, margem alvo ${targetMarginPercent}%, preço atual R$ ${price.toFixed(2)} e pedido de desconto de R$ ${discount.toFixed(2)}. Preço mínimo calculado é ${formatBRL(minSafePrice)}. Qual sua recomendação financeira e comercial?`);
+    setAiAgentBadge('Mike • Finanças');
+    const cleanQuestion = (customPrompt ?? aiQuestion).trim();
 
-      const res = await AiConversationalService.generateResponse(promptToSend, context.type, []);
-      setAiResponse(res.text);
-      if (res.agentUsed?.badge) {
-        setAiAgentBadge(res.agentUsed.badge);
+    try {
+      const snapshot = AiConversationalService.collectActiveWorkspaceSnapshot(context.type);
+      const contextSummary = isPersonalEnv
+        ? `Ambiente Meu Trabalho: valor de tabela ${formatBRL(tablePrice)}, comissão ${personalCommissionPct}%, desconto máximo ${maxAuthorizedDiscountPct}%, desconto pedido ${formatBRL(clientDiscReais)}, meta ${formatBRL(commGoal)}.`
+        : `Ambiente Minha Empresa (Centro de Inteligência): Preço de Venda ${formatBRL(price)}, Custo ${formatBRL(cost)}, Comissão do Funcionário ${commPct}% (${formatBRL(liveCommissionPerSale)} por venda), Imposto ${taxPct}% (${activeRegimeLabel}), Meta de Lucro Líquido Mensal ${formatBRL(profitGoal)}, Lucro Líquido por Venda ${formatBRL(price - cost - liveCommissionPerSale - price * (taxPct / 100))}.`;
+
+      const promptToSend = cleanQuestion
+        ? `${cleanQuestion}\n\n[Dados atuais da calculadora: ${contextSummary}] Responda exclusivamente como Mike • Finanças de forma prática, calculando individualmente cada valor citado (mesmo sem R$), com comissão em % e R$, imposto, lucro líquido limpo e vendas para a meta.`
+        : `Analise os números atuais da calculadora e diga quanto dar de comissão (% e R$), quanto vai de imposto e quanto sobra limpo para a empresa:\n${contextSummary}`;
+
+      const idToken = await getCurrentFirebaseIdToken();
+      const apiBase = getApiBaseUrl();
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 16000);
+
+      try {
+        const res = await fetch(`${apiBase}/api/ai/chat`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Workspace-Context': isPersonalEnv ? 'personal' : 'corporate',
+            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+          },
+          credentials: 'include',
+          signal: controller.signal,
+          body: JSON.stringify({
+            prompt: promptToSend.slice(0, 1500),
+            agentId: 'finance-financial-controller',
+            workspaceSnapshot: snapshot,
+          }),
+        });
+        clearTimeout(timeout);
+
+        if (res.ok) {
+          const data = (await res.json()) as { text?: string; fallback?: boolean; agentUsed?: { badge?: string; name?: string; role?: string } | null; error?: string; message?: string };
+          if (data?.text && !data.fallback) {
+            setAiResponse(String(data.text));
+            if (data?.agentUsed?.badge) {
+              setAiAgentBadge(String(data.agentUsed.badge));
+            }
+            return;
+          }
+        }
+      } catch {
+        clearTimeout(timeout);
       }
+
+      // Contingência dinâmica do próprio Mike • Finanças (nunca retorna template estático da Lana)
+      setAiResponse(buildDynamicMikeAnalysis(cleanQuestion));
     } finally {
       setIsLoadingAi(false);
     }
@@ -392,152 +586,171 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
           </>
         ) : (
           <>
-            {/* Parâmetros: Minha Empresa */}
+            {/* Calculadora Limpa (5 campos essenciais): Minha Empresa */}
             <div style={cardStyle}>
               <h2 style={{ margin: '0 0 16px 0', fontSize: '16px', fontWeight: 700 }}>
-                Estrutura de Custos & Preço
+                Calculadora Comercial & Margem
               </h2>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px' }}>
                 <label style={{ fontSize: '12px', color: '#94A3B8', display: 'flex', flexDirection: 'column', gap: '5px' }}>
-                  Custo Direto (R$)
-                  <input type="number" min="0" step="0.01" placeholder="Ex: 450" value={unitCost} onChange={(e) => setUnitCost(e.target.value)} style={inputStyle} />
-                </label>
-                <label style={{ fontSize: '12px', color: '#94A3B8', display: 'flex', flexDirection: 'column', gap: '5px' }}>
-                  Preço Atual (R$)
-                  <input type="number" min="0" step="0.01" placeholder="Ex: 850" value={currentPrice} onChange={(e) => setCurrentPrice(e.target.value)} style={inputStyle} />
-                </label>
-
-                {/* Botões de Regime Tributário logo acima de Impostos (%) */}
-                <div style={{ gridColumn: '1 / -1', display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '4px' }}>
-                  {taxRegimes.map((regime) => {
-                    const isSelected = selectedTaxRegime === regime.id || taxPercent === regime.rate;
-                    return (
-                      <button
-                        key={regime.id}
-                        type="button"
-                        onClick={() => {
-                          setSelectedTaxRegime(regime.id);
-                          setTaxPercent(regime.rate);
-                        }}
-                        style={{
-                          padding: '7px 11px',
-                          borderRadius: '8px',
-                          fontSize: '12px',
-                          fontWeight: 600,
-                          cursor: 'pointer',
-                          border: isSelected ? '1px solid #60A5FA' : '1px solid #2C333D',
-                          backgroundColor: isSelected ? 'rgba(59, 130, 246, 0.22)' : '#121417',
-                          color: isSelected ? '#F8FAFC' : '#94A3B8',
-                          transition: 'all 0.15s ease',
-                        }}
-                      >
-                        {regime.label}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <label style={{ fontSize: '12px', color: '#94A3B8', display: 'flex', flexDirection: 'column', gap: '5px' }}>
-                  Impostos (%)
+                  Preço de Venda (R$)
                   <input
                     type="number"
                     min="0"
-                    max="80"
                     step="0.01"
-                    placeholder="Ex: 8"
-                    value={taxPercent}
-                    onChange={(e) => {
-                      setTaxPercent(e.target.value);
-                      setSelectedTaxRegime(null);
-                    }}
+                    placeholder="Ex: 119.99"
+                    value={currentPrice}
+                    onChange={(e) => setCurrentPrice(e.target.value)}
                     style={inputStyle}
                   />
                 </label>
+
                 <label style={{ fontSize: '12px', color: '#94A3B8', display: 'flex', flexDirection: 'column', gap: '5px' }}>
-                  Comissão / Taxas (%)
-                  <input type="number" min="0" max="80" step="0.5" placeholder="Ex: 5" value={commissionPercent} onChange={(e) => setCommissionPercent(e.target.value)} style={inputStyle} />
+                  Custo do Produto / Serviço (R$)
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    placeholder="0"
+                    value={unitCost}
+                    onChange={(e) => setUnitCost(e.target.value)}
+                    style={inputStyle}
+                  />
                 </label>
-                <label style={{ fontSize: '12px', color: '#94A3B8', display: 'flex', flexDirection: 'column', gap: '5px' }}>
-                  Margem Desejada (%)
-                  <input type="number" min="0" max="90" step="0.5" placeholder="Ex: 25" value={targetMarginPercent} onChange={(e) => setTargetMarginPercent(e.target.value)} style={inputStyle} />
-                </label>
-                <label style={{ fontSize: '12px', color: '#94A3B8', display: 'flex', flexDirection: 'column', gap: '5px' }}>
-                  Desconto Pedido (R$)
-                  <input type="number" min="0" step="0.01" placeholder="Ex: 100" value={requestedDiscount} onChange={(e) => setRequestedDiscount(e.target.value)} style={inputStyle} />
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <label style={{ fontSize: '12px', color: '#94A3B8', display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                    Comissão do Funcionário (%)
+                    <input
+                      type="number"
+                      min="0"
+                      max="80"
+                      step="0.5"
+                      placeholder="Ex: 20"
+                      value={commissionPercent}
+                      onChange={(e) => setCommissionPercent(e.target.value)}
+                      style={inputStyle}
+                    />
+                  </label>
+                  <span style={{ fontSize: '11.5px', color: '#93C5FD', fontWeight: 600 }}>
+                    Repasse por venda: {formatBRL(liveCommissionPerSale)}
+                  </span>
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <label style={{ fontSize: '12px', color: '#94A3B8', display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                    Imposto (%)
+                    <input
+                      type="number"
+                      min="0"
+                      max="80"
+                      step="0.01"
+                      placeholder="Ex: 6"
+                      value={taxPercent}
+                      onChange={(e) => setTaxPercent(e.target.value)}
+                      style={inputStyle}
+                    />
+                  </label>
+                  <span style={{ fontSize: '11px', color: '#64748B' }}>
+                    Padrão do Perfil: {activeRegimeLabel}
+                  </span>
+                </div>
+
+                <label style={{ gridColumn: '1 / -1', fontSize: '12px', color: '#94A3B8', display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                  Meta de Lucro Líquido no Mês (R$)
+                  <input
+                    type="number"
+                    min="0"
+                    step="10"
+                    placeholder="Ex: 1000"
+                    value={monthlyProfitGoal}
+                    onChange={(e) => setMonthlyProfitGoal(e.target.value)}
+                    style={inputStyle}
+                  />
                 </label>
               </div>
+
+              <button
+                type="button"
+                onClick={handleSimulateCorporate}
+                style={{
+                  marginTop: '16px',
+                  width: '100%',
+                  padding: '12px 18px',
+                  borderRadius: '10px',
+                  border: '1px solid #4A7296',
+                  backgroundColor: '#2C4863',
+                  color: '#FFFFFF',
+                  fontSize: '14px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Calcular e Simular
+              </button>
             </div>
 
-            {/* Diagnóstico em Tempo Real: Minha Empresa */}
+            {/* Cards de Resultado: Minha Empresa */}
             <div style={cardStyle}>
               <h2 style={{ margin: '0 0 16px 0', fontSize: '16px', fontWeight: 700 }}>
-                Diagnóstico de Margem & Desconto
+                Resultado da Simulação
               </h2>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '14px' }}>
-                <div style={{ backgroundColor: '#121417', border: '1px solid #272C34', borderRadius: '10px', padding: '12px' }}>
-                  <div style={{ fontSize: '11px', color: '#94A3B8' }}>Preço Mínimo Seguro</div>
-                  <div style={{ fontSize: '20px', fontWeight: 800, color: '#F8FAFC', marginTop: '4px' }}>
-                    {denominator > 0.01 ? formatBRL(minSafePrice) : 'Inválido (>100%)'}
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '12px', marginBottom: '14px' }}>
+                <div style={{ backgroundColor: '#121417', border: '1px solid #272C34', borderRadius: '10px', padding: '14px' }}>
+                  <div style={{ fontSize: '12px', color: '#94A3B8' }}>Lucro Líquido por Venda (R$)</div>
+                  <div style={{ fontSize: '24px', fontWeight: 800, color: simNetProfitPerSale >= 0 ? '#10B981' : '#EF4444', marginTop: '4px' }}>
+                    {formatBRL(simNetProfitPerSale)}
+                  </div>
+                  <div style={{ fontSize: '12px', color: '#94A3B8', marginTop: '2px' }}>
+                    Margem líquida real: {simNetMarginPct.toFixed(1)}% • Imposto: {formatBRL(simTaxReais)} ({simSnapshot.taxPct}%)
                   </div>
                 </div>
-                <div style={{ backgroundColor: '#121417', border: '1px solid #272C34', borderRadius: '10px', padding: '12px' }}>
-                  <div style={{ fontSize: '11px', color: '#94A3B8' }}>Desconto Máximo Seguro</div>
-                  <div style={{ fontSize: '20px', fontWeight: 800, color: '#4A7296', marginTop: '4px' }}>
-                    {formatBRL(maxSafeDiscountReais)} ({maxSafeDiscountPct.toFixed(1)}%)
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                  <div style={{ backgroundColor: '#121417', border: '1px solid #272C34', borderRadius: '10px', padding: '14px' }}>
+                    <div style={{ fontSize: '12px', color: '#94A3B8' }}>Comissão por Venda (R$)</div>
+                    <div style={{ fontSize: '20px', fontWeight: 800, color: '#93C5FD', marginTop: '4px' }}>
+                      {formatBRL(simCommissionReais)}
+                    </div>
+                    <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '2px' }}>
+                      {simSnapshot.commissionPct}% sobre {formatBRL(simSnapshot.price)}
+                    </div>
                   </div>
-                </div>
-                <div style={{ backgroundColor: '#121417', border: '1px solid #272C34', borderRadius: '10px', padding: '12px' }}>
-                  <div style={{ fontSize: '11px', color: '#94A3B8' }}>Lucro Líquido Atual</div>
-                  <div style={{ fontSize: '18px', fontWeight: 700, color: netProfitAtCurrent >= 0 ? '#10B981' : '#EF4444', marginTop: '4px' }}>
-                    {formatBRL(netProfitAtCurrent)}
-                  </div>
-                </div>
-                <div style={{ backgroundColor: '#121417', border: '1px solid #272C34', borderRadius: '10px', padding: '12px' }}>
-                  <div style={{ fontSize: '11px', color: '#94A3B8' }}>Lucro Após Desconto</div>
-                  <div style={{ fontSize: '18px', fontWeight: 700, color: netProfitAfterDiscount >= 0 ? '#10B981' : '#EF4444', marginTop: '4px' }}>
-                    {formatBRL(netProfitAfterDiscount)}
+
+                  <div style={{ backgroundColor: '#121417', border: '1px solid #272C34', borderRadius: '10px', padding: '14px' }}>
+                    <div style={{ fontSize: '12px', color: '#94A3B8' }}>Vendas Necessárias no Mês</div>
+                    <div style={{ fontSize: '20px', fontWeight: 800, color: '#F8FAFC', marginTop: '4px' }}>
+                      {simRequiredSales} venda(s)
+                    </div>
+                    <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '2px' }}>
+                      Faturamento: {formatBRL(simRequiredRevenue)}
+                    </div>
                   </div>
                 </div>
               </div>
+
               <div
                 style={{
                   padding: '10px 12px',
                   borderRadius: '8px',
                   fontSize: '13px',
-                  backgroundColor:
-                    price === 0 && cost === 0
-                      ? 'rgba(59, 91, 120, 0.14)'
-                      : isDiscountSafe
-                      ? 'rgba(16, 185, 129, 0.12)'
-                      : 'rgba(239, 68, 68, 0.14)',
-                  border:
-                    price === 0 && cost === 0
-                      ? '1px solid #3B5B78'
-                      : isDiscountSafe
-                      ? '1px solid #10B981'
-                      : '1px solid #EF4444',
-                  color:
-                    price === 0 && cost === 0
-                      ? '#CBD5E1'
-                      : isDiscountSafe
-                      ? '#A7F3D0'
-                      : '#FECACA',
+                  backgroundColor: simNetProfitPerSale > 0 ? 'rgba(16, 185, 129, 0.12)' : 'rgba(239, 68, 68, 0.14)',
+                  border: `1px solid ${simNetProfitPerSale > 0 ? '#10B981' : '#EF4444'}`,
+                  color: simNetProfitPerSale > 0 ? '#A7F3D0' : '#FECACA',
                 }}
               >
-                {price === 0 && cost === 0
-                  ? 'Informe os custos e o preço atual da sua empresa para calcular a margem e o limite seguro de desconto.'
-                  : isDiscountSafe
-                  ? `✓ O desconto de ${formatBRL(discount)} mantém o preço final (${formatBRL(priceAfterDiscount)}) acima do mínimo seguro.`
-                  : `⚠️ Atenção: o desconto de ${formatBRL(discount)} reduz o preço para ${formatBRL(priceAfterDiscount)}, abaixo do mínimo seguro (${formatBRL(minSafePrice)}).`}
+                {simNetProfitPerSale > 0
+                  ? `✓ Operação saudável: após ${simSnapshot.taxPct}% de imposto e ${simSnapshot.commissionPct}% de comissão, sobram ${formatBRL(simNetProfitPerSale)} limpos por venda.`
+                  : `⚠️ Atenção: com os percentuais atuais, a operação não gera lucro líquido por venda. Revise preço, comissão ou custo.`}
               </div>
             </div>
           </>
         )}
       </div>
 
-      {/* Simulador de Meta + Consultoria Mike • Finanças */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(310px, 1fr))', gap: '18px' }}>
-        {isPersonalEnv ? (
+      {/* Simulador de Meta (Meu Trabalho) + Consultoria Mike • Finanças */}
+      <div style={{ display: 'grid', gridTemplateColumns: isPersonalEnv ? 'repeat(auto-fit, minmax(310px, 1fr))' : '1fr', gap: '18px' }}>
+        {isPersonalEnv && (
           <div style={cardStyle}>
             <h2 style={{ margin: '0 0 12px 0', fontSize: '16px', fontWeight: 700 }}>
               Simulador de Meta de Comissão Mensal
@@ -567,26 +780,6 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
               </div>
             </div>
           </div>
-        ) : (
-          <div style={cardStyle}>
-            <h2 style={{ margin: '0 0 12px 0', fontSize: '16px', fontWeight: 700 }}>
-              Simulador de Meta de Lucro Mensal
-            </h2>
-            <label style={{ fontSize: '12px', color: '#94A3B8', display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '14px' }}>
-              Meta de Lucro Líquido no Mês (R$)
-              <input type="number" min="0" step="100" placeholder="Ex: 15000" value={monthlyProfitGoal} onChange={(e) => setMonthlyProfitGoal(e.target.value)} style={inputStyle} />
-            </label>
-            <div style={{ fontSize: '14px', color: '#CBD5E1', lineHeight: 1.7 }}>
-              <div>
-                Vendas necessárias no mês:{' '}
-                <strong style={{ color: '#F8FAFC' }}>{requiredSalesForGoal} venda(s)</strong>
-              </div>
-              <div>
-                Faturamento bruto necessário:{' '}
-                <strong style={{ color: '#4A7296' }}>{formatBRL(requiredRevenueForGoal)}</strong>
-              </div>
-            </div>
-          </div>
         )}
 
         <div style={cardStyle}>
@@ -594,28 +787,29 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
             Consultoria IA ({aiAgentBadge})
           </h2>
           <p style={{ margin: '0 0 12px 0', fontSize: '13px', color: '#94A3B8' }}>
-            Envie seus números calculados para o Mike • Finanças avaliar margem, precificação e meta.
+            Pergunte sobre preços (ex: planos de R$ 39,99 e R$ 119,99), comissão e impostos para o Mike • Finanças calcular quanto repassar e quanto sobra limpo.
           </p>
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '12px' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '12px' }}>
             <input
               type="text"
               value={aiQuestion}
               onChange={(e) => setAiQuestion(e.target.value)}
-              placeholder="Pergunta opcional (ex: como defender esse preço sem dar desconto?)"
-              style={{ ...inputStyle, flex: '1 1 220px' }}
+              placeholder="Ex: Tenho planos de R$ 39,99 e R$ 119,99, quanto dar de comissão?"
+              style={{ ...inputStyle, width: '100%' }}
             />
             <button
               type="button"
               disabled={isLoadingAi}
               onClick={() => handleAskMike(aiQuestion.trim() || undefined)}
               style={{
-                padding: '10px 18px',
+                width: '100%',
+                padding: '11px 18px',
                 borderRadius: '8px',
                 border: '1px solid #4A7296',
                 backgroundColor: '#2C4863',
                 color: '#FFFFFF',
                 fontWeight: 700,
-                fontSize: '13px',
+                fontSize: '13.5px',
                 cursor: isLoadingAi ? 'wait' : 'pointer',
               }}
             >
@@ -629,13 +823,12 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
                 border: '1px solid #3B5B78',
                 borderRadius: '10px',
                 padding: '14px',
-                fontSize: '13px',
-                lineHeight: 1.6,
+                fontSize: '13.5px',
+                lineHeight: 1.65,
                 color: '#E2E8F0',
-                whiteSpace: 'pre-wrap',
               }}
             >
-              {aiResponse}
+              {renderFormattedMarkdown(aiResponse)}
             </div>
           )}
         </div>

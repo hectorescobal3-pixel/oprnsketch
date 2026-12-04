@@ -1,21 +1,23 @@
 import React, { useState, useEffect } from 'react';
 import { PlatformSplashScreen } from './components/PlatformSplashScreen';
-import { AuthScreen } from './components/AuthScreen';
-import { RegisterScreen } from './components/RegisterScreen';
 import { EnvironmentSelectionScreen } from './components/EnvironmentSelectionScreen';
-import { OnboardingScreen } from './components/OnboardingScreen';
 import { HeaderNavigation, WorkspaceContext } from './components/HeaderNavigation';
 import { Sidebar, NavigationModuleId } from './components/Sidebar';
 import { HomeOperationsCenter } from './components/HomeOperationsCenter';
-import { SplitViewScreen } from './components/SplitViewScreen';
 import { EnvironmentTransitionOverlay } from './components/EnvironmentTransitionOverlay';
-import { PublicLegalPage } from './components/LegalModal';
-import { LandingPage, PublicPageRoute, PlanType } from './components/LandingPage';
-import { UpgradeCheckoutModal } from './components/UpgradeCheckoutModal';
-import { PixPaymentModal, PixPaymentData } from './components/PixPaymentModal';
+import type { PublicPageRoute, PlanType } from './components/LandingPage';
+import type { PixPaymentData } from './components/PixPaymentModal';
+
+const AuthScreen = React.lazy(() => import('./components/AuthScreen').then((m) => ({ default: m.AuthScreen })));
+const RegisterScreen = React.lazy(() => import('./components/RegisterScreen').then((m) => ({ default: m.RegisterScreen })));
+const OnboardingScreen = React.lazy(() => import('./components/OnboardingScreen').then((m) => ({ default: m.OnboardingScreen })));
+const SplitViewScreen = React.lazy(() => import('./components/SplitViewScreen').then((m) => ({ default: m.SplitViewScreen })));
+const PublicLegalPage = React.lazy(() => import('./components/LegalModal').then((m) => ({ default: m.PublicLegalPage })));
+const LandingPage = React.lazy(() => import('./components/LandingPage').then((m) => ({ default: m.LandingPage })));
+const UpgradeCheckoutModal = React.lazy(() => import('./components/UpgradeCheckoutModal').then((m) => ({ default: m.UpgradeCheckoutModal })));
+const PixPaymentModal = React.lazy(() => import('./components/PixPaymentModal').then((m) => ({ default: m.PixPaymentModal })));
 import {
   SubscriptionPlan,
-  applyAuthenticatedPlanState,
   clearCachedOwnerState,
   clearCachedPlanForUid,
   createAnonymousPagBankCheckout,
@@ -27,31 +29,49 @@ import {
   subscribeUserPlanRealtime,
 } from './services/user-plan-service';
 import {
+  getCurrentFirebaseIdToken,
   getFirebaseAuthClient,
   signOutFirebase,
   subscribeFirebaseAuthState,
-  syncWorkspaceSummaryToFirestore,
 } from './services/firebase-client';
 import { CloudSyncService } from './services/cloud-sync-service';
+import { useToast } from './hooks/useToast';
 
 // Import Native Independent Views for each Module (Eliminating all generic placeholders)
-import { ClientesView } from './views/ClientesView';
-import { AnunciosView } from './views/AnunciosView';
-import { MetasObjetivosView } from './views/MetasObjetivosView';
-import { BibliotecaView } from './views/BibliotecaView';
-import { PerfilView } from './views/PerfilView';
-import { ConfiguracoesView } from './views/ConfiguracoesView';
-import { ProspeccaoView } from './views/ProspeccaoView';
-import { FinanceiroView } from './views/FinanceiroView';
-import { MinhaEquipeView } from './views/MinhaEquipeView';
+const ClientesView = React.lazy(() => import('./views/ClientesView').then((m) => ({ default: m.ClientesView })));
+const AnunciosView = React.lazy(() => import('./views/AnunciosView').then((m) => ({ default: m.AnunciosView })));
+const MetasObjetivosView = React.lazy(() => import('./views/MetasObjetivosView').then((m) => ({ default: m.MetasObjetivosView })));
+const BibliotecaView = React.lazy(() => import('./views/BibliotecaView').then((m) => ({ default: m.BibliotecaView })));
+const ConfiguracoesView = React.lazy(() => import('./views/ConfiguracoesView').then((m) => ({ default: m.ConfiguracoesView })));
+const ProspeccaoView = React.lazy(() => import('./views/ProspeccaoView').then((m) => ({ default: m.ProspeccaoView })));
+const FinanceiroView = React.lazy(() => import('./views/FinanceiroView').then((m) => ({ default: m.FinanceiroView })));
+const MinhaEquipeView = React.lazy(() => import('./views/MinhaEquipeView').then((m) => ({ default: m.MinhaEquipeView })));
+
+const ModuleLoadingFallback: React.FC = () => (
+  <div
+    style={{
+      flex: 1,
+      minHeight: '220px',
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      color: '#94A3B8',
+      fontSize: '13px',
+      fontWeight: 500,
+    }}
+  >
+    Carregando módulo...
+  </div>
+);
 
 import { ExtractedInvoiceData } from './types/invoice';
-import { AppStorage } from './services/app-storage';
+import { AppStorage, normalizeWorkspaceEnv } from './services/app-storage';
 import {
   validateAndParseUserSession,
   validateAndParseWorkspaceContext,
 } from './security/session-validator';
 import './styles/design-tokens.css';
+import { asErrorLike, logClientWarning } from './utils/safe-log';
 
 const MOCK_INVOICE_DATA: ExtractedInvoiceData = {
   invoice_number: 'NFC-e 000.419.823',
@@ -104,10 +124,18 @@ export const App: React.FC = () => {
   if (typeof window !== 'undefined') {
     const currentPath = window.location.pathname.toLowerCase();
     if (currentPath === '/privacidade' || currentPath === '/privacidade/') {
-      return <PublicLegalPage initialTab="privacidade" />;
+      return (
+        <React.Suspense fallback={<ModuleLoadingFallback />}>
+          <PublicLegalPage initialTab="privacidade" />
+        </React.Suspense>
+      );
     }
     if (currentPath === '/termos' || currentPath === '/termos/') {
-      return <PublicLegalPage initialTab="termos" />;
+      return (
+        <React.Suspense fallback={<ModuleLoadingFallback />}>
+          <PublicLegalPage initialTab="termos" />
+        </React.Suspense>
+      );
     }
   }
 
@@ -219,7 +247,9 @@ export const App: React.FC = () => {
     if (plan === 'gratuito') {
       try {
         localStorage.removeItem('opensketch_pending_checkout_plan');
-      } catch {}
+      } catch (err: unknown) {
+      logClientWarning('App.op_8187', err);
+    }
       navigatePublic('/cadastro');
       return;
     }
@@ -248,11 +278,12 @@ export const App: React.FC = () => {
       }
       const msg = result.message || 'Não foi possível gerar o pagamento PIX no PagBank.';
       setLandingCheckoutError(msg);
-      if (typeof window !== 'undefined') window.alert(msg);
-    } catch (err: any) {
-      const msg = err?.message || 'Erro ao iniciar o checkout do PagBank.';
+      showToast(msg, 5000);
+    } catch (rawErr: unknown) {
+      const err = asErrorLike(rawErr);
+      const msg = err instanceof Error && err.message ? err.message : 'Erro ao iniciar o checkout do PagBank.';
       setLandingCheckoutError(msg);
-      if (typeof window !== 'undefined') window.alert(msg);
+      showToast(msg, 5000);
     } finally {
       setLandingCheckoutLoading(null);
     }
@@ -379,7 +410,9 @@ export const App: React.FC = () => {
         };
         try {
           localStorage.setItem('opensketch_current_user', JSON.stringify(nextUser));
-        } catch {}
+        } catch (err: unknown) {
+      logClientWarning('App.op_14621', err);
+    }
         return nextUser;
       });
       const cachedForUid = getCachedPlanForUid(fbUser.uid);
@@ -391,32 +424,14 @@ export const App: React.FC = () => {
         (window.location.pathname.includes('/criar-conta') || window.location.pathname.includes('/ativar-conta')) &&
         (window.location.search.includes('token=') || window.location.search.includes('ref='));
       if (isActivatingPaid) return;
-      try {
-        const res = await fetch(`${getApiBaseUrl()}/api/users/me/init`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(fbUser.idToken ? { Authorization: `Bearer ${fbUser.idToken}` } : {}),
-          },
-          credentials: 'include',
-          body: JSON.stringify({ email: fbUser.email, name: fbUser.name }),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          const applied = applyAuthenticatedPlanState({ ...data, uid: data.uid || fbUser.uid });
-          const ownerActive = Boolean(applied.isOwner || applied.role === 'owner');
-          setIsOwner(ownerActive);
-          setUserPlan(ownerActive ? 'pro_lifetime' : applied.plan);
-          if (ownerActive) {
-            try {
-              localStorage.removeItem('opensketch_user_plan');
-              localStorage.removeItem('opensketch_ai_quota_snapshot');
-              localStorage.removeItem('opensketch_pending_checkout_plan');
-            } catch {}
-          }
-        }
-      } catch {
-        // Fallback silencioso caso offline
+      if (isMasterFbUser) {
+        try {
+          localStorage.removeItem('opensketch_user_plan');
+          localStorage.removeItem('opensketch_ai_quota_snapshot');
+          localStorage.removeItem('opensketch_pending_checkout_plan');
+        } catch (err: unknown) {
+      logClientWarning('App.op_15391', err);
+    }
       }
     });
     return () => unsubscribeAuth();
@@ -425,23 +440,38 @@ export const App: React.FC = () => {
   // Listener em tempo real (Firestore onSnapshot + SSE) em users/{uid}
   useEffect(() => {
     if (!currentUser?.email) return;
+    const isActivatingPaid =
+      typeof window !== 'undefined' &&
+      (window.location.pathname.includes('/criar-conta') || window.location.pathname.includes('/ativar-conta')) &&
+      (window.location.search.includes('token=') || window.location.search.includes('ref='));
     const resolvedUid = currentUser.uid || getFirebaseAuthClient()?.currentUser?.uid;
     const targetUid = resolvedUid || currentUser.email.toLowerCase();
-    initDefaultFreeUserPlan({
-      uid: resolvedUid,
-      email: currentUser.email,
-      name: currentUser.name,
-    }).then((doc) => {
-      const ownerActive = Boolean(doc.isOwner || doc.role === 'owner');
-      setIsOwner(ownerActive);
-      const nextPlan = ownerActive ? 'pro_lifetime' : doc.plan;
-      setUserPlan((prev) => {
-        if (nextPlan === 'free' && prev !== 'free' && !resolvedUid) {
-          return prev;
+    if (!isActivatingPaid) {
+      initDefaultFreeUserPlan({
+        uid: resolvedUid,
+        email: currentUser.email,
+        name: currentUser.name,
+      }).then((doc) => {
+        const ownerActive = Boolean(doc.isOwner || doc.role === 'owner');
+        setIsOwner(ownerActive);
+        if (ownerActive) {
+          try {
+            localStorage.removeItem('opensketch_user_plan');
+            localStorage.removeItem('opensketch_ai_quota_snapshot');
+            localStorage.removeItem('opensketch_pending_checkout_plan');
+          } catch (err: unknown) {
+      logClientWarning('App.op_16568', err);
+    }
         }
-        return nextPlan;
+        const nextPlan = ownerActive ? 'pro_lifetime' : doc.plan;
+        setUserPlan((prev) => {
+          if (nextPlan === 'free' && prev !== 'free' && !resolvedUid) {
+            return prev;
+          }
+          return nextPlan;
+        });
       });
-    });
+    }
     const unsubscribe = subscribeUserPlanRealtime(targetUid, (doc) => {
       const ownerActive = Boolean(doc.isOwner || doc.role === 'owner');
       const resolved = ownerActive ? 'pro_lifetime' : doc.plan;
@@ -627,20 +657,14 @@ export const App: React.FC = () => {
   const [uploadProgress, setUploadProgress] = useState<number>(0);
   const [activeDocumentUrl, setActiveDocumentUrl] = useState<string | null>(null);
   const [activeExtraction, setActiveExtraction] = useState<ExtractedInvoiceData | null>(null);
-  const [notification, setNotification] = useState<string | null>(null);
-
-  const showToast = (msg: string) => {
-    setNotification(msg);
-    setTimeout(() => setNotification(null), 3500);
-  };
+  const { toastMessage: notification, showToast } = useToast(3500);
 
   // Storage Warning & Offline Resilience Listeners
   useEffect(() => {
     const handleStorageWarning = (e: Event) => {
       const customEvent = e as CustomEvent<{ message: string }>;
       if (customEvent.detail?.message) {
-        setNotification(`⚠️ ${customEvent.detail.message}`);
-        setTimeout(() => setNotification(null), 6500);
+        showToast(`⚠️ ${customEvent.detail.message}`, 6500);
       }
     };
     const handleOffline = () => {
@@ -785,27 +809,152 @@ export const App: React.FC = () => {
     navigatePublic('/');
   };
 
-  // Document upload / paste intake simulation
+  const activeObjectUrlRef = React.useRef<string | null>(null);
+  const uploadedFileMetaRef = React.useRef<{ name: string; type: string; size: number } | null>(null);
+
+  const clearActiveDocument = () => {
+    if (activeObjectUrlRef.current) {
+      URL.revokeObjectURL(activeObjectUrlRef.current);
+      activeObjectUrlRef.current = null;
+    }
+    uploadedFileMetaRef.current = null;
+    setActiveDocumentUrl(null);
+    setActiveExtraction(null);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (activeObjectUrlRef.current) {
+        URL.revokeObjectURL(activeObjectUrlRef.current);
+        activeObjectUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  // Document upload / paste real extraction via /api/clients/extract-document
   const handleFileReceived = async (file: File) => {
+    if (file.size > 5 * 1024 * 1024) {
+      showToast('Arquivo muito grande. O limite máximo para digitalização é de 5 MB.');
+      return;
+    }
+
     setUploadProgress(25);
     const timer = setInterval(() => {
-      setUploadProgress((prev) => (prev >= 90 ? 90 : prev + 25));
-    }, 120);
+      setUploadProgress((prev) => (prev >= 85 ? 85 : prev + 15));
+    }, 180);
 
-    await new Promise((res) => setTimeout(res, 850));
-    clearInterval(timer);
-    setUploadProgress(100);
+    try {
+      const base64Data = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Falha ao ler o arquivo selecionado.'));
+        reader.readAsDataURL(file);
+      });
 
-    const imageUrl = file.type.startsWith('image/')
-      ? URL.createObjectURL(file)
-      : '/assets/opensketch-brand-reference.jpg';
+      const idToken = await getCurrentFirebaseIdToken();
+      const res = await fetch(`${getApiBaseUrl()}/api/clients/extract-document`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+        },
+        credentials: 'include',
+        body: JSON.stringify({
+          fileName: file.name,
+          mimeType: file.type || 'image/png',
+          base64Data,
+        }),
+      });
 
-    setTimeout(() => {
-      setActiveDocumentUrl(imageUrl);
-      setActiveExtraction(MOCK_INVOICE_DATA);
-      setUploadProgress(0);
-      showToast('Nota fiscal extraída via Google Gemini 1.5. Abrindo Split-View...');
-    }, 250);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.fallback || !data?.extracted) {
+        showToast(
+          data?.message ||
+            'Não foi possível extrair os dados do documento. Tente outra imagem mais nítida.'
+        );
+        return;
+      }
+
+      const ext = data.extracted as Record<string, any>;
+      const parseBrlNumber = (val: unknown): number => {
+        if (typeof val === 'number') return Number.isFinite(val) && val >= 0 ? val : 0;
+        if (typeof val !== 'string') return 0;
+        const cleaned = val.replace(/[^\d.,-]/g, '').trim();
+        if (!cleaned) return 0;
+        const normalized = cleaned.includes(',')
+          ? cleaned.replace(/\./g, '').replace(',', '.')
+          : cleaned;
+        const n = Number(normalized);
+        return Number.isFinite(n) && n >= 0 ? n : 0;
+      };
+
+      const parsedTotal = parseBrlNumber(ext.total_amount ?? ext.valor ?? ext.total);
+      const rawItems = Array.isArray(ext.items) && ext.items.length > 0 ? ext.items : [];
+      const mappedItems = rawItems.length > 0
+        ? (rawItems as Array<Record<string, unknown>>).map((it, i: number) => {
+            const qty = Number(it?.quantity || 1);
+            const safeQty = Number.isFinite(qty) && qty > 0 ? qty : 1;
+            const unitPrice = parseBrlNumber(it?.unit_price);
+            const totalPrice = parseBrlNumber(it?.total_price) || Number((unitPrice * safeQty).toFixed(2));
+            return {
+              item_index: Number(it?.item_index ?? i + 1),
+              description: String(it?.description || 'Item do documento'),
+              quantity: safeQty,
+              unit_price: unitPrice || Number((totalPrice / safeQty).toFixed(2)),
+              total_price: totalPrice,
+              sku_code: it?.sku_code ? String(it.sku_code) : undefined,
+            };
+          })
+        : [
+            {
+              item_index: 1,
+              description: String(ext.contexto || ext.observacoes || ext.segmento || file.name || 'Lançamento digitalizado'),
+              quantity: 1,
+              unit_price: parsedTotal,
+              total_price: parsedTotal,
+            },
+          ];
+
+      const itemsSum = Number(mappedItems.reduce((acc, it) => acc + it.total_price, 0).toFixed(2));
+      const safeTotal = parsedTotal > 0 ? parsedTotal : itemsSum;
+
+      const extractedPayload: ExtractedInvoiceData = {
+        invoice_number: String(ext.invoice_number || `DOC-${Date.now().toString().slice(-5)}`),
+        issuer_name: String(ext.issuer_name || ext.nome || 'Emitente não identificado'),
+        issuer_tax_id: String(ext.issuer_tax_id || ext.cpf || ''),
+        issued_at: String(ext.issued_at || new Date().toISOString().slice(0, 10)),
+        total_amount: safeTotal,
+        currency: 'BRL',
+        confidence_score: typeof ext.confidence_score === 'number' ? ext.confidence_score : 0.9,
+        items: mappedItems,
+      };
+
+      if (activeObjectUrlRef.current) {
+        URL.revokeObjectURL(activeObjectUrlRef.current);
+        activeObjectUrlRef.current = null;
+      }
+      let previewUrl = '/assets/opensketch-brand-reference.jpg';
+      if (file.type.startsWith('image/')) {
+        previewUrl = URL.createObjectURL(file);
+        activeObjectUrlRef.current = previewUrl;
+      }
+      uploadedFileMetaRef.current = {
+        name: file.name,
+        type: file.type || 'image/png',
+        size: file.size,
+      };
+
+      setUploadProgress(100);
+      setActiveDocumentUrl(previewUrl);
+      setActiveExtraction(extractedPayload);
+      showToast('Documento extraído com sucesso! Abrindo Split-View para conferência...');
+    } catch (rawErr: unknown) {
+      const err = asErrorLike(rawErr);
+      showToast(err?.message || 'Erro de comunicação ao extrair o documento.');
+    } finally {
+      clearInterval(timer);
+      setTimeout(() => setUploadProgress(0), 250);
+    }
   };
 
   const handleLoadDemoInvoice = () => {
@@ -818,12 +967,13 @@ export const App: React.FC = () => {
     await new Promise((res) => setTimeout(res, 500));
 
     // Save document to Biblioteca
+    const fileMeta = uploadedFileMetaRef.current;
     AppStorage.addDocument(context.type, {
       id: `ARQ-${Date.now().toString().slice(-5)}`,
-      fileName: `Comprovante_${data.invoice_number.replace(/[^a-zA-Z0-9]/g, '_')}.png`,
+      fileName: fileMeta?.name || `Comprovante_${data.invoice_number.replace(/[^a-zA-Z0-9]/g, '_')}.png`,
       category: 'IMAGE',
-      mimeType: 'image/png',
-      fileSizeBytes: 284100,
+      mimeType: fileMeta?.type || 'image/png',
+      fileSizeBytes: fileMeta?.size || 0,
       uploadedAt: new Date().toLocaleString('pt-BR'),
       description: `Comprovante registrado para ${data.issuer_name || 'Diversos'}.`,
       aiAccessible: true,
@@ -833,10 +983,11 @@ export const App: React.FC = () => {
     AppStorage.addRealizedRevenue(context.type, data.total_amount, 'Vendas Diretas de Produtos');
 
     if (currentUser?.uid || currentUser?.email) {
-      syncWorkspaceSummaryToFirestore(currentUser.uid || currentUser.email.toLowerCase(), context.type, {
-        lastSaleInvoice: data.invoice_number,
-        lastSaleAmount: data.total_amount,
-      });
+      CloudSyncService.schedulePush(
+        currentUser.uid || currentUser.email.toLowerCase(),
+        normalizeWorkspaceEnv(context.type),
+        true
+      );
     }
 
     showToast(
@@ -844,8 +995,7 @@ export const App: React.FC = () => {
         context.type === 'CORPORATE' ? 'Minha Empresa' : 'Meu Trabalho'
       }! Catalogado na Biblioteca e Metas atualizadas.`
     );
-    setActiveDocumentUrl(null);
-    setActiveExtraction(null);
+    clearActiveDocument();
   };
 
   const activeProfile = AppStorage.getProfile(context.type);
@@ -1062,10 +1212,18 @@ export const App: React.FC = () => {
   if (typeof window !== 'undefined') {
     const currentPath = window.location.pathname.toLowerCase();
     if (currentPath === '/privacidade' || currentPath === '/privacidade/') {
-      return <PublicLegalPage initialTab="privacidade" />;
+      return (
+        <React.Suspense fallback={<ModuleLoadingFallback />}>
+          <PublicLegalPage initialTab="privacidade" />
+        </React.Suspense>
+      );
     }
     if (currentPath === '/termos' || currentPath === '/termos/') {
-      return <PublicLegalPage initialTab="termos" />;
+      return (
+        <React.Suspense fallback={<ModuleLoadingFallback />}>
+          <PublicLegalPage initialTab="termos" />
+        </React.Suspense>
+      );
     }
   }
 
@@ -1081,10 +1239,18 @@ export const App: React.FC = () => {
   // 2. Public Vitrine / Authentication Screens (quando não autenticado)
   if (!currentUser) {
     if (publicRoute === '/privacidade') {
-      return <PublicLegalPage initialTab="privacidade" />;
+      return (
+        <React.Suspense fallback={<ModuleLoadingFallback />}>
+          <PublicLegalPage initialTab="privacidade" />
+        </React.Suspense>
+      );
     }
     if (publicRoute === '/termos') {
-      return <PublicLegalPage initialTab="termos" />;
+      return (
+        <React.Suspense fallback={<ModuleLoadingFallback />}>
+          <PublicLegalPage initialTab="termos" />
+        </React.Suspense>
+      );
     }
     if (publicRoute === '/cadastro' || publicRoute === '/criar-conta' || publicRoute === '/ativar-conta') {
       const searchParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
@@ -1092,13 +1258,13 @@ export const App: React.FC = () => {
       const activationRef = searchParams?.get('ref');
       const prefilledEmail = searchParams?.get('email');
       return (
-        <RegisterScreen
+        <React.Suspense fallback={<ModuleLoadingFallback />}>
+          <RegisterScreen
           activationToken={activationToken}
           activationRef={activationRef}
           prefilledEmail={prefilledEmail}
           onRegisterSuccess={(user) => {
             saveUserSession(user);
-            initDefaultFreeUserPlan(user).then((doc) => setUserPlan(doc.plan));
             handleSelectEnvironment({ type: 'PERSONAL' });
             if (typeof window !== 'undefined') {
               window.history.pushState({}, '', '/');
@@ -1112,15 +1278,16 @@ export const App: React.FC = () => {
           onNavigateLogin={() => navigatePublic('/entrar')}
           onNavigateHome={() => navigatePublic('/')}
         />
+        </React.Suspense>
       );
     }
 
     if (publicRoute === '/entrar') {
       return (
-        <AuthScreen
+        <React.Suspense fallback={<ModuleLoadingFallback />}>
+          <AuthScreen
           onLoginSuccess={(user) => {
             saveUserSession(user);
-            initDefaultFreeUserPlan(user).then((doc) => setUserPlan(doc.plan));
             if (isMasterOwnerEmail(user.email)) {
               AppStorage.seedMasterAccountDefaults(user.uid);
               setIsOwner(true);
@@ -1146,6 +1313,7 @@ export const App: React.FC = () => {
           onNavigateHome={() => navigatePublic('/')}
           onNavigateRegister={() => navigatePublic('/cadastro')}
         />
+        </React.Suspense>
       );
     }
 
@@ -1156,14 +1324,18 @@ export const App: React.FC = () => {
 
     return (
       <>
-        <LandingPage
+        <React.Suspense fallback={<ModuleLoadingFallback />}>
+          <LandingPage
           currentRoute={landingRoute}
           onNavigate={navigatePublic}
           onSelectPlan={handleLandingPlanSelect}
           checkoutLoadingPlan={landingCheckoutLoading}
           checkoutError={landingCheckoutError}
         />
-        <PixPaymentModal
+        </React.Suspense>
+        {Boolean(landingPixData) && (
+          <React.Suspense fallback={null}>
+            <PixPaymentModal
           isOpen={Boolean(landingPixData)}
           data={landingPixData}
           isAnonymous={true}
@@ -1178,6 +1350,8 @@ export const App: React.FC = () => {
             setPublicRoute('/criar-conta');
           }}
         />
+          </React.Suspense>
+        )}
       </>
     );
   }
@@ -1187,7 +1361,8 @@ export const App: React.FC = () => {
   const isCurrentWorkspaceClosed = CloudSyncService.isWorkspaceClosed(onboardingUid, context.type);
   if (isOnboardingActive && ((!isOwner && !isMasterOwnerEmail(currentUser?.email)) || isCurrentWorkspaceClosed)) {
     return (
-      <OnboardingScreen
+      <React.Suspense fallback={<ModuleLoadingFallback />}>
+        <OnboardingScreen
         context={context}
         userEmail={currentUser.email}
         onComplete={async () => {
@@ -1207,6 +1382,7 @@ export const App: React.FC = () => {
           setIsEnvironmentSelected(false);
         }}
       />
+      </React.Suspense>
     );
   }
 
@@ -1230,14 +1406,18 @@ export const App: React.FC = () => {
             handleSelectEnvironment(selectedContext);
           }}
         />
-        <UpgradeCheckoutModal
-          isOpen={upgradeModal.isOpen}
-          currentPlan={userPlan}
-          initialHighlightPlan={upgradeModal.highlightPlan}
-          lockedFeatureName={upgradeModal.featureName}
-          userName={currentUser.name}
-          onClose={() => setUpgradeModal((prev) => ({ ...prev, isOpen: false }))}
-        />
+        {upgradeModal.isOpen && (
+          <React.Suspense fallback={null}>
+            <UpgradeCheckoutModal
+              isOpen={upgradeModal.isOpen}
+              currentPlan={userPlan}
+              initialHighlightPlan={upgradeModal.highlightPlan}
+              lockedFeatureName={upgradeModal.featureName}
+              userName={currentUser.name}
+              onClose={() => setUpgradeModal((prev) => ({ ...prev, isOpen: false }))}
+            />
+          </React.Suspense>
+        )}
       </>
     );
   }
@@ -1270,13 +1450,12 @@ export const App: React.FC = () => {
         }}
         onToggleMobileMenu={() => setIsMobileMenuOpen((prev) => !prev)}
         onLogout={() => {
-          const env = (typeof import.meta !== 'undefined' && (import.meta as any).env) || {};
-          const apiBase = String(env.VITE_API_BASE_URL || env.VITE_API_URL || '').replace(/\/+$/, '');
+          const apiBase = getApiBaseUrl();
           if (apiBase) {
             fetch(`${apiBase}/api/auth/logout`, {
               method: 'POST',
               credentials: 'include',
-            }).catch(() => {});
+            }).catch((err: unknown) => logClientWarning('App.handlePlanActivated', err));
           }
           CloudSyncService.stopRealtimeSync();
           signOutFirebase();
@@ -1330,16 +1509,17 @@ export const App: React.FC = () => {
 
       {/* ================= 3. SPLIT-VIEW FULLSCREEN WHEN A DOCUMENT IS BEING REVIEWED ================= */}
       {activeDocumentUrl && activeExtraction ? (
-        <SplitViewScreen
+        <React.Suspense fallback={<ModuleLoadingFallback />}>
+          <SplitViewScreen
           documentImageUrl={activeDocumentUrl}
           initialData={activeExtraction}
           onConfirmSale={handleConfirmSale}
           onCancel={() => {
-            setActiveDocumentUrl(null);
-            setActiveExtraction(null);
+            clearActiveDocument();
             showToast('Conferência cancelada.');
           }}
         />
+        </React.Suspense>
       ) : (
         /* ================= 4. RESPONSIVE GRID (DESKTOP SIDEBAR + MOBILE DRAWER + WORK AREA) ================= */
         <div style={{ display: 'flex', flex: 1, overflow: 'hidden', position: 'relative' }}>
@@ -1396,20 +1576,29 @@ export const App: React.FC = () => {
           )}
 
           {/* Column 2: Expansive Right Dynamic Work Area (100% on Mobile) */}
-          <main style={{ flex: 1, display: 'flex', overflow: 'hidden', backgroundColor: '#121417', width: '100%' }}>
-            <React.Fragment key={cloudSyncVersion}>{renderActiveModuleView()}</React.Fragment>
+          <main
+            data-sync-version={cloudSyncVersion}
+            style={{ flex: 1, display: 'flex', overflow: 'hidden', backgroundColor: '#121417', width: '100%' }}
+          >
+            <React.Suspense fallback={<ModuleLoadingFallback />}>
+              {renderActiveModuleView()}
+            </React.Suspense>
           </main>
         </div>
       )}
 
-      <UpgradeCheckoutModal
-        isOpen={upgradeModal.isOpen}
-        currentPlan={userPlan}
-        initialHighlightPlan={upgradeModal.highlightPlan}
-        lockedFeatureName={upgradeModal.featureName}
-        userName={currentUser.name}
-        onClose={() => setUpgradeModal((prev) => ({ ...prev, isOpen: false }))}
-      />
+      {upgradeModal.isOpen && (
+        <React.Suspense fallback={null}>
+          <UpgradeCheckoutModal
+            isOpen={upgradeModal.isOpen}
+            currentPlan={userPlan}
+            initialHighlightPlan={upgradeModal.highlightPlan}
+            lockedFeatureName={upgradeModal.featureName}
+            userName={currentUser.name}
+            onClose={() => setUpgradeModal((prev) => ({ ...prev, isOpen: false }))}
+          />
+        </React.Suspense>
+      )}
     </div>
   );
 };

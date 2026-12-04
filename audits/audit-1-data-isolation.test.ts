@@ -80,9 +80,9 @@ describe('Auditoria 1: Isolamento Estrito de Dados (Multi-Tenant & "Meu Trabalho
     expect(normalizeWorkspaceEnv('CORPORATE')).toBe('empresa');
     expect(normalizeWorkspaceEnv('empresa')).toBe('empresa');
 
-    expect(AppStorage.getKey('clientes', 'PERSONAL')).toBe('opensketch_individual_clientes');
-    expect(AppStorage.getKey('clientes', 'CORPORATE')).toBe('opensketch_empresa_clientes');
-    expect(AppStorage.getKey('anuncios', 'PERSONAL')).toBe('opensketch_individual_anuncios');
-    expect(AppStorage.getKey('anuncios', 'CORPORATE')).toBe('opensketch_empresa_anuncios');
+    expect(AppStorage.getKey('clientes', 'PERSONAL')).toBe('opensketch_anon_individual_clientes');
+    expect(AppStorage.getKey('clientes', 'CORPORATE')).toBe('opensketch_anon_empresa_clientes');
+    expect(AppStorage.getKey('anuncios', 'PERSONAL')).toBe('opensketch_anon_individual_anuncios');
+    expect(AppStorage.getKey('anuncios', 'CORPORATE')).toBe('opensketch_anon_empresa_anuncios');
   });
 });

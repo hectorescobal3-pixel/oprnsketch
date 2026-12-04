@@ -14,17 +14,25 @@ export interface SafeErrorResponse {
   requestId?: string;
 }
 
+type ErrorLike = Partial<FastifyError> & {
+  status?: number;
+  name?: string;
+  message?: string;
+};
+
 export function handleServerError(
-  error: FastifyError | Error | any,
+  error: FastifyError | Error | unknown,
   request: FastifyRequest,
   reply: FastifyReply
 ): void {
   const isProduction = process.env.NODE_ENV === 'production';
-  const statusCode = error.statusCode || error.status || 500;
+  const errObj: ErrorLike =
+    error && typeof error === 'object' ? (error as ErrorLike) : {};
+  const statusCode = errObj.statusCode || errObj.status || 500;
 
   // Log internal details securely on the server
-  const errorName = error.name || 'InternalServerError';
-  const rawMessage = error.message || 'An unexpected error occurred.';
+  const errorName = errObj.name || 'InternalServerError';
+  const rawMessage = errObj.message || 'An unexpected error occurred.';
 
   // Determine safe user-facing message
   let safeTitle = 'INTERNAL_SERVER_ERROR';

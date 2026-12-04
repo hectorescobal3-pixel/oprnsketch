@@ -10,7 +10,9 @@ import fastifyCors from '@fastify/cors';
 import fastifyCookie from '@fastify/cookie';
 import Redis from 'ioredis';
 import { Pool } from 'pg';
-import { AuthGuard, AuthenticatedUserSession } from './security/auth-guard';
+import { AuthGuard, AuthenticatedFastifyRequest, AuthenticatedUserSession, isMasterOwnerSession } from './security/auth-guard';
+import { logNonFatalError } from './security/safe-log';
+import { getFirestoreProjectId } from './security/firestore-rest-client';
 import { CookieSecurityManager, SESSION_COOKIE_NAME } from './security/cookie-manager';
 import { DistributedRateLimiter } from './security/rate-limiter';
 import { TenantContextRunner, RequestTenantContext } from './security/tenant-context';
@@ -22,6 +24,21 @@ import { handleServerError } from './security/error-handler';
 import { maskEmail, toAdDTO, toClientDTO, toSessionUserDTO, toUserPlanDTO } from './security/response-dtos';
 import crypto from 'crypto';
 import { hashTokenSha256 } from './security/crypto-utils';
+import {
+  idParamSchema,
+  authGoogleBodySchema,
+  createClientBodySchema,
+  updateClientBodySchema,
+  createAdBodySchema,
+  generatePhrasesBodySchema,
+  aiChatBodySchema,
+  prospectingSearchBodySchema,
+  extractDocumentBodySchema,
+  aiProspectionBodySchema,
+  userInitBodySchema,
+  checkoutBodySchema,
+  completeActivationBodySchema,
+} from './security/route-schemas';
 import {
   AiQuotaGuard,
   AI_RATE_LIMIT_PER_DAY,
@@ -50,6 +67,61 @@ export interface ServerOptions {
   isProduction?: boolean;
 }
 
+type RawBodyFastifyRequest = AuthenticatedFastifyRequest & { rawBody?: Buffer };
+
+interface GeminiRequestBody extends Record<string, unknown> {
+  generationConfig?: {
+    thinkingConfig?: unknown;
+    [key: string]: unknown;
+  };
+}
+
+interface GeminiCandidatePart {
+  text?: string;
+  thought?: boolean;
+}
+
+interface GeminiGenerateResponse {
+  candidates?: Array<{
+    finishReason?: string;
+    content?: {
+      parts?: GeminiCandidatePart[];
+    };
+  }>;
+}
+
+interface OsmElement {
+  type?: string;
+  id?: number | string;
+  lat?: number;
+  lon?: number;
+  center?: { lat?: number; lon?: number };
+  tags?: Record<string, string>;
+  _resolvedCity?: string;
+  _resolvedUf?: string;
+}
+
+interface NominatimItem {
+  name?: string;
+  display_name?: string;
+  class?: string;
+  type?: string;
+  osm_type?: string;
+  osm_id?: number;
+  place_id?: number;
+  lat?: string;
+  lon?: string;
+  extratags?: Record<string, string>;
+  address?: Record<string, string>;
+}
+
+interface GlobalProspectCache {
+  __osmGeocodeCache?: Map<string, { lat: number; lng: number; detectedUf?: string }>;
+  __osmCityCache?: Map<string, { ts: number; elements: OsmElement[]; usedSource: string; detectedUf?: string }>;
+  __osmProspectCache?: Map<string, { ts: number; data: Record<string, unknown>[] }>;
+  __osmInFlight?: Map<string, Promise<{ elements: OsmElement[]; usedSource: string; finalUf: string }>>;
+}
+
 const GEMINI_MODEL_CANDIDATES = ['gemini-2.5-flash', 'gemini-flash-latest', 'gemini-flash-lite-latest'] as const;
 
 function waitMs(ms: number, signal?: AbortSignal): Promise<void> {
@@ -72,7 +144,7 @@ function waitMs(ms: number, signal?: AbortSignal): Promise<void> {
 
 async function callGeminiWithModelFallback(
   apiKey: string,
-  requestBody: Record<string, unknown>,
+  requestBody: GeminiRequestBody,
   signal: AbortSignal
 ): Promise<{ response: Response; model: string }> {
   let lastResponse: Response | null = null;
@@ -98,8 +170,8 @@ async function callGeminiWithModelFallback(
         signal,
       });
 
-      if (response.status === 400 && (requestBody as any)?.generationConfig?.thinkingConfig) {
-        const { thinkingConfig: _ignored, ...restGen } = (requestBody as any).generationConfig;
+      if (response.status === 400 && requestBody.generationConfig?.thinkingConfig) {
+        const { thinkingConfig: _ignored, ...restGen } = requestBody.generationConfig;
         response = await fetch(url, {
           method: 'POST',
           headers: {
@@ -209,9 +281,23 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
   // 4. ERROR SHIELD: Never leak stack traces or internal secrets
   app.setErrorHandler(handleServerError);
 
+  app.addContentTypeParser('application/json', { parseAs: 'buffer' }, (req, body: Buffer, done) => {
+    (req as RawBodyFastifyRequest).rawBody = body;
+    if (!body || body.length === 0) {
+      done(null, {});
+      return;
+    }
+    try {
+      done(null, JSON.parse(body.toString('utf8')));
+    } catch (err: unknown) {
+      const parseErr = err instanceof Error ? err : new Error('Invalid JSON');
+      done(Object.assign(parseErr, { statusCode: 400 }), undefined);
+    }
+  });
+
   // Initialize Core Services
-  const redis = options.redis || (new Redis({ lazyConnect: true }) as any);
-  const pool = options.pool || (new Pool({ max: 5 }) as any);
+  const redis = options.redis || new Redis({ lazyConnect: true });
+  const pool = options.pool || new Pool({ max: 5 });
   const authGuard = new AuthGuard(redis, process.env.GOOGLE_CLIENT_ID || 'dummy_client_id');
   const rateLimiter = new DistributedRateLimiter(redis);
   const aiQuotaGuard = new AiQuotaGuard(redis);
@@ -223,12 +309,12 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
   const memoryBuckets = new Map<string, number[]>();
   const MAX_MEMORY_BUCKET_KEYS = 5000;
   const enforceRateLimit = async (action: string, subject: string, maxRequests: number, windowSeconds = 60): Promise<boolean> => {
-    if (redis.status === 'ready' && redis.pipeline) {
+    if (redis.status === 'ready' && typeof redis.pipeline === 'function') {
       try {
         const rl = await rateLimiter.consume(action, subject, { windowSeconds, maxRequests });
         return rl.allowed;
-      } catch {
-        // Fall through to in-memory limiter if Redis errors
+      } catch (err: unknown) {
+        logNonFatalError('Server.enforceRateLimit.redis', err);
       }
     }
     const key = `${action}:${subject}`;
@@ -250,7 +336,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
 
   // Helper to extract verified context
   const extractContext = (req: FastifyRequest): RequestTenantContext => {
-    const user = (req as any).userSession as AuthenticatedUserSession | undefined;
+    const user = (req as AuthenticatedFastifyRequest).userSession;
     if (!user) {
       throw new Error('SECURITY_VIOLATION: Unauthenticated request in protected handler.');
     }
@@ -275,19 +361,16 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
     byokActive: boolean;
     quota: Awaited<ReturnType<AiQuotaGuard['getQuotaSnapshot']>>;
   } | null> => {
-    const userSession = (req as any).userSession as AuthenticatedUserSession | undefined;
+    const userSession = (req as AuthenticatedFastifyRequest).userSession;
     const ctx = extractContext(req);
     const rawByokHeader = req.headers['x-gemini-user-key'];
-    const rawBodyByok = (req.body as any)?.userGeminiKey;
+    const rawBodyByok = (req.body as Record<string, unknown> | undefined)?.userGeminiKey;
     const hasByokAttempt = Boolean(
       (typeof rawByokHeader === 'string' && rawByokHeader.trim()) ||
         (Array.isArray(rawByokHeader) && rawByokHeader.length > 0 && rawByokHeader[0]?.trim()) ||
         (typeof rawBodyByok === 'string' && rawBodyByok.trim())
     );
-    const masterEmail = String(process.env.OWNER_MASTER_EMAIL || 'escorpsystems@gmail.com').trim().toLowerCase();
-    const isMasterOwner =
-      Boolean(userSession?.isOwner) ||
-      Boolean(userSession?.emailVerified === true && masterEmail && String(userSession?.email || '').trim().toLowerCase() === masterEmail);
+    const isMasterOwner = isMasterOwnerSession(userSession);
 
     if (hasByokAttempt && !isMasterOwner) {
       reply.status(403).send({
@@ -397,14 +480,15 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
         if (sessionRaw) {
           resolvedSession = JSON.parse(sessionRaw) as AuthenticatedUserSession;
         }
-      } catch {
+      } catch (err: unknown) {
+        logNonFatalError('Server.requireAuth.redisSession', err);
         resolvedSession = null;
       }
     }
 
     if (!resolvedSession && bearerToken) {
       try {
-        if (process.env.FIREBASE_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT) {
+        if (getFirestoreProjectId()) {
           const fbUser = await authGuard.verifyFirebaseIdToken(bearerToken);
           resolvedSession = {
             userId: fbUser.uid,
@@ -419,8 +503,8 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
             scope: 'PERSONAL',
           };
         }
-      } catch {
-        // Tenta fallback via Google OIDC caso não seja token Firebase
+      } catch (err: unknown) {
+        logNonFatalError('Server.requireAuth.firebaseToken', err);
       }
 
       if (!resolvedSession) {
@@ -436,7 +520,8 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
             allowedOrgIds: [],
             scope: 'PERSONAL',
           };
-        } catch {
+        } catch (err: unknown) {
+          logNonFatalError('Server.requireAuth.googleToken', err);
           if (isProd) {
             return reply.status(401).send({
               error: 'INVALID_BEARER_TOKEN',
@@ -456,7 +541,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
       }
       // Fallback controlado exclusivo para desenvolvimento local
       const devScopeHeader = req.headers['x-workspace-context'] as string | undefined;
-      (req as any).userSession = {
+      (req as AuthenticatedFastifyRequest).userSession = {
         userId: 'local_user',
         email: 'dev@opensketch.local',
         googleSub: 'local_user',
@@ -492,7 +577,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
       resolvedSession.activeOrgId = null;
     }
 
-    (req as any).userSession = resolvedSession;
+    (req as AuthenticatedFastifyRequest).userSession = resolvedSession;
   };
 
   // ============================================================================
@@ -521,12 +606,13 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
   // AUTHENTICATION ROUTES
   // ============================================================================
 
-  app.post('/api/auth/google', async (req, reply) => {
+  app.post('/api/auth/google', { schema: { body: authGoogleBodySchema } }, async (req, reply) => {
     const authAllowed = await enforceRateLimit('auth_google', req.ip || 'anon', 15, 60);
     if (!authAllowed) {
       return reply.status(429).send({ error: 'RATE_LIMIT_EXCEEDED', message: 'Muitas tentativas de login. Aguarde um minuto.' });
     }
-    const { idToken, targetScope, organizationId } = (req.body as any) || {};
+    const { idToken, targetScope, organizationId } =
+      (req.body as { idToken?: string; targetScope?: 'PERSONAL' | 'CORPORATE'; organizationId?: string }) || {};
     if (!idToken) {
       return reply.status(400).send({ error: 'MISSING_ID_TOKEN', message: 'Token Google OIDC é obrigatório.' });
     }
@@ -535,14 +621,37 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
       const verified = await authGuard.verifyGoogleIdToken(idToken);
       const sessionId = crypto.randomBytes(32).toString('hex');
 
+      let allowedOrgIds: string[] = [];
+      if (pool && typeof pool.query === 'function') {
+        try {
+          const membershipRes = await pool.query(
+            'SELECT om.organization_id FROM organization_members om INNER JOIN users u ON u.id = om.user_id WHERE u.google_sub = $1',
+            [verified.googleSub]
+          );
+          allowedOrgIds = (membershipRes.rows || []).map((r: { organization_id?: unknown }) => String(r.organization_id));
+        } catch (err: unknown) {
+          logNonFatalError('Server.authGoogle.membershipQuery', err);
+          allowedOrgIds = [];
+        }
+      }
+      const requestedOrgId = typeof organizationId === 'string' ? organizationId.trim() : '';
+      if (targetScope === 'CORPORATE') {
+        if (!requestedOrgId || !allowedOrgIds.includes(requestedOrgId)) {
+          return reply.status(403).send({
+            error: 'FORBIDDEN_TENANT_ACCESS',
+            message: 'Acesso negado: usuário não possui vínculo com a organização informada.',
+          });
+        }
+      }
+
       const session: AuthenticatedUserSession = {
         userId: verified.googleSub,
         email: verified.email,
         emailVerified: verified.emailVerified === true,
         googleSub: verified.googleSub,
         sessionId,
-        activeOrgId: targetScope === 'CORPORATE' ? organizationId : null,
-        allowedOrgIds: targetScope === 'CORPORATE' && organizationId ? [String(organizationId)] : [],
+        activeOrgId: targetScope === 'CORPORATE' ? requestedOrgId : null,
+        allowedOrgIds,
         scope: targetScope === 'CORPORATE' ? 'CORPORATE' : 'PERSONAL',
       };
 
@@ -562,13 +671,14 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
           organizationId: session.activeOrgId,
         },
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
+      logNonFatalError('Server.authGoogle.verifyIdToken', err);
       return reply.status(401).send({ error: 'AUTH_FAILED', message: 'Falha na autenticação Google OIDC.' });
     }
   });
 
   app.get('/api/auth/session', { preHandler: [authGuard.authenticate.bind(authGuard)] }, async (req, reply) => {
-    const user = (req as any).userSession;
+    const user = (req as AuthenticatedFastifyRequest).userSession!;
     return reply.send({ user: toSessionUserDTO(user) });
   });
 
@@ -594,9 +704,20 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
     return reply.send({ clients: clients.map(toClientDTO) });
   });
 
-  app.post('/api/clients', { preHandler: [authGuard.authenticate.bind(authGuard)] }, async (req, reply) => {
+  app.post('/api/clients', { schema: { body: createClientBodySchema }, preHandler: [authGuard.authenticate.bind(authGuard)] }, async (req, reply) => {
     const context = extractContext(req);
-    const body = (req.body as any) || {};
+    const body = (req.body as {
+      name?: string;
+      phone?: string;
+      email?: string;
+      documentTaxId?: string;
+      segment?: string;
+      status?: 'ATIVO' | 'POTENCIAL' | 'INATIVO';
+      notes?: string;
+      totalInvoiced?: number;
+      invoicesCount?: number;
+      lastInvoiceDate?: string;
+    }) || {};
 
     if (!body.name || !body.email) {
       return reply.status(400).send({ error: 'VALIDATION_ERROR', message: 'Nome e e-mail são obrigatórios.' });
@@ -609,7 +730,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
       name: body.name,
       phone: body.phone,
       email: body.email,
-      documentTaxId: body.documentTaxId,
+      documentTaxId: body.documentTaxId || 'Não informado',
       segment: body.segment || 'Vendas',
       status: body.status || 'ATIVO',
       notes: body.notes,
@@ -621,10 +742,17 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
     return reply.status(201).send({ client: toClientDTO(client) });
   });
 
-  app.put('/api/clients/:id', { preHandler: [authGuard.authenticate.bind(authGuard)] }, async (req, reply) => {
+  app.put('/api/clients/:id', { schema: { params: idParamSchema, body: updateClientBodySchema }, preHandler: [authGuard.authenticate.bind(authGuard)] }, async (req, reply) => {
     const context = extractContext(req);
     const { id } = req.params as { id: string };
-    const body = (req.body as any) || {};
+    const body = (req.body as {
+      name?: string;
+      phone?: string;
+      email?: string;
+      segment?: string;
+      status?: 'ATIVO' | 'POTENCIAL' | 'INATIVO';
+      notes?: string;
+    }) || {};
 
     if (body.name) PromptSanitizer.validateSafeInput(body.name);
     if (body.notes) PromptSanitizer.validateSafeInput(body.notes);
@@ -633,7 +761,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
     return reply.send({ client: toClientDTO(updated) });
   });
 
-  app.delete('/api/clients/:id', { preHandler: [authGuard.authenticate.bind(authGuard)] }, async (req, reply) => {
+  app.delete('/api/clients/:id', { schema: { params: idParamSchema }, preHandler: [authGuard.authenticate.bind(authGuard)] }, async (req, reply) => {
     const context = extractContext(req);
     const { id } = req.params as { id: string };
     const success = await repository.deleteClient(context, id);
@@ -650,9 +778,16 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
     return reply.send({ ads: ads.map(toAdDTO) });
   });
 
-  app.post('/api/ads', { preHandler: [authGuard.authenticate.bind(authGuard)] }, async (req, reply) => {
+  app.post('/api/ads', { schema: { body: createAdBodySchema }, preHandler: [authGuard.authenticate.bind(authGuard)] }, async (req, reply) => {
     const context = extractContext(req);
-    const body = (req.body as any) || {};
+    const body = (req.body as {
+      title?: string;
+      format?: '9:16' | '1:1' | '16:9';
+      caption?: string;
+      imageUrl?: string;
+      status?: 'APROVADO' | 'RASCUNHO' | 'REVISAO';
+      aspectRatioLabel?: string;
+    }) || {};
 
     if (!body.title) {
       return reply.status(400).send({ error: 'VALIDATION_ERROR', message: 'Título do anúncio é obrigatório.' });
@@ -673,7 +808,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
     return reply.status(201).send({ ad: toAdDTO(ad) });
   });
 
-  app.delete('/api/ads/:id', { preHandler: [authGuard.authenticate.bind(authGuard)] }, async (req, reply) => {
+  app.delete('/api/ads/:id', { schema: { params: idParamSchema }, preHandler: [authGuard.authenticate.bind(authGuard)] }, async (req, reply) => {
     const context = extractContext(req);
     const { id } = req.params as { id: string };
     const success = await repository.deleteAd(context, id);
@@ -684,8 +819,9 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
   // PROSPECTING API (Rate Limited & Protected against Prompt Injection)
   // ============================================================================
 
-  app.post('/api/prospecting/generate-phrases', { preHandler: [requireAuth] }, async (req, reply) => {
-    const { customPrompt, profession, targetCompany, city, state } = (req.body as any) || {};
+  app.post('/api/prospecting/generate-phrases', { schema: { body: generatePhrasesBodySchema }, preHandler: [requireAuth] }, async (req, reply) => {
+    const { customPrompt, profession, targetCompany, city, state } =
+      (req.body as { customPrompt?: string; profession?: string; targetCompany?: string; city?: string; state?: string }) || {};
 
     if (customPrompt && String(customPrompt).length > MAX_AI_INPUT_CHARS) {
       return reply.status(400).send({
@@ -726,12 +862,12 @@ Retorne APENAS um JSON válido com este formato:
         );
         clearTimeout(timeout);
         if (response.ok) {
-          const data = (await response.json()) as any;
+          const data = (await response.json()) as GeminiGenerateResponse;
           const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-          const parsed = JSON.parse(rawText);
+          const parsed = JSON.parse(rawText) as { phrases?: Array<{ channel?: string; title?: string; text?: string }> };
           if (Array.isArray(parsed?.phrases) && parsed.phrases.length > 0) {
             return reply.send({
-              phrases: parsed.phrases.slice(0, 3).map((p: any, idx: number) => ({
+              phrases: parsed.phrases.slice(0, 3).map((p, idx: number) => ({
                 id: `PITCH-${idx + 1}-${Date.now()}`,
                 channel: String(p.channel || 'WhatsApp / Mensagem Rápida').slice(0, 60),
                 title: String(p.title || 'Abordagem Comercial').slice(0, 80),
@@ -742,8 +878,9 @@ Retorne APENAS um JSON válido com este formato:
             });
           }
         }
-      } catch {
+      } catch (err: unknown) {
         clearTimeout(timeout);
+        logNonFatalError('Server.generatePhrases.gemini', err);
       }
     }
 
@@ -787,17 +924,14 @@ Retorne APENAS um JSON válido com este formato:
   });
 
   app.get('/api/ai/quota', { preHandler: [requireAuth] }, async (req, reply) => {
-    const userSession = (req as any).userSession as AuthenticatedUserSession | undefined;
+    const userSession = (req as AuthenticatedFastifyRequest).userSession;
     const ctx = extractContext(req);
     const rawByokHeader = req.headers['x-gemini-user-key'];
     const hasByokAttempt = Boolean(
       (typeof rawByokHeader === 'string' && rawByokHeader.trim()) ||
         (Array.isArray(rawByokHeader) && rawByokHeader.length > 0 && rawByokHeader[0]?.trim())
     );
-    const masterEmail = String(process.env.OWNER_MASTER_EMAIL || 'escorpsystems@gmail.com').trim().toLowerCase();
-    const isMasterOwner =
-      Boolean(userSession?.isOwner) ||
-      Boolean(userSession?.emailVerified === true && masterEmail && String(userSession?.email || '').trim().toLowerCase() === masterEmail);
+    const isMasterOwner = isMasterOwnerSession(userSession);
 
     if (hasByokAttempt && !isMasterOwner) {
       return reply.status(403).send({
@@ -829,9 +963,14 @@ Retorne APENAS um JSON válido com este formato:
     return reply.send(snapshot);
   });
 
-  app.post('/api/ai/chat', { bodyLimit: 8 * 1024 * 1024, preHandler: [requireAuth] }, async (req, reply) => {
+  app.post('/api/ai/chat', { bodyLimit: 8 * 1024 * 1024, schema: { body: aiChatBodySchema }, preHandler: [requireAuth] }, async (req, reply) => {
     // 1. Prompt Validation (limite rígido de 1.500 caracteres)
-    const { prompt, workspaceSnapshot, attachment, agentId } = (req.body as any) || {};
+    const { prompt, workspaceSnapshot, attachment, agentId } = (req.body as {
+      prompt?: string;
+      workspaceSnapshot?: { profile?: { fullName?: string; profession?: string; areaAtuacao?: string; segment?: string } };
+      attachment?: { fileName?: string; mimeType?: string; base64Data?: string };
+      agentId?: string;
+    }) || {};
     if (!prompt || typeof prompt !== 'string' || prompt.length > MAX_AI_INPUT_CHARS) {
       return reply.status(400).send({
         error: 'INVALID_PROMPT',
@@ -874,7 +1013,8 @@ Retorne APENAS um JSON válido com este formato:
       if (workspaceSnapshot?.profile?.profession) {
         PromptSanitizer.detectInjection(String(workspaceSnapshot.profile.profession));
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
+      logNonFatalError('Server.aiChat.sanitize', err);
       return reply.status(400).send({
         error: 'PROMPT_SECURITY_VIOLATION',
         message: 'A mensagem contém comandos que violam as políticas de segurança do sistema.',
@@ -995,7 +1135,7 @@ DIRETRIZ DE LIBERDADE DE CENÁRIO, FORMATAÇÃO LIMPA E PRECISÃO:
 4. Idioma: Português brasileiro claro, direto e prático.${modeInstructionsBlock}${agentDirectiveBlock}
 `.trim();
 
-      const userParts: any[] = [
+      const userParts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [
         {
           text: `INFORMAÇÕES DO AMBIENTE:\n- Profissão Ativa: ${profileProfession}\n- Área: ${profileArea}\n- Snapshot de Clientes e Metas: ${JSON.stringify(workspaceSnapshot || {})}\n\nPergunta do Usuário: ${prompt}`,
         },
@@ -1055,7 +1195,7 @@ DIRETRIZ DE LIBERDADE DE CENÁRIO, FORMATAÇÃO LIMPA E PRECISÃO:
         });
       }
 
-      const data = (await response.json()) as any;
+      const data = (await response.json()) as GeminiGenerateResponse;
       const candidate = data?.candidates?.[0];
       const finishReason = candidate?.finishReason;
       if (finishReason && finishReason !== 'STOP') {
@@ -1064,8 +1204,8 @@ DIRETRIZ DE LIBERDADE DE CENÁRIO, FORMATAÇÃO LIMPA E PRECISÃO:
 
       const parts = Array.isArray(candidate?.content?.parts) ? candidate.content.parts : [];
       const text = parts
-        .filter((p: any) => !p?.thought && typeof p?.text === 'string')
-        .map((p: any) => p.text)
+        .filter((p): p is GeminiCandidatePart & { text: string } => !p?.thought && typeof p?.text === 'string')
+        .map((p) => p.text)
         .join('\n')
         .trim();
 
@@ -1108,9 +1248,9 @@ DIRETRIZ DE LIBERDADE DE CENÁRIO, FORMATAÇÃO LIMPA E PRECISÃO:
           emoji: a.emoji,
         })),
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       clearTimeout(timeout);
-      console.warn('[OPENsketch Backend Gemini] Falha de comunicação ou timeout. Degradação para motor local.');
+      logNonFatalError('Server.aiChat.gemini', err);
       return reply.send({
         text: null,
         fallback: true,
@@ -1123,7 +1263,7 @@ DIRETRIZ DE LIBERDADE DE CENÁRIO, FORMATAÇÃO LIMPA E PRECISÃO:
   // SECURE BACKEND PROXY: GOOGLE PLACES SEARCH GATEWAY (Server-Side Secrets Only)
   // ============================================================================
 
-  app.post('/api/prospecting/search', { preHandler: [requireAuth] }, async (req, reply) => {
+  app.post('/api/prospecting/search', { schema: { body: prospectingSearchBodySchema }, preHandler: [requireAuth] }, async (req, reply) => {
     // 1. Session Auth (cookie or dev session)
     const rawCookie = req.cookies[SESSION_COOKIE_NAME];
     let userId = 'local_user';
@@ -1137,7 +1277,9 @@ DIRETRIZ DE LIBERDADE DE CENÁRIO, FORMATAÇÃO LIMPA E PRECISÃO:
           const parsed = JSON.parse(sessionRaw);
           userId = parsed.userId || userId;
         }
-      } catch {}
+      } catch (err: unknown) {
+        logNonFatalError('Server.prospectingSearch.redisSession', err);
+      }
     }
 
     // 2. Rate Limiting (40 req/min)
@@ -1151,7 +1293,8 @@ DIRETRIZ DE LIBERDADE DE CENÁRIO, FORMATAÇÃO LIMPA E PRECISÃO:
       });
     }
 
-    const { query, profession, state, city } = (req.body as any) || {};
+    const { query, profession, state, city } =
+      (req.body as { query?: string; profession?: string; state?: string; city?: string }) || {};
 
     if (query) {
       if (typeof query !== 'string' || query.length > 160) {
@@ -1163,7 +1306,8 @@ DIRETRIZ DE LIBERDADE DE CENÁRIO, FORMATAÇÃO LIMPA E PRECISÃO:
       }
       try {
         PromptSanitizer.validateSafeInput(query);
-      } catch (err: any) {
+      } catch (err: unknown) {
+        logNonFatalError('Server.prospectingSearch.sanitizeQuery', err);
         return reply.status(400).send({
           error: 'INPUT_SECURITY_VIOLATION',
           message: 'Termo de busca inválido.',
@@ -1202,7 +1346,17 @@ DIRETRIZ DE LIBERDADE DE CENÁRIO, FORMATAÇÃO LIMPA E PRECISÃO:
         });
       }
 
-      const data = (await response.json()) as any;
+      const data = (await response.json()) as {
+        results?: Array<{
+          place_id?: string;
+          name?: string;
+          types?: string[];
+          rating?: number;
+          user_ratings_total?: number;
+          formatted_address?: string;
+          geometry?: { location?: { lat?: number; lng?: number } };
+        }>;
+      };
       if (!data.results || !Array.isArray(data.results)) {
         return reply.send({
           opportunities: null,
@@ -1210,7 +1364,7 @@ DIRETRIZ DE LIBERDADE DE CENÁRIO, FORMATAÇÃO LIMPA E PRECISÃO:
         });
       }
 
-      const opportunities = data.results.slice(0, 10).map((p: any, idx: number) => {
+      const opportunities = data.results.slice(0, 10).map((p, idx: number) => {
         const rating = typeof p.rating === 'number' ? p.rating : 4.5;
         const ratingsTotal = typeof p.user_ratings_total === 'number' ? p.user_ratings_total : 10;
         const fitScore = Math.min(99, Math.round(rating * 18 + Math.min(ratingsTotal, 20) * 0.45));
@@ -1238,9 +1392,9 @@ DIRETRIZ DE LIBERDADE DE CENÁRIO, FORMATAÇÃO LIMPA E PRECISÃO:
         fallback: false,
         total: opportunities.length,
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       clearTimeout(timeout);
-      console.warn('[OPENsketch Backend Places] Falha de comunicação ou timeout. Ativando catálogo local.');
+      logNonFatalError('Server.prospectingSearch.places', err);
       return reply.send({
         opportunities: null,
         fallback: true,
@@ -1252,8 +1406,8 @@ DIRETRIZ DE LIBERDADE DE CENÁRIO, FORMATAÇÃO LIMPA E PRECISÃO:
   // ============================================================================
   // SECURE BACKEND PROXY: MULTIMODAL CLIENT EXTRACTION (EPHEMERAL / NO RETENTION)
   // ============================================================================
-  app.post('/api/clients/extract-document', { bodyLimit: 8 * 1024 * 1024, preHandler: [requireAuth] }, async (req, reply) => {
-    const userSession = (req as any).userSession as AuthenticatedUserSession | undefined;
+  app.post('/api/clients/extract-document', { bodyLimit: 8 * 1024 * 1024, schema: { body: extractDocumentBodySchema }, preHandler: [requireAuth] }, async (req, reply) => {
+    const userSession = (req as AuthenticatedFastifyRequest).userSession;
     const userId = userSession?.userId || 'local_user';
 
     // 1. Rate Limiting (20 req/min por UID ou IP)
@@ -1267,7 +1421,8 @@ DIRETRIZ DE LIBERDADE DE CENÁRIO, FORMATAÇÃO LIMPA E PRECISÃO:
       });
     }
 
-    const { fileName, mimeType, base64Data } = (req.body as any) || {};
+    const { fileName, mimeType, base64Data } =
+      (req.body as { fileName?: string; mimeType?: string; base64Data?: string }) || {};
     const ALLOWED_MIMES = new Set([
       'image/jpeg',
       'image/png',
@@ -1313,20 +1468,63 @@ DIRETRIZ DE LIBERDADE DE CENÁRIO, FORMATAÇÃO LIMPA E PRECISÃO:
       });
     }
 
+    const parseMonetaryAmount = (val: unknown): number => {
+      if (typeof val === 'number') {
+        return Number.isFinite(val) && val >= 0 ? Number(val.toFixed(2)) : 0;
+      }
+      if (typeof val !== 'string') return 0;
+      const cleaned = val.replace(/[^\d.,-]/g, '').trim();
+      if (!cleaned) return 0;
+      let normalized = cleaned;
+      if (cleaned.includes('.') && cleaned.includes(',')) {
+        normalized = cleaned.replace(/\./g, '').replace(',', '.');
+      } else if (cleaned.includes(',')) {
+        normalized = cleaned.replace(',', '.');
+      }
+      const num = Number(normalized);
+      return Number.isFinite(num) && num >= 0 ? Number(num.toFixed(2)) : 0;
+    };
+
     // Deterministic text fallback helper for text/plain when external key is absent
     const parsePlainTextFallback = (rawText: string) => {
       const emailMatch = rawText.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
+      const cnpjMatch = rawText.match(/\b\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}\b/);
       const cpfMatch = rawText.match(/\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/);
       const phoneMatch = rawText.match(/(?:\+?55\s?)?(?:\(?\d{2}\)?\s?)?(?:9\d{4}|\d{4})[-.\s]?\d{4}/);
-      const nomeLine = rawText.match(/(?:nome|cliente|contato|paciente)\s*[:\-]\s*([^\r\n]+)/i);
+      const nomeLine = rawText.match(/(?:emitente|empresa|fornecedor|raz[aã]o\s+social|nome|cliente|contato|paciente)\s*[:\-]\s*([^\r\n]+)/i);
       const firstLine = rawText.split(/\r?\n/).map((l) => l.trim()).find((l) => l.length > 2 && !l.includes('@') && !/\d{4,}/.test(l));
       const nome = (nomeLine ? nomeLine[1].trim() : firstLine || '').slice(0, 120);
+      const invoiceMatch = rawText.match(/(?:nota|nf-?e?|fatura|recibo|pedido|n[º°o]\.?)\s*[:#\-]?\s*([A-Z0-9\-\/]{2,30})/i);
+      const isoDateMatch = rawText.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
+      const brDateMatch = rawText.match(/\b(\d{2})\/(\d{2})\/(20\d{2})\b/);
+      const issuedAt = isoDateMatch
+        ? isoDateMatch[1]
+        : brDateMatch
+        ? `${brDateMatch[3]}-${brDateMatch[2]}-${brDateMatch[1]}`
+        : '';
+      const totalMatch = rawText.match(/(?:valor\s+total|total\s+a\s+pagar|total|valor)\s*[:\-]?\s*(?:r\$\s*)?([\d.]+,\d{2}|\d+(?:\.\d{2})?)/i);
+      const totalAmount = totalMatch ? parseMonetaryAmount(totalMatch[1]) : 0;
+      const taxId = cnpjMatch ? cnpjMatch[0].trim() : cpfMatch ? cpfMatch[0].trim() : '';
+
       return {
         nome,
-        cpf: cpfMatch ? cpfMatch[0].trim() : '',
+        cpf: taxId,
         telefone: phoneMatch ? phoneMatch[0].trim() : '',
         email: emailMatch ? emailMatch[0].trim() : '',
         contexto: rawText.trim().slice(0, 500),
+        issuer_name: nome,
+        issuer_tax_id: taxId,
+        invoice_number: invoiceMatch ? invoiceMatch[1].trim().slice(0, 60) : '',
+        issued_at: issuedAt,
+        total_amount: totalAmount,
+        items: [] as Array<{
+          item_index: number;
+          description: string;
+          quantity: number;
+          unit_price: number;
+          total_price: number;
+          sku_code?: string;
+        }>,
       };
     };
 
@@ -1354,22 +1552,38 @@ DIRETRIZ DE LIBERDADE DE CENÁRIO, FORMATAÇÃO LIMPA E PRECISÃO:
 
     try {
       const systemPrompt = `
-Você é um extrator rigoroso de dados cadastrais de clientes para o sistema OPENsketch.
-Analise o documento ou imagem fornecida e extraia ESTRITAMENTE as informações legíveis presentes no arquivo, retornando APENAS um objeto JSON válido com exatamente estas 5 chaves:
+Você é um extrator rigoroso de dados cadastrais e financeiros/fiscais para o sistema OPENsketch.
+Analise o documento ou imagem fornecida e extraia ESTRITAMENTE as informações legíveis presentes no arquivo, retornando APENAS um objeto JSON válido com estas chaves:
 {
   "nome": "",
   "cpf": "",
   "telefone": "",
   "email": "",
-  "contexto": ""
+  "contexto": "",
+  "issuer_name": "",
+  "issuer_tax_id": "",
+  "invoice_number": "",
+  "issued_at": "",
+  "total_amount": 0,
+  "items": [
+    {
+      "description": "",
+      "quantity": 1,
+      "unit_price": 0,
+      "total_price": 0,
+      "sku_code": ""
+    }
+  ]
 }
 REGRAS OBRIGATÓRIAS:
-1. NUNCA invente, deduza ou complete dados que não estejam claramente visíveis no arquivo. Se um campo não existir, retorne "".
-2. No campo "contexto", resuma de forma objetiva e útil observações comerciais, interesses, histórico ou detalhes extras presentes no documento (máximo 400 caracteres). Se não houver, retorne "".
-3. Responda apenas com JSON válido.
+1. NUNCA invente, deduza ou complete dados que não estejam claramente visíveis no arquivo. Se um campo textual não existir, retorne "".
+2. Preencha "issuer_name" (nome do emitente/empresa/cliente), "issuer_tax_id" (CNPJ ou CPF), "invoice_number" (número da nota/fatura/recibo/pedido), "issued_at" (YYYY-MM-DD se legível) e "total_amount" como número decimal (ex.: 1250.5).
+3. Se houver itens/serviços discriminados, liste-os em "items" com "description", "quantity", "unit_price", "total_price" e "sku_code" (opcional). Caso contrário, retorne "items": [].
+4. No campo "contexto", resuma de forma objetiva e útil observações comerciais, interesses, histórico ou detalhes extras presentes no documento (máximo 400 caracteres).
+5. Responda apenas com JSON válido.
 `.trim();
 
-      const parts: any[] = [];
+      const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
       if (mimeType === 'text/plain') {
         const safeText = fileBuffer.toString('utf8').slice(0, 15000);
         parts.push({ text: `Arquivo de texto (${String(fileName || 'documento.txt').slice(0, 80)}):\n\n${safeText}` });
@@ -1380,7 +1594,7 @@ REGRAS OBRIGATÓRIAS:
             data: fileBuffer.toString('base64'),
           },
         });
-        parts.push({ text: 'Extraia os dados cadastrais e o contexto deste documento conforme as instruções.' });
+        parts.push({ text: 'Extraia os dados cadastrais, financeiros e estruturais deste documento conforme as instruções.' });
       }
 
       // Descartar buffer bruto da memória imediatamente após serialização
@@ -1393,7 +1607,7 @@ REGRAS OBRIGATÓRIAS:
           contents: [{ role: 'user', parts }],
           generationConfig: {
             temperature: 0.1,
-            maxOutputTokens: 500,
+            maxOutputTokens: 1200,
             responseMimeType: 'application/json',
           },
         },
@@ -1410,24 +1624,78 @@ REGRAS OBRIGATÓRIAS:
         });
       }
 
-      const data = (await response.json()) as any;
+      const data = (await response.json()) as GeminiGenerateResponse;
       const rawJson = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-      const parsed = JSON.parse(rawJson);
+      const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+
+      interface ExtractedItemRaw {
+        quantity?: unknown;
+        unit_price?: unknown;
+        total_price?: unknown;
+        sku_code?: unknown;
+        description?: unknown;
+      }
+
+      const safeItems = Array.isArray(parsed.items)
+        ? parsed.items
+            .slice(0, 50)
+            .filter((it): it is ExtractedItemRaw => Boolean(it && typeof it === 'object'))
+            .map((it, idx: number) => {
+              const qtyRaw = Number(it.quantity ?? 1);
+              const qty = Number.isFinite(qtyRaw) && qtyRaw > 0 ? qtyRaw : 1;
+              const unitPrice = parseMonetaryAmount(it.unit_price);
+              const totalPrice = parseMonetaryAmount(it.total_price) || Number((unitPrice * qty).toFixed(2));
+              const sku = typeof it.sku_code === 'string' && it.sku_code.trim() ? it.sku_code.trim().slice(0, 60) : undefined;
+              return {
+                item_index: idx + 1,
+                description:
+                  typeof it.description === 'string' && it.description.trim()
+                    ? it.description.trim().slice(0, 200)
+                    : `Item ${idx + 1}`,
+                quantity: qty,
+                unit_price: unitPrice || Number((totalPrice / qty).toFixed(2)),
+                total_price: totalPrice,
+                ...(sku ? { sku_code: sku } : {}),
+              };
+            })
+        : [];
+
+      const rawAmount = parseMonetaryAmount(parsed.total_amount ?? parsed.valor ?? parsed.total);
+      const itemsSum = Number(safeItems.reduce((acc: number, it: { total_price: number }) => acc + it.total_price, 0).toFixed(2));
+      const safeTotalAmount = rawAmount > 0 ? rawAmount : itemsSum;
+
+      const safeNome = typeof parsed.nome === 'string' ? parsed.nome.trim().slice(0, 120) : '';
+      const safeCpf = typeof parsed.cpf === 'string' ? parsed.cpf.trim().slice(0, 25) : '';
+      const safeIssuerName =
+        typeof parsed.issuer_name === 'string' && parsed.issuer_name.trim()
+          ? parsed.issuer_name.trim().slice(0, 140)
+          : safeNome;
+      const safeIssuerTaxId =
+        typeof parsed.issuer_tax_id === 'string' && parsed.issuer_tax_id.trim()
+          ? parsed.issuer_tax_id.trim().slice(0, 30)
+          : safeCpf;
 
       return reply.send({
         extracted: {
-          nome: typeof parsed.nome === 'string' ? parsed.nome.trim().slice(0, 120) : '',
-          cpf: typeof parsed.cpf === 'string' ? parsed.cpf.trim().slice(0, 25) : '',
+          nome: safeNome,
+          cpf: safeCpf,
           telefone: typeof parsed.telefone === 'string' ? parsed.telefone.trim().slice(0, 30) : '',
           email: typeof parsed.email === 'string' ? parsed.email.trim().slice(0, 120) : '',
           contexto: typeof parsed.contexto === 'string' ? parsed.contexto.trim().slice(0, 500) : '',
+          issuer_name: safeIssuerName,
+          issuer_tax_id: safeIssuerTaxId,
+          invoice_number: typeof parsed.invoice_number === 'string' ? parsed.invoice_number.trim().slice(0, 60) : '',
+          issued_at: typeof parsed.issued_at === 'string' ? parsed.issued_at.trim().slice(0, 20) : '',
+          total_amount: safeTotalAmount,
+          items: safeItems,
         },
         fallback: false,
         source: model,
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       clearTimeout(timeout);
       fileBuffer = null;
+      logNonFatalError('Server.extractDocument.gemini', err);
       return reply.send({
         extracted: null,
         fallback: true,
@@ -1439,8 +1707,8 @@ REGRAS OBRIGATÓRIAS:
   // ============================================================================
   // SECURE BACKEND PROXY: REGIONAL B2B PROSPECTION (ALL MUNICIPALITIES IN BRAZIL)
   // ============================================================================
-  app.post('/api/ai/prospection', { preHandler: [requireAuth] }, async (req, reply) => {
-    const userSession = (req as any).userSession as AuthenticatedUserSession | undefined;
+  app.post('/api/ai/prospection', { schema: { body: aiProspectionBodySchema }, preHandler: [requireAuth] }, async (req, reply) => {
+    const userSession = (req as AuthenticatedFastifyRequest).userSession;
     const userId = userSession?.userId || 'local_user';
 
     // 1. Rate Limiting (30 req/min por UID ou IP)
@@ -1454,7 +1722,8 @@ REGRAS OBRIGATÓRIAS:
       });
     }
 
-    const { profession, state, city } = (req.body as any) || {};
+    const { profession, state, city } =
+      (req.body as { profession?: string; state?: string; city?: string }) || {};
     const safeProf = String(profession || 'Gestão Geral').trim().slice(0, 100);
     const safeState = String(state || 'SP').trim().toUpperCase().slice(0, 10);
     const safeCity = String(city || '').trim().slice(0, 100);
@@ -1462,7 +1731,8 @@ REGRAS OBRIGATÓRIAS:
     try {
       if (safeProf) PromptSanitizer.validateSafeInput(safeProf);
       if (safeCity) PromptSanitizer.validateSafeInput(safeCity);
-    } catch {
+    } catch (err: unknown) {
+      logNonFatalError('Server.aiProspection.sanitize', err);
       return reply.status(400).send({
         error: 'INPUT_SECURITY_VIOLATION',
         message: 'Parâmetros de busca inválidos.',
@@ -1554,7 +1824,8 @@ REGRAS OBRIGATÓRIAS:
     const geocodeCityOsm = async (city: string, uf: string): Promise<{ lat: number; lng: number; detectedUf?: string }> => {
       const cleanCity = city.replace(/\s+/g, ' ').trim();
       const cacheKey = `${cleanCity.toLowerCase()}|${safeState === 'TODOS' ? 'ANY' : uf}`;
-      const globalCache = ((globalThis as any).__osmGeocodeCache ||= new Map<string, { lat: number; lng: number; detectedUf?: string }>());
+      const globalProspectCache = globalThis as unknown as GlobalProspectCache;
+      const globalCache = (globalProspectCache.__osmGeocodeCache ||= new Map());
       if (globalCache.has(cacheKey)) {
         return globalCache.get(cacheKey)!;
       }
@@ -1583,8 +1854,9 @@ REGRAS OBRIGATÓRIAS:
             }
           }
         }
-      } catch {
+      } catch (err: unknown) {
         clearTimeout(timeout);
+        logNonFatalError('Server.aiProspection.geocodeCityOsm', err);
       }
       return { lat: ufMeta.lat, lng: ufMeta.lng };
     };
@@ -1723,7 +1995,7 @@ REGRAS OBRIGATÓRIAS:
               if (!res.ok) throw new Error(`HTTP ${res.status}`);
               const contentType = res.headers.get('content-type') || '';
               if (!contentType.includes('json')) throw new Error('NON_JSON');
-              const json = (await res.json()) as { elements?: any[] };
+              const json = (await res.json()) as { elements?: OsmElement[] };
               if (!Array.isArray(json?.elements)) throw new Error('NO_ELEMENTS');
               return json.elements.slice(0, 15);
             } catch (err) {
@@ -1733,7 +2005,8 @@ REGRAS OBRIGATÓRIAS:
           })
         );
         return result;
-      } catch {
+      } catch (err: unknown) {
+        logNonFatalError('Server.aiProspection.queryOverpassPlaces', err);
         return [];
       }
     };
@@ -1756,12 +2029,12 @@ REGRAS OBRIGATÓRIAS:
             });
             clearTimeout(timeout);
             if (!res.ok) return [];
-            const items = (await res.json()) as any[];
+            const items = (await res.json()) as NominatimItem[];
             if (!Array.isArray(items)) return [];
-            const mapped: any[] = [];
+            const mapped: OsmElement[] = [];
             for (const it of items) {
               if (!it?.name && !it?.display_name) continue;
-              if (!['shop', 'amenity', 'office', 'craft'].includes(it.class)) continue;
+              if (!it.class || !['shop', 'amenity', 'office', 'craft'].includes(it.class)) continue;
               if (it.type === 'place_of_worship') continue;
               const tags: Record<string, string> = {
                 name: it.name || String(it.display_name).split(',')[0],
@@ -1785,8 +2058,9 @@ REGRAS OBRIGATÓRIAS:
               });
             }
             return mapped;
-          } catch {
+          } catch (err: unknown) {
             clearTimeout(timeout);
+            logNonFatalError('Server.aiProspection.queryNominatimPois', err);
             return [];
           }
         })
@@ -1798,10 +2072,10 @@ REGRAS OBRIGATÓRIAS:
     const fetchRealCityElements = async (
       city: string,
       uf: string,
-      profFilter: string,
-      minDesired: number
-    ): Promise<{ elements: any[]; usedSource: string; detectedUf?: string }> => {
-      const cityCache = ((globalThis as any).__osmCityCache ||= new Map<string, { ts: number; elements: any[]; usedSource: string; detectedUf?: string }>());
+      profFilter: string
+    ): Promise<{ elements: OsmElement[]; usedSource: string; detectedUf?: string }> => {
+      const globalProspectCache = globalThis as unknown as GlobalProspectCache;
+      const cityCache = (globalProspectCache.__osmCityCache ||= new Map());
       const cKey = `${uf}|${city.toLowerCase()}|${profFilter.toLowerCase()}`;
       const cachedCity = cityCache.get(cKey);
       if (cachedCity && Date.now() - cachedCity.ts < 5 * 60 * 1000) {
@@ -1815,7 +2089,7 @@ REGRAS OBRIGATÓRIAS:
         queryNominatimPois(city, effectiveUf, profFilter, center.lat, center.lng),
       ]);
       const seenNames = new Set<string>();
-      const elements: any[] = [];
+      const elements: OsmElement[] = [];
       for (const el of [...overpassElements, ...nomPois]) {
         const nameKey = String(el?.tags?.name || '').trim().toLowerCase();
         if (!nameKey || seenNames.has(nameKey)) continue;
@@ -1832,8 +2106,9 @@ REGRAS OBRIGATÓRIAS:
     };
 
     try {
-      const osmCache = ((globalThis as any).__osmProspectCache ||= new Map<string, { ts: number; data: any[] }>());
-      const inFlight = ((globalThis as any).__osmInFlight ||= new Map<string, Promise<{ elements: any[]; usedSource: string; finalUf: string }>>());
+      const globalProspectCache = globalThis as unknown as GlobalProspectCache;
+      const osmCache = (globalProspectCache.__osmProspectCache ||= new Map());
+      const inFlight = (globalProspectCache.__osmInFlight ||= new Map());
       const prospectKey = `${safeState === 'TODOS' ? 'ANY' : resolvedUf}|${normalizedCityInput ? targetCity.toLowerCase() : '__STATE_WIDE__'}|${safeProf.toLowerCase()}`;
       const cached = osmCache.get(prospectKey);
       if (cached && Date.now() - cached.ts < 5 * 60 * 1000) {
@@ -1849,19 +2124,19 @@ REGRAS OBRIGATÓRIAS:
         loader = (async () => {
           // Caso 1: Apenas Estado (UF) selecionado sem cidade digitada -> Busca rápida na Capital (raio 15km)
           if (!normalizedCityInput && safeState !== 'TODOS') {
-            const res = await fetchRealCityElements(ufMeta.capital, resolvedUf, safeProf, 15);
+            const res = await fetchRealCityElements(ufMeta.capital, resolvedUf, safeProf);
             return { elements: res.elements.slice(0, 15), usedSource: res.usedSource, finalUf: resolvedUf };
           }
 
           // Caso 2: Município específico digitado/selecionado -> Busca direta por raio 15km (sem loops multi-cidade)
-          const primaryRes = await fetchRealCityElements(targetCity, resolvedUf, safeProf, 15);
+          const primaryRes = await fetchRealCityElements(targetCity, resolvedUf, safeProf);
           const finalUf = (safeState === 'TODOS' && primaryRes.detectedUf) ? primaryRes.detectedUf : resolvedUf;
           return { elements: primaryRes.elements.slice(0, 15), usedSource: primaryRes.usedSource, finalUf };
         })();
         inFlight.set(prospectKey, loader);
       }
 
-      let loadResult: { elements: any[]; usedSource: string; finalUf: string };
+      let loadResult: { elements: OsmElement[]; usedSource: string; finalUf: string };
       try {
         loadResult = await loader;
       } finally {
@@ -1871,15 +2146,15 @@ REGRAS OBRIGATÓRIAS:
       const { elements, usedSource, finalUf } = loadResult;
       const seenNames = new Set<string>();
       const opportunities = elements
-        .filter((el: any) => el?.tags?.name && typeof el.tags.name === 'string')
-        .filter((el: any) => {
+        .filter((el): el is OsmElement & { tags: Record<string, string> } => Boolean(el?.tags?.name && typeof el.tags.name === 'string'))
+        .filter((el) => {
           const norm = el.tags.name.trim().toLowerCase();
           if (!norm || seenNames.has(norm)) return false;
           seenNames.add(norm);
           return true;
         })
         .slice(0, 25)
-        .map((el: any, idx: number) => {
+        .map((el, idx: number) => {
           const tags = el.tags || {};
           const lat = typeof el.lat === 'number' ? el.lat : Number(el.center?.lat ?? ufMeta.lat);
           const lng = typeof el.lon === 'number' ? el.lon : Number(el.center?.lon ?? ufMeta.lng);
@@ -1932,7 +2207,8 @@ REGRAS OBRIGATÓRIAS:
         fallback: false,
         source: usedSource,
       });
-    } catch {
+    } catch (err: unknown) {
+      logNonFatalError('Server.aiProspection', err);
       return reply.send({
         opportunities: [],
         fallback: true,
@@ -1945,13 +2221,10 @@ REGRAS OBRIGATÓRIAS:
   // USER PLAN & PAGBANK CHECKOUT / WEBHOOK ROUTES
   // ============================================================================
 
-  app.post('/api/users/me/init', { preHandler: [requireAuth] }, async (req, reply) => {
-    const user = (req as any).userSession as AuthenticatedUserSession;
-    const body = (req.body as any) || {};
-    const masterEmail = String(process.env.OWNER_MASTER_EMAIL || 'escorpsystems@gmail.com').trim().toLowerCase();
-    const isMasterOwner =
-      Boolean(user.isOwner) ||
-      Boolean(user.emailVerified === true && masterEmail && String(user.email || '').trim().toLowerCase() === masterEmail);
+  app.post('/api/users/me/init', { schema: { body: userInitBodySchema }, preHandler: [requireAuth] }, async (req, reply) => {
+    const user = (req as AuthenticatedFastifyRequest).userSession!;
+    const body = (req.body as { email?: string; name?: string }) || {};
+    const isMasterOwner = isMasterOwnerSession(user);
 
     if (isMasterOwner) {
       return reply.send({
@@ -1979,11 +2252,8 @@ REGRAS OBRIGATÓRIAS:
   });
 
   app.get('/api/users/me', { preHandler: [requireAuth] }, async (req, reply) => {
-    const user = (req as any).userSession as AuthenticatedUserSession;
-    const masterEmail = String(process.env.OWNER_MASTER_EMAIL || 'escorpsystems@gmail.com').trim().toLowerCase();
-    const isMasterOwner =
-      Boolean(user.isOwner) ||
-      Boolean(user.emailVerified === true && masterEmail && String(user.email || '').trim().toLowerCase() === masterEmail);
+    const user = (req as AuthenticatedFastifyRequest).userSession!;
+    const isMasterOwner = isMasterOwnerSession(user);
 
     if (isMasterOwner) {
       return reply.send({
@@ -2009,14 +2279,15 @@ REGRAS OBRIGATÓRIAS:
   });
 
   app.delete('/api/users/me', { preHandler: [requireAuth] }, async (req, reply) => {
-    const user = (req as any).userSession as AuthenticatedUserSession;
+    const user = (req as AuthenticatedFastifyRequest).userSession!;
     try {
       await pool.query('DELETE FROM clients WHERE user_id = $1', [user.userId]);
       await pool.query('DELETE FROM ads WHERE user_id = $1', [user.userId]);
-    } catch {
-      // Postgres optional in Firestore-only deployments
+    } catch (err: unknown) {
+      logNonFatalError('Server.deleteUserMe.postgres', err);
     }
     await pagBankService.deleteUserData(user.userId);
+    await aiQuotaGuard.deleteUserUsage(user.userId);
     if (user.sessionId) {
       await authGuard.revokeSession(user.sessionId);
     }
@@ -2032,32 +2303,43 @@ REGRAS OBRIGATÓRIAS:
   });
 
   app.get('/api/users/me/stream', { preHandler: [requireAuth] }, async (req, reply) => {
-    const user = (req as any).userSession as AuthenticatedUserSession;
+    const user = (req as AuthenticatedFastifyRequest).userSession!;
     const initial = await pagBankService.getOrInitUserPlan(user.userId, {
       email: user.email,
       emailVerified: user.emailVerified === true,
       isOwner: Boolean(user.isOwner),
     });
 
-    reply.raw.writeHead(200, {
+    const reqOrigin =
+      typeof req.headers.origin === 'string'
+        ? req.headers.origin.trim().replace(/\/+$/, '')
+        : '';
+    const sseHeaders: Record<string, string> = {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache, no-transform',
       Connection: 'keep-alive',
-    });
+      Vary: 'Origin',
+    };
+    if (reqOrigin && corsOrigins.includes(reqOrigin)) {
+      sseHeaders['Access-Control-Allow-Origin'] = reqOrigin;
+      sseHeaders['Access-Control-Allow-Credentials'] = 'true';
+    }
+    reply.raw.writeHead(200, sseHeaders);
     reply.raw.write(`data: ${JSON.stringify(toUserPlanDTO(initial))}\n\n`);
 
     const unsubscribe = pagBankService.subscribeUserPlan(user.userId, (updated) => {
       try {
         reply.raw.write(`data: ${JSON.stringify(toUserPlanDTO(updated))}\n\n`);
-      } catch {
-        // connection closed
+      } catch (err: unknown) {
+        logNonFatalError('Server.userStream.writeUpdate', err);
       }
     });
 
     const keepAlive = setInterval(() => {
       try {
         reply.raw.write(': keepalive\n\n');
-      } catch {
+      } catch (err: unknown) {
+        logNonFatalError('Server.userStream.keepAlive', err);
         clearInterval(keepAlive);
       }
     }, 25000);
@@ -2070,8 +2352,17 @@ REGRAS OBRIGATÓRIAS:
     return reply;
   });
 
+  const processedWebhookRefs = new Set<string>();
+  const recordProcessedWebhookRef = (ref: string) => {
+    if (processedWebhookRefs.size >= 5000) {
+      const oldest = processedWebhookRefs.values().next().value;
+      if (oldest !== undefined) processedWebhookRefs.delete(oldest);
+    }
+    processedWebhookRefs.add(ref);
+  };
+
   // Checkout-First Anônimo pela Landing Page (sem uid prévio)
-  app.post('/api/payments/checkout', async (req, reply) => {
+  app.post('/api/payments/checkout', { schema: { body: checkoutBodySchema } }, async (req, reply) => {
     const allowed = await enforceRateLimit('anon_checkout', req.ip || 'anon', 5, 60);
     if (!allowed) {
       return reply.status(429).send({
@@ -2079,8 +2370,28 @@ REGRAS OBRIGATÓRIAS:
         message: 'Muitas tentativas de checkout. Aguarde um minuto e tente novamente.',
       });
     }
-    const body = (req.body as any) || {};
+    const body = (req.body as {
+      plan?: string;
+      email?: string;
+      name?: string;
+      cpf?: string;
+      paymentMethod?: 'PIX' | 'CREDIT_CARD';
+      encryptedCard?: string;
+      cardHolderName?: string;
+      installments?: number;
+      card?: unknown;
+      cardNumber?: unknown;
+      number?: unknown;
+      securityCode?: unknown;
+      cvv?: unknown;
+    }) || {};
     const requestedPlan = String(body.plan || '').trim() as PaidPlanId;
+    if (body.card || body.cardNumber || body.number || body.securityCode || body.cvv) {
+      return reply.status(400).send({
+        error: 'RAW_CARD_DATA_FORBIDDEN',
+        message: 'Dados abertos do cartão não são aceitos no servidor. Utilize PagSeguro.encryptCard() no navegador.',
+      });
+    }
 
     if (!Object.prototype.hasOwnProperty.call(PAGBANK_PLAN_CATALOG, requestedPlan)) {
       return reply.status(400).send({
@@ -2090,13 +2401,36 @@ REGRAS OBRIGATÓRIAS:
     }
 
     const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+    const customerEmail = typeof body.email === 'string' ? body.email.trim().toLowerCase().slice(0, 120) : undefined;
+    const customerName = typeof body.name === 'string' ? body.name.trim().slice(0, 120) : undefined;
     const result = await pagBankService.createCheckout({
       plan: requestedPlan,
-      customerEmail: typeof body.email === 'string' ? body.email.trim().slice(0, 120) : undefined,
-      customerName: typeof body.name === 'string' ? body.name.trim().slice(0, 120) : undefined,
+      customerEmail,
+      customerName,
       customerTaxId: typeof body.cpf === 'string' ? body.cpf.trim().slice(0, 20) : undefined,
       originUrl: originHeader,
+      paymentMethod: body.paymentMethod === 'CREDIT_CARD' ? 'CREDIT_CARD' : 'PIX',
+      encryptedCard: typeof body.encryptedCard === 'string' ? body.encryptedCard.trim() : undefined,
+      cardHolderName: typeof body.cardHolderName === 'string' ? body.cardHolderName.trim().slice(0, 120) : undefined,
+      installments: typeof body.installments === 'number' ? body.installments : undefined,
     });
+
+    if (result.mode === 'pagbank_card' && result.activated && result.activationToken) {
+      recordProcessedWebhookRef(result.referenceId);
+      if (customerEmail) {
+        const frontendUrl = (process.env.FRONTEND_URL || process.env.APP_URL || 'http://localhost:3000').replace(/\/+$/, '');
+        const activationUrl = `${frontendUrl}/criar-conta?token=${encodeURIComponent(
+          String(result.activationToken)
+        )}&email=${encodeURIComponent(customerEmail)}`;
+        void sendCheckoutActivationEmail({
+          to: customerEmail,
+          name: customerName || undefined,
+          planName: PAGBANK_PLAN_CATALOG[requestedPlan].name,
+          isLifetime: requestedPlan === 'pro_lifetime',
+          activationUrl,
+        }).catch((err: unknown) => logNonFatalError('Server.anonCheckout.activationEmail', err));
+      }
+    }
 
     return reply.send(result);
   });
@@ -2110,7 +2444,7 @@ REGRAS OBRIGATÓRIAS:
         message: 'Muitas consultas seguidas. Aguarde um instante.',
       });
     }
-    const query = (req.query as any) || {};
+    const query = (req.query as { token?: string; ref?: string }) || {};
     const token = typeof query.token === 'string' ? query.token.trim() : '';
     const ref = typeof query.ref === 'string' ? query.ref.trim() : '';
 
@@ -2150,8 +2484,8 @@ REGRAS OBRIGATÓRIAS:
     });
   });
 
-  app.post('/api/payments/complete-activation', { preHandler: [requireAuth] }, async (req, reply) => {
-    const user = (req as any).userSession as AuthenticatedUserSession;
+  app.post('/api/payments/complete-activation', { schema: { body: completeActivationBodySchema }, preHandler: [requireAuth] }, async (req, reply) => {
+    const user = (req as AuthenticatedFastifyRequest).userSession!;
     const allowed = await enforceRateLimit('complete_activation', user.userId, 10, 60);
     if (!allowed) {
       return reply.status(429).send({
@@ -2159,7 +2493,7 @@ REGRAS OBRIGATÓRIAS:
         message: 'Muitas tentativas de ativação. Aguarde um instante.',
       });
     }
-    const body = (req.body as any) || {};
+    const body = (req.body as { token?: string; ref?: string; name?: string }) || {};
     const token = typeof body.token === 'string' ? body.token.trim() : '';
     const ref = typeof body.ref === 'string' ? body.ref.trim() : '';
 
@@ -2186,8 +2520,8 @@ REGRAS OBRIGATÓRIAS:
     });
   });
 
-  app.post('/api/payments/create-checkout', { preHandler: [requireAuth] }, async (req, reply) => {
-    const user = (req as any).userSession as AuthenticatedUserSession;
+  app.post('/api/payments/create-checkout', { schema: { body: checkoutBodySchema }, preHandler: [requireAuth] }, async (req, reply) => {
+    const user = (req as AuthenticatedFastifyRequest).userSession!;
     const allowed = await enforceRateLimit('user_checkout', user.userId, 5, 60);
     if (!allowed) {
       return reply.status(429).send({
@@ -2195,8 +2529,27 @@ REGRAS OBRIGATÓRIAS:
         message: 'Muitas tentativas de checkout. Aguarde um minuto.',
       });
     }
-    const body = (req.body as any) || {};
+    const body = (req.body as {
+      plan?: string;
+      name?: string;
+      cpf?: string;
+      paymentMethod?: 'PIX' | 'CREDIT_CARD';
+      encryptedCard?: string;
+      cardHolderName?: string;
+      installments?: number;
+      card?: unknown;
+      cardNumber?: unknown;
+      number?: unknown;
+      securityCode?: unknown;
+      cvv?: unknown;
+    }) || {};
     const requestedPlan = String(body.plan || '').trim() as PaidPlanId;
+    if (body.card || body.cardNumber || body.number || body.securityCode || body.cvv) {
+      return reply.status(400).send({
+        error: 'RAW_CARD_DATA_FORBIDDEN',
+        message: 'Dados abertos do cartão não são aceitos no servidor. Utilize PagSeguro.encryptCard() no navegador.',
+      });
+    }
 
     if (!Object.prototype.hasOwnProperty.call(PAGBANK_PLAN_CATALOG, requestedPlan)) {
       return reply.status(400).send({
@@ -2214,7 +2567,30 @@ REGRAS OBRIGATÓRIAS:
       customerName,
       customerTaxId: typeof body.cpf === 'string' ? body.cpf.trim().slice(0, 20) : undefined,
       originUrl: originHeader,
+      paymentMethod: body.paymentMethod === 'CREDIT_CARD' ? 'CREDIT_CARD' : 'PIX',
+      encryptedCard: typeof body.encryptedCard === 'string' ? body.encryptedCard.trim() : undefined,
+      cardHolderName: typeof body.cardHolderName === 'string' ? body.cardHolderName.trim().slice(0, 120) : undefined,
+      installments: typeof body.installments === 'number' ? body.installments : undefined,
     });
+
+    if (result.mode === 'pagbank_card' && result.activated && result.userPlan) {
+      const activatedUserPlan = result.userPlan;
+      recordProcessedWebhookRef(result.referenceId);
+      if (user.email) {
+        void sendPaymentConfirmedEmail({
+          to: user.email,
+          name: activatedUserPlan.name || customerName,
+          planName: PAGBANK_PLAN_CATALOG[requestedPlan].name,
+          isLifetime: requestedPlan === 'pro_lifetime',
+          nextBillingDate: activatedUserPlan.nextBillingDate,
+        }).catch((err: unknown) => logNonFatalError('Server.createCheckout.confirmedEmail', err));
+      }
+      const { userPlan: _rawPlan, ...restResult } = result;
+      return reply.send({
+        ...restResult,
+        userPlan: toUserPlanDTO(activatedUserPlan),
+      });
+    }
 
     if (user.email) {
       const planSpec = PAGBANK_PLAN_CATALOG[requestedPlan];
@@ -2228,23 +2604,15 @@ REGRAS OBRIGATÓRIAS:
         planName: planSpec.name,
         amountFormatted,
         checkoutUrl: result.checkoutUrl,
-      }).catch(() => {});
+      }).catch((err: unknown) => logNonFatalError('Server.createCheckout.initiatedEmail', err));
     }
 
     return reply.send(result);
   });
 
-  const processedWebhookRefs = new Set<string>();
-  const recordProcessedWebhookRef = (ref: string) => {
-    if (processedWebhookRefs.size >= 5000) {
-      const oldest = processedWebhookRefs.values().next().value;
-      if (oldest !== undefined) processedWebhookRefs.delete(oldest);
-    }
-    processedWebhookRefs.add(ref);
-  };
-
   app.post('/api/webhooks/pagbank', async (req, reply) => {
-    const rawBody = JSON.stringify(req.body || {});
+    const rawBodyBuf = (req as RawBodyFastifyRequest).rawBody;
+    const rawBody = Buffer.isBuffer(rawBodyBuf) ? rawBodyBuf.toString('utf8') : '';
     const sig = req.headers['x-authenticity-token'] || req.headers['x-pagbank-signature'];
 
     if (!pagBankService.verifyWebhookSignature(rawBody, sig)) {
@@ -2254,7 +2622,12 @@ REGRAS OBRIGATÓRIAS:
       });
     }
 
-    const payload = (req.body as any) || {};
+    const payload = (req.body as {
+      reference_id?: string;
+      status?: string;
+      charges?: Array<{ status?: string }>;
+      customer?: { email?: string; name?: string };
+    }) || {};
     const referenceId = String(payload?.reference_id || '');
     const charges = Array.isArray(payload?.charges) ? payload.charges : [];
     const chargeStatus = String(
@@ -2295,7 +2668,7 @@ REGRAS OBRIGATÓRIAS:
           planName: PAGBANK_PLAN_CATALOG[rawPlan].name,
           isLifetime: rawPlan === 'pro_lifetime',
           activationUrl,
-        }).catch(() => {});
+        }).catch((err: unknown) => logNonFatalError('Server.webhookPagBank.activationEmail', err));
 
         return reply.send({ received: true });
       }
@@ -2314,7 +2687,7 @@ REGRAS OBRIGATÓRIAS:
           planName: PAGBANK_PLAN_CATALOG[rawPlan].name,
           isLifetime: rawPlan === 'pro_lifetime',
           nextBillingDate: updated.nextBillingDate,
-        }).catch(() => {});
+        }).catch((err: unknown) => logNonFatalError('Server.webhookPagBank.confirmedEmail', err));
       }
       return reply.send({ received: true });
     }

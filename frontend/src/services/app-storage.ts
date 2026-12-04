@@ -4,6 +4,9 @@
 // Partitioned by Context Scope: 'PERSONAL' vs. 'CORPORATE'
 // ==============================================================================
 
+import { MASTER_OWNER_EMAIL, isMasterOwnerEmail } from './user-plan-service';
+import { asErrorLike, logClientWarning } from '../utils/safe-log';
+
 export type ActiveWorkspace = 'individual' | 'empresa';
 export type ScopeType = 'PERSONAL' | 'CORPORATE' | 'individual' | 'empresa';
 
@@ -147,136 +150,6 @@ export interface B2BLead {
   lastInteraction?: string;
 }
 
-// Default Seed Data
-const DEFAULT_CLIENTS_PERSONAL: ClientRecord[] = [
-  {
-    id: 'CLI-001',
-    name: 'Consultoria Alpha Projetos',
-    documentTaxId: '28.192.401/0001-29',
-    email: 'financeiro@alphaprojetos.com.br',
-    totalInvoiced: 12450.0,
-    invoicesCount: 6,
-    status: 'ATIVO',
-    lastInvoiceDate: '2026-11-14',
-    phone: '(11) 98765-4321',
-    segment: 'Consultoria',
-  },
-  {
-    id: 'CLI-002',
-    name: 'Estúdio Design & Code',
-    documentTaxId: '14.892.102/0001-83',
-    email: 'contato@designcode.studio',
-    totalInvoiced: 8900.0,
-    invoicesCount: 4,
-    status: 'ATIVO',
-    lastInvoiceDate: '2026-11-10',
-    phone: '(21) 99887-1122',
-    segment: 'Design & Tecnologia',
-  },
-  {
-    id: 'CLI-003',
-    name: 'Laboratório Inovação Tech',
-    documentTaxId: '45.102.394/0001-11',
-    email: 'compras@labinovacao.tech',
-    totalInvoiced: 4200.0,
-    invoicesCount: 2,
-    status: 'POTENCIAL',
-    lastInvoiceDate: '2026-10-28',
-    phone: '(31) 97123-4567',
-    segment: 'Pesquisa',
-  },
-];
-
-const DEFAULT_CLIENTS_CORPORATE: ClientRecord[] = [
-  {
-    id: 'CORP-CLI-101',
-    name: 'Indústria Metalúrgica Paulista S.A.',
-    documentTaxId: '04.291.849/0001-44',
-    email: 'fiscal@metalurgicapaulista.com.br',
-    totalInvoiced: 84320.0,
-    invoicesCount: 24,
-    status: 'ATIVO',
-    lastInvoiceDate: '2026-11-17',
-    phone: '(11) 3210-9800',
-    segment: 'Indústria Pesada',
-  },
-  {
-    id: 'CORP-CLI-102',
-    name: 'Logística & Transportes Horizonte',
-    documentTaxId: '19.482.019/0001-72',
-    email: 'contabilidade@horizonte.log.br',
-    totalInvoiced: 46190.0,
-    invoicesCount: 15,
-    status: 'ATIVO',
-    lastInvoiceDate: '2026-11-16',
-    phone: '(19) 3450-1122',
-    segment: 'Transporte & Cargas',
-  },
-  {
-    id: 'CORP-CLI-103',
-    name: 'Varejo Supermercados União',
-    documentTaxId: '33.910.284/0001-50',
-    email: 'recebimento@varejouniao.com.br',
-    totalInvoiced: 31800.0,
-    invoicesCount: 9,
-    status: 'POTENCIAL',
-    lastInvoiceDate: '2026-11-05',
-    phone: '(31) 3890-4400',
-    segment: 'Supermercados',
-  },
-  {
-    id: 'CORP-CLI-104',
-    name: 'Distribuidora Global Peças',
-    documentTaxId: '52.190.482/0001-99',
-    email: 'sac@globalpecas.com.br',
-    totalInvoiced: 18950.0,
-    invoicesCount: 7,
-    status: 'ATIVO',
-    lastInvoiceDate: '2026-10-31',
-    phone: '(41) 3322-7711',
-    segment: 'Autopeças',
-  },
-];
-
-const DEFAULT_ADS: AdItem[] = [
-  {
-    id: 'AD-201',
-    title: 'Promoção Especial de Fim de Ano',
-    format: '9:16',
-    status: 'APROVADO',
-    lastUpdated: '18/11/2026',
-    aspectRatioLabel: 'Stories / Reels (Vídeo em pé)',
-    caption: 'Vídeo rápido mostrando nossos principais produtos com desconto de 15% para clientes fiéis. Adicionar link direto para o nosso WhatsApp!',
-  },
-  {
-    id: 'AD-202',
-    title: 'Dicas Práticas do Nosso Atendimento',
-    format: '1:1',
-    status: 'APROVADO',
-    lastUpdated: '16/11/2026',
-    aspectRatioLabel: 'Feed do Instagram / Facebook (Quadrado)',
-    caption: 'Foto de boa qualidade com 3 dicas úteis para ajudar os clientes no dia a dia. Legenda explicativa com convite para tirar dúvidas nos comentários.',
-  },
-  {
-    id: 'AD-203',
-    title: 'Bastidores: Como Preparamos Cada Pedido',
-    format: '9:16',
-    status: 'RASCUNHO',
-    lastUpdated: '15/11/2026',
-    aspectRatioLabel: 'Stories / Reels (Vídeo em pé)',
-    caption: 'Gravar um vídeo curto mostrando o cuidado e a dedicação da nossa equipe organizando os pedidos e atendendo com carinho.',
-  },
-  {
-    id: 'AD-204',
-    title: 'Apresentação dos Nossos Serviços',
-    format: '16:9',
-    status: 'APROVADO',
-    lastUpdated: '12/11/2026',
-    aspectRatioLabel: 'Vídeo / YouTube (Deitado)',
-    caption: 'Vídeo explicativo e simples para apresentar o que fazemos para novos clientes que entrarem em contato pelo WhatsApp.',
-  },
-];
-
 const DEFAULT_METAS: MetasData = {
   goalTitle: 'Meta Geral de Atividades',
   metaTotal: 100,
@@ -346,7 +219,19 @@ export class AppStorage {
     this.cloudSyncHook = hook;
   }
 
-  public static hydrateWorkspaceFromCloud(uid: string, env: ActiveWorkspace, data: any): void {
+  public static hydrateWorkspaceFromCloud(
+    uid: string,
+    env: ActiveWorkspace,
+    data: {
+      perfil?: Partial<UserProfileData>;
+      clientes?: ClientRecord[];
+      anuncios?: Array<Partial<AdItem> & { id: string }>;
+      metas?: Partial<MetasData>;
+      biblioteca?: Array<Partial<LibraryDocument> & { id: string }>;
+      equipe?: TeamMemberRecord[];
+      leads?: B2BLead[];
+    }
+  ): void {
     if (!uid || this.activeUserUid !== uid || !data || typeof data !== 'object') return;
     this.isHydratingFromCloud = true;
     try {
@@ -359,7 +244,7 @@ export class AppStorage {
       if (Array.isArray(data.anuncios)) {
         const localAds = this.getAds(env);
         const localMap = new Map(localAds.map((a) => [a.id, a]));
-        const mergedAds = data.anuncios.map((a: any) => ({
+        const mergedAds = data.anuncios.map((a) => ({
           ...a,
           imageUrl: a.imageUrl || localMap.get(a.id)?.imageUrl,
         }));
@@ -371,7 +256,7 @@ export class AppStorage {
       if (Array.isArray(data.biblioteca)) {
         const localDocs = this.getDocuments(env);
         const localMap = new Map(localDocs.map((d) => [d.id, d]));
-        const mergedDocs = data.biblioteca.map((d: any) => ({
+        const mergedDocs = data.biblioteca.map((d) => ({
           ...d,
           contentDataUrl: d.contentDataUrl || localMap.get(d.id)?.contentDataUrl,
         }));
@@ -390,14 +275,14 @@ export class AppStorage {
     }
   }
 
-  public static isQuotaExceededError(err: any): boolean {
+  public static isQuotaExceededError(err: unknown): boolean {
     return (
       (err instanceof DOMException &&
         (err.name === 'QuotaExceededError' ||
           err.code === 22 ||
           err.code === 1014 ||
           err.name === 'NS_ERROR_DOM_QUOTA_REACHED')) ||
-      (err && typeof err === 'object' && (err.name === 'QuotaExceededError' || err.code === 22))
+      ((() => { const errObj = asErrorLike(err); return errObj.name === 'QuotaExceededError' || errObj.code === 22; })())
     );
   }
 
@@ -411,7 +296,7 @@ export class AppStorage {
 
     try {
       localStorage.setItem(key, value);
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (this.isQuotaExceededError(err)) {
         console.warn(`[OPENsketch Storage] Cota de armazenamento excedida ao gravar chave "${key}". Ativando resiliência.`);
         
@@ -480,7 +365,9 @@ export class AppStorage {
         }
       }
       toDelete.forEach((k) => localStorage.removeItem(k));
-    } catch {}
+    } catch (err: unknown) {
+      logClientWarning('AppStorage.op_11184', err);
+    }
   }
 
   public static clearAllLocalSessionData(): void {
@@ -503,7 +390,9 @@ export class AppStorage {
         ];
         sessionKeys.forEach((k) => localStorage.removeItem(k));
       }
-    } catch {}
+    } catch (err: unknown) {
+      logClientWarning('AppStorage.op_11899', err);
+    }
   }
 
   public static getKey(prefix: string, scope?: ScopeType): string {
@@ -669,7 +558,9 @@ export class AppStorage {
           };
         }
       }
-    } catch {}
+    } catch (err: unknown) {
+      logClientWarning('AppStorage.op_17623', err);
+    }
 
     if (guardState.lockedUntil > now) {
       const waitSec = Math.ceil((guardState.lockedUntil - now) / 1000);
@@ -722,7 +613,9 @@ export class AppStorage {
     this.safeSetItem('opensketch_team_links_registry', JSON.stringify(registry));
     try {
       localStorage.removeItem(guardKey);
-    } catch {}
+    } catch (err: unknown) {
+      logClientWarning('AppStorage.op_19599', err);
+    }
 
     // Isolamento estrito: concede exclusivamente role 'colaborador' em PERSONAL (Meu Trabalho)
     const personalProfile = this.getProfile('PERSONAL');
@@ -926,7 +819,7 @@ export class AppStorage {
       taxRegime: 'informal',
       defaultTaxRate: 0,
       phone: '(92) 98585-8661',
-      email: 'escorpsystems@gmail.com',
+      email: MASTER_OWNER_EMAIL,
       onboardingCompleted: true,
     };
 
@@ -942,7 +835,9 @@ export class AppStorage {
         corpClosed = parsedWs?.corporate === 'closed';
         personalClosed = parsedWs?.personal === 'closed';
       }
-    } catch {}
+    } catch (err: unknown) {
+      logClientWarning('AppStorage.op_27791', err);
+    }
     this.isHydratingFromCloud = true;
     try {
       if (!corpClosed) {
@@ -986,7 +881,9 @@ export class AppStorage {
           isLifetime: true,
         })
       );
-    } catch {}
+    } catch (err: unknown) {
+      logClientWarning('AppStorage.op_29389', err);
+    }
   }
 
   public static isOnboardingCompleted(scope?: ScopeType): boolean {
@@ -994,11 +891,13 @@ export class AppStorage {
       const rawUser = localStorage.getItem('opensketch_current_user');
       if (rawUser) {
         const parsed = JSON.parse(rawUser);
-        if (String(parsed?.email || '').trim().toLowerCase() === 'escorpsystems@gmail.com') {
+        if (isMasterOwnerEmail(parsed?.email)) {
           return true;
         }
       }
-    } catch {}
+    } catch (err: unknown) {
+      logClientWarning('AppStorage.op_29713', err);
+    }
     const profile = this.getProfile(scope);
     return Boolean(
       profile.onboardingCompleted ||
@@ -1065,18 +964,20 @@ export class AppStorage {
   }
 
   // ================= CHAT INÍCIO (SESSÃO EFÊMERA - ZERO PERSISTÊNCIA) =================
-  public static getChatMessages(scope?: ScopeType): any[] {
+  public static getChatMessages(scope?: ScopeType): unknown[] {
     const key = this.getKey('chat_inicio', scope);
     try {
       this.memoryStore.delete(key);
       if (typeof localStorage !== 'undefined') {
         localStorage.removeItem(key);
       }
-    } catch {}
+    } catch (err: unknown) {
+      logClientWarning('AppStorage.op_32406', err);
+    }
     return [];
   }
 
-  public static saveChatMessages(scope: ScopeType, _messages: any[]): void {
+  public static saveChatMessages(scope: ScopeType, _messages: unknown[]): void {
     // Sessão efêmera: não persiste histórico no navegador e garante limpeza de legado
     const key = this.getKey('chat_inicio', scope);
     try {
@@ -1084,7 +985,9 @@ export class AppStorage {
       if (typeof localStorage !== 'undefined') {
         localStorage.removeItem(key);
       }
-    } catch {}
+    } catch (err: unknown) {
+      logClientWarning('AppStorage.op_32801', err);
+    }
   }
 
   // ================= CLIENTS =================
@@ -1147,7 +1050,8 @@ export class AppStorage {
     }
     try {
       this.safeSetItem(this.getKey('anuncios', scope), JSON.stringify(ads));
-    } catch (e: any) {
+    } catch (rawErr: unknown) {
+      const e = asErrorLike(rawErr);
       if (this.isQuotaExceededError(e) || e?.message?.includes('armazenamento')) {
         console.warn('Storage quota exceeded, storing with fallback lightweight items', e);
         try {
@@ -1156,7 +1060,7 @@ export class AppStorage {
           );
           this.safeSetItem(this.getKey('anuncios', scope), JSON.stringify(lightweight));
           return lightweight;
-        } catch (err: any) {
+        } catch (err: unknown) {
           console.error('Failed to store in localStorage:', err);
           throw new Error(
             'Atenção: O espaço de armazenamento do seu navegador está cheio. Exporte um backup dos seus dados em "Configurações" ou remova anúncios antigos para liberar espaço.'
@@ -1304,7 +1208,7 @@ export class AppStorage {
         return [];
       }
       const cleaned = parsed.filter(
-        (d: any) => !LEGACY_DEMO_DOC_IDS.has(d?.id) && !LEGACY_DEMO_DOC_NAMES.has(d?.fileName)
+        (d: { id?: string; fileName?: string }) => !LEGACY_DEMO_DOC_IDS.has(d?.id || '') && !LEGACY_DEMO_DOC_NAMES.has(d?.fileName || '')
       );
       if (cleaned.length !== parsed.length) {
         this.safeSetItem(key, JSON.stringify(cleaned));
@@ -1333,8 +1237,8 @@ export class AppStorage {
           };
           const safeDocs = [safeDoc, ...docs.slice(1)];
           localStorage.setItem(key, JSON.stringify(safeDocs));
-        } catch {
-          // Mantém íntegro em memoryStore sem corromper o registro
+        } catch (fallbackErr: unknown) {
+          logClientWarning('AppStorage.fallbackSaveDocument', fallbackErr);
         }
       }
     }

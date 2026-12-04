@@ -1,14 +1,79 @@
 import crypto from 'crypto';
 import { hashTokenSha256 } from './crypto-utils';
+import { fetchWithTimeout } from './fetch-with-timeout';
+import {
+  buildFirestoreDocumentUrl,
+  buildFirestoreRunQueryUrl,
+  getFirestoreDocumentsBaseUrl,
+  getFirestoreProjectId,
+} from './firestore-rest-client';
 import { EventEmitter } from 'events';
 import { SecretsVault } from './secrets-vault';
 import { createFirestoreGoogleAuth } from './google-auth-helper';
+import { logNonFatalError } from './safe-log';
+
+interface FirestoreField {
+  stringValue?: string;
+  booleanValue?: boolean;
+  timestampValue?: string;
+}
+
+interface FirestoreDoc<TFields = Record<string, FirestoreField>> {
+  name?: string;
+  fields?: TFields;
+}
+
+interface PagBankLink {
+  rel?: string;
+  href?: string;
+  media?: string;
+  type?: string;
+}
+
+interface PagBankPixQrCodeData {
+  text?: string;
+  emv?: string;
+  expiration_date?: string;
+  links?: PagBankLink[];
+}
+
+interface PagBankPixMethodData {
+  emv?: string;
+  text?: string;
+  expiration_date?: string;
+  qr_code?: PagBankPixQrCodeData;
+  links?: PagBankLink[];
+}
+
+interface PagBankChargePaymentMethod {
+  type?: string;
+  pix?: PagBankPixMethodData;
+  emv?: string;
+  text?: string;
+  expiration_date?: string;
+  links?: PagBankLink[];
+}
+
+interface PagBankChargeResponse {
+  id?: string;
+  status?: string;
+  payment_method?: PagBankChargePaymentMethod;
+  links?: PagBankLink[];
+}
+
+interface PagBankOrderResponse {
+  id?: string;
+  charges?: PagBankChargeResponse[];
+  qr_codes?: PagBankPixQrCodeData[];
+  links?: PagBankLink[];
+}
 
 export type SubscriptionPlan = 'free' | 'essential_monthly' | 'pro_lifetime';
 export type PaidPlanId = 'essential_monthly' | 'pro_lifetime';
 
 export interface PaidActivationRecord {
   activationToken: string;
+  tokenDocId?: string;
   referenceId: string;
   email: string;
   name: string;
@@ -67,12 +132,8 @@ export class PagBankBillingService {
   private readonly emitter = new EventEmitter();
   private readonly googleAuth = createFirestoreGoogleAuth();
 
-  private getFirestoreProjectId(): string | null {
-    return process.env.FIREBASE_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT || null;
-  }
-
   private async getFirestoreUser(uid: string): Promise<UserPlanRecord | null> {
-    const projectId = this.getFirestoreProjectId();
+    const projectId = getFirestoreProjectId();
     if (!projectId) return null;
 
     try {
@@ -80,13 +141,11 @@ export class PagBankBillingService {
       const token = (await client.getAccessToken())?.token;
       if (!token) return null;
 
-      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-        projectId
-      )}/databases/(default)/documents/users/${encodeURIComponent(uid)}`;
-      const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+      const url = buildFirestoreDocumentUrl(projectId, `users/${encodeURIComponent(uid)}`);
+      const res = await fetchWithTimeout(url, { headers: { Authorization: `Bearer ${token}` } }, 6000);
       if (!res.ok) return null;
 
-      const doc = (await res.json()) as any;
+      const doc = (await res.json()) as FirestoreDoc;
       const f = doc?.fields || {};
       const planRaw = String(f?.plan?.stringValue || 'free');
       const plan: SubscriptionPlan =
@@ -116,13 +175,14 @@ export class PagBankBillingService {
         nextBillingDate: f?.nextBillingDate?.timestampValue || f?.nextBillingDate?.stringValue || null,
         updatedAt: f?.updatedAt?.timestampValue || new Date().toISOString(),
       };
-    } catch {
+    } catch (err: unknown) {
+      logNonFatalError('PagBankBillingService.getFirestoreUser', err);
       return null;
     }
   }
 
   private async persistFirestoreUser(record: UserPlanRecord): Promise<void> {
-    const projectId = this.getFirestoreProjectId();
+    const projectId = getFirestoreProjectId();
     if (!projectId) return;
 
     try {
@@ -130,16 +190,16 @@ export class PagBankBillingService {
       const token = (await client.getAccessToken())?.token;
       if (!token) return;
 
-      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-        projectId
-      )}/databases/(default)/documents/users/${encodeURIComponent(
-        record.uid
-      )}?updateMask.fieldPaths=plan&updateMask.fieldPaths=planStatus&updateMask.fieldPaths=subscriptionStatus&updateMask.fieldPaths=role&updateMask.fieldPaths=isOwner&updateMask.fieldPaths=lifetimeAccess&updateMask.fieldPaths=unlimitedQuota&updateMask.fieldPaths=email&updateMask.fieldPaths=name&updateMask.fieldPaths=planStartedAt&updateMask.fieldPaths=planExpiresAt&updateMask.fieldPaths=nextBillingDate&updateMask.fieldPaths=updatedAt`;
+      const url = buildFirestoreDocumentUrl(
+        projectId,
+        `users/${encodeURIComponent(record.uid)}`,
+        'updateMask.fieldPaths=plan&updateMask.fieldPaths=planStatus&updateMask.fieldPaths=subscriptionStatus&updateMask.fieldPaths=role&updateMask.fieldPaths=isOwner&updateMask.fieldPaths=lifetimeAccess&updateMask.fieldPaths=unlimitedQuota&updateMask.fieldPaths=email&updateMask.fieldPaths=name&updateMask.fieldPaths=planStartedAt&updateMask.fieldPaths=planExpiresAt&updateMask.fieldPaths=nextBillingDate&updateMask.fieldPaths=updatedAt'
+      );
 
       const toNullableTimestampField = (iso?: string | null) =>
         iso ? { timestampValue: iso } : { nullValue: null };
 
-      await fetch(url, {
+      await fetchWithTimeout(url, {
         method: 'PATCH',
         headers: {
           Authorization: `Bearer ${token}`,
@@ -162,9 +222,9 @@ export class PagBankBillingService {
             updatedAt: { timestampValue: record.updatedAt },
           },
         }),
-      });
-    } catch {
-      // Fallback silencioso para memória local quando sem ADC
+      }, 6000);
+    } catch (err: unknown) {
+      logNonFatalError('PagBankBillingService.persistFirestoreUser', err);
     }
   }
 
@@ -285,16 +345,30 @@ export class PagBankBillingService {
     customerEmail?: string;
     customerName?: string;
     customerTaxId?: string;
+    customerPhone?: string;
     originUrl?: string;
+    paymentMethod?: 'PIX' | 'CREDIT_CARD';
+    encryptedCard?: string;
+    cardHolderName?: string;
+    installments?: number;
   }) {
     const planSpec = PAGBANK_PLAN_CATALOG[params.plan];
     const checkoutId = crypto.randomUUID();
     const isAnonymous = !params.uid || params.uid === 'anon' || params.uid === 'guest';
     const refOwner = isAnonymous ? 'anon' : params.uid;
     const referenceId = `${refOwner}:${planSpec.id}:${checkoutId}`;
-    const rawToken = (SecretsVault.get('PAGBANK_TOKEN') || process.env.PAGBANK_TOKEN || '').trim();
+    const isSandbox = String(process.env.PAGBANK_ENV || '').trim().toLowerCase() === 'sandbox';
+    const rawToken = (
+      (isSandbox ? process.env.PAGBANK_SANDBOX_TOKEN : '') ||
+      SecretsVault.get('PAGBANK_TOKEN') ||
+      process.env.PAGBANK_TOKEN ||
+      ''
+    ).trim();
     const pagbankToken = rawToken.replace(/^Bearer\s+/i, '').replace(/[\r\n]+/g, '').trim();
-    const ordersEndpoint = 'https://api.pagseguro.com/orders';
+    const ordersEndpoint = isSandbox
+      ? 'https://sandbox.api.pagseguro.com/orders'
+      : 'https://api.pagseguro.com/orders';
+    const paymentMethod = params.paymentMethod === 'CREDIT_CARD' ? 'CREDIT_CARD' : 'PIX';
 
     const frontendBase = (
       process.env.FRONTEND_URL ||
@@ -312,72 +386,220 @@ export class PagBankBillingService {
       ? webhookUrlEnv
       : `${publicHttpsBase}/api/webhooks/pagbank`;
 
-    const safeCustomerName = (params.customerName || 'Cliente opensketch').trim().slice(0, 120);
-    const safeCustomerEmail = (params.customerEmail || 'pagamentos@opensketch.app').trim().toLowerCase();
+    const rawName = String(params.customerName || '').trim();
+    const safeCustomerName = (rawName.length >= 2 ? rawName : 'Cliente opensketch').slice(0, 120);
+    const rawEmail = String(params.customerEmail || '').trim().toLowerCase();
+    const safeCustomerEmail = (rawEmail.includes('@') ? rawEmail : 'pagamentos@opensketch.app').slice(0, 120);
     const rawTaxDigits = String(params.customerTaxId || '').replace(/\D/g, '');
     const safeTaxId = rawTaxDigits.length === 11 || rawTaxDigits.length === 14 ? rawTaxDigits : '12345678909';
-    const pixExpirationIso = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+
+    let phoneDigits = String(params.customerPhone || '').replace(/\D/g, '');
+    if (phoneDigits.startsWith('55') && (phoneDigits.length === 12 || phoneDigits.length === 13)) {
+      phoneDigits = phoneDigits.slice(2);
+    }
+    const safePhone =
+      phoneDigits.length === 10 || phoneDigits.length === 11
+        ? {
+            country: '55',
+            area: phoneDigits.slice(0, 2),
+            number: phoneDigits.slice(2),
+            type: 'MOBILE' as const,
+          }
+        : {
+            country: '55',
+            area: '92',
+            number: '985858661',
+            type: 'MOBILE' as const,
+          };
+
+    const pixExpirationIso = new Date(Date.now() + 30 * 60 * 1000)
+      .toISOString()
+      .replace(/\.\d{3}Z$/, 'Z');
+
+    if (paymentMethod === 'CREDIT_CARD' && !params.encryptedCard?.trim()) {
+      return {
+        mode: 'pagbank_api_error' as const,
+        checkoutId,
+        referenceId,
+        plan: planSpec.id,
+        amountCents: planSpec.amountCents,
+        checkoutUrl: null,
+        message: 'Cartão criptografado (encryptedCard) é obrigatório para pagamento com Cartão de Crédito.',
+      };
+    }
 
     if (pagbankToken) {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 12000);
       try {
-        const res = await fetch(ordersEndpoint, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${pagbankToken}`,
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
+        const orderBody: Record<string, unknown> = {
+          reference_id: referenceId,
+          customer: {
+            name: safeCustomerName,
+            email: safeCustomerEmail,
+            tax_id: safeTaxId,
+            phones: [safePhone],
           },
-          body: JSON.stringify({
-            reference_id: referenceId,
-            customer: {
-              name: safeCustomerName,
-              email: safeCustomerEmail,
-              tax_id: safeTaxId,
+          items: [
+            {
+              reference_id: planSpec.id,
+              name: planSpec.name,
+              quantity: 1,
+              unit_amount: planSpec.amountCents,
             },
-            items: [
-              {
-                reference_id: planSpec.id,
-                name: planSpec.name,
-                quantity: 1,
-                unit_amount: planSpec.amountCents,
+          ],
+          notification_urls: [notificationUrl],
+        };
+
+        if (paymentMethod === 'CREDIT_CARD') {
+          orderBody.charges = [
+            {
+              reference_id: `chg_${checkoutId}`,
+              description: planSpec.name,
+              amount: {
+                value: planSpec.amountCents,
+                currency: 'BRL',
               },
-            ],
-            qr_codes: [
-              {
-                amount: {
-                  value: planSpec.amountCents,
+              payment_method: {
+                type: 'CREDIT_CARD',
+                installments: Math.max(1, Math.min(12, Number(params.installments) || 1)),
+                capture: true,
+                card: {
+                  encrypted: params.encryptedCard!.trim(),
+                  store: false,
                 },
-                expiration_date: pixExpirationIso,
+                holder: {
+                  name: (params.cardHolderName || safeCustomerName).trim().slice(0, 120),
+                },
               },
-            ],
-            notification_urls: [notificationUrl],
-          }),
-          signal: controller.signal,
-        });
-        clearTimeout(timeout);
+            },
+          ];
+        } else {
+          orderBody.charges = [
+            {
+              reference_id: `chg_${checkoutId}`,
+              description: planSpec.name,
+              amount: {
+                value: planSpec.amountCents,
+                currency: 'BRL',
+              },
+              payment_method: {
+                type: 'PIX',
+                pix: {
+                  expiration_date: pixExpirationIso,
+                },
+              },
+            },
+          ];
+        }
+
+        const res = await fetchWithTimeout(
+          ordersEndpoint,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${pagbankToken}`,
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+            },
+            body: JSON.stringify(orderBody),
+          },
+          12000
+        );
 
         if (res.ok) {
-          const data = (await res.json()) as any;
-          const qrCode = Array.isArray(data?.qr_codes) ? data.qr_codes[0] : null;
-          const qrPngLink = Array.isArray(qrCode?.links)
-            ? qrCode.links.find((l: any) => l?.rel === 'QRCODE.PNG')?.href || null
-            : null;
-          const qrBase64Link = Array.isArray(qrCode?.links)
-            ? qrCode.links.find((l: any) => l?.rel === 'QRCODE.BASE64')?.href || null
-            : null;
+          const data = (await res.json()) as PagBankOrderResponse;
+          if (paymentMethod === 'CREDIT_CARD') {
+            const charge = Array.isArray(data?.charges) ? data.charges[0] : null;
+            const chargeStatusRaw = typeof charge?.status === 'string' ? charge.status : null;
+            const normalizedChargeStatus = String(chargeStatusRaw || '').toUpperCase();
+            let activated = false;
+            let activationToken: string | undefined;
+            let updatedUserPlan: UserPlanRecord | undefined;
+
+            if (normalizedChargeStatus === 'PAID') {
+              if (isAnonymous) {
+                const activation = await this.createPaidActivation({
+                  referenceId,
+                  email: safeCustomerEmail,
+                  name: safeCustomerName,
+                  plan: planSpec.id,
+                });
+                activated = true;
+                activationToken = activation.activationToken;
+              } else if (params.uid) {
+                await this.getOrInitUserPlan(params.uid, {
+                  email: safeCustomerEmail,
+                  name: safeCustomerName,
+                });
+                updatedUserPlan = await this.updateUserPlan(params.uid, planSpec.id, 'active');
+                activated = true;
+              }
+            }
+
+            return {
+              mode: 'pagbank_card' as const,
+              checkoutId: data?.id || checkoutId,
+              orderId: data?.id || checkoutId,
+              chargeId: charge?.id || null,
+              chargeStatus: chargeStatusRaw,
+              activated,
+              ...(activationToken ? { activationToken } : {}),
+              ...(updatedUserPlan ? { userPlan: updatedUserPlan } : {}),
+              referenceId,
+              plan: planSpec.id,
+              amountCents: planSpec.amountCents,
+              checkoutUrl: null,
+            };
+          }
+          const firstCharge = Array.isArray(data?.charges) ? data.charges[0] : null;
+          const pm = firstCharge?.payment_method;
+          const pixData = pm?.pix;
+          const rootQrCode = Array.isArray(data?.qr_codes) ? data.qr_codes[0] : null;
+
+          const copyPasteCandidates = [
+            pixData?.emv,
+            pixData?.text,
+            pixData?.qr_code?.emv,
+            pixData?.qr_code?.text,
+            pm?.emv,
+            pm?.text,
+            rootQrCode?.text,
+            rootQrCode?.emv,
+          ];
+          const pixCopyPaste =
+            copyPasteCandidates.find((v): v is string => typeof v === 'string' && v.trim().length > 0) || null;
+
+          const allLinks: PagBankLink[] = [
+            ...(Array.isArray(pixData?.links) ? pixData.links : []),
+            ...(Array.isArray(pixData?.qr_code?.links) ? pixData.qr_code.links : []),
+            ...(Array.isArray(pm?.links) ? pm.links : []),
+            ...(Array.isArray(firstCharge?.links) ? firstCharge.links : []),
+            ...(Array.isArray(rootQrCode?.links) ? rootQrCode.links : []),
+            ...(Array.isArray(data?.links) ? data.links : []),
+          ];
+          const qrPngLink = allLinks.find((l) => l?.rel === 'QRCODE.PNG')?.href || null;
+          const qrBase64Link = allLinks.find((l) => l?.rel === 'QRCODE.BASE64')?.href || null;
+          const qrGenericLink =
+            allLinks.find((l) => String(l?.rel || '').toUpperCase().startsWith('QRCODE') && Boolean(l?.href))?.href ||
+            null;
+          const pixExpiresAt =
+            pixData?.expiration_date ||
+            pixData?.qr_code?.expiration_date ||
+            pm?.expiration_date ||
+            rootQrCode?.expiration_date ||
+            pixExpirationIso;
+
           return {
             mode: 'pagbank_pix' as const,
             checkoutId: data?.id || checkoutId,
             orderId: data?.id || checkoutId,
+            chargeId: firstCharge?.id || null,
             referenceId,
             plan: planSpec.id,
             amountCents: planSpec.amountCents,
             checkoutUrl: null,
-            pixCopyPaste: typeof qrCode?.text === 'string' ? qrCode.text : null,
-            pixQrCodeUrl: qrPngLink || qrBase64Link || null,
-            pixExpiresAt: qrCode?.expiration_date || pixExpirationIso,
+            pixCopyPaste,
+            pixQrCodeUrl: qrPngLink || qrBase64Link || qrGenericLink || null,
+            pixExpiresAt,
           };
         } else {
           const errText = await res.text().catch(() => '');
@@ -393,8 +615,8 @@ export class PagBankBillingService {
             message: `PagBank API retornou ${res.status}. Verifique os dados do pedido ou tente novamente.`,
           };
         }
-      } catch {
-        clearTimeout(timeout);
+      } catch (err: unknown) {
+        logNonFatalError('PagBankBillingService.createCheckout', err);
       }
     }
 
@@ -410,19 +632,32 @@ export class PagBankBillingService {
   }
 
   /**
-   * Valida assinatura HMAC-SHA256 enviada pelo PagBank no webhook.
+   * Valida assinatura enviada pelo PagBank no webhook, aceitando tanto HMAC-SHA256(rawBody, secret)
+   * quanto o padrão oficial v2 do x-authenticity-token: SHA-256(token + '-' + rawBody).
    */
   public verifyWebhookSignature(rawBody: string, signatureHeader?: string | string[]): boolean {
-    const rawSecret = (
-      SecretsVault.get('PAGBANK_WEBHOOK_SECRET') ||
-      process.env.PAGBANK_WEBHOOK_SECRET ||
-      SecretsVault.get('PAGBANK_TOKEN') ||
-      process.env.PAGBANK_TOKEN ||
-      ''
-    ).trim();
-    const secret = rawSecret.replace(/^Bearer\s+/i, '').replace(/[\r\n]+/g, '').trim();
+    const isSandbox = String(process.env.PAGBANK_ENV || '').trim().toLowerCase() === 'sandbox';
+    const rawCandidates = [
+      SecretsVault.get('PAGBANK_WEBHOOK_SECRET'),
+      process.env.PAGBANK_WEBHOOK_SECRET,
+      SecretsVault.get('PAGBANK_TOKEN'),
+      process.env.PAGBANK_TOKEN,
+      isSandbox ? process.env.PAGBANK_SANDBOX_TOKEN : '',
+    ];
+    const candidateSecrets = Array.from(
+      new Set(
+        rawCandidates
+          .map((s) =>
+            String(s || '')
+              .replace(/^Bearer\s+/i, '')
+              .replace(/[\r\n]+/g, '')
+              .trim()
+          )
+          .filter(Boolean)
+      )
+    );
 
-    if (!secret) {
+    if (candidateSecrets.length === 0) {
       return process.env.NODE_ENV !== 'production';
     }
 
@@ -432,17 +667,32 @@ export class PagBankBillingService {
     }
 
     const cleanProvided = provided.replace(/^sha256=/i, '').trim().toLowerCase();
-    const expected = crypto
-      .createHmac('sha256', secret)
-      .update(rawBody, 'utf8')
-      .digest('hex')
-      .toLowerCase();
+    const timingSafeHexEqual = (a: string, b: string): boolean => {
+      if (a.length === 0 || a.length !== b.length) return false;
+      return crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
+    };
 
-    if (cleanProvided.length !== expected.length) {
-      return false;
+    for (const secret of candidateSecrets) {
+      const expectedHmac = crypto
+        .createHmac('sha256', secret)
+        .update(rawBody, 'utf8')
+        .digest('hex')
+        .toLowerCase();
+      if (timingSafeHexEqual(cleanProvided, expectedHmac)) {
+        return true;
+      }
+
+      const expectedAuthenticityToken = crypto
+        .createHash('sha256')
+        .update(`${secret}-${rawBody}`, 'utf8')
+        .digest('hex')
+        .toLowerCase();
+      if (timingSafeHexEqual(cleanProvided, expectedAuthenticityToken)) {
+        return true;
+      }
     }
 
-    return crypto.timingSafeEqual(Buffer.from(cleanProvided), Buffer.from(expected));
+    return false;
   }
 
   public async createPaidActivation(params: {
@@ -460,6 +710,7 @@ export class PagBankBillingService {
     const tokenHash = hashTokenSha256(activationToken);
     const record: PaidActivationRecord = {
       activationToken,
+      tokenDocId: tokenHash,
       referenceId: params.referenceId,
       email: params.email.trim().toLowerCase(),
       name: (params.name || '').trim(),
@@ -469,16 +720,17 @@ export class PagBankBillingService {
     };
     this.paidActivationsStore.set(tokenHash, record);
 
-    const projectId = this.getFirestoreProjectId();
+    const projectId = getFirestoreProjectId();
     if (projectId) {
       try {
         const client = await this.googleAuth.getClient();
         const token = (await client.getAccessToken())?.token;
         if (token) {
-          const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-            projectId
-          )}/databases/(default)/documents/paid_activations/${encodeURIComponent(tokenHash)}`;
-          await fetch(url, {
+          const url = buildFirestoreDocumentUrl(
+            projectId,
+            `paid_activations/${encodeURIComponent(tokenHash)}`
+          );
+          await fetchWithTimeout(url, {
             method: 'PATCH',
             headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -492,15 +744,17 @@ export class PagBankBillingService {
                 paidAt: { timestampValue: record.paidAt },
               },
             }),
-          });
+          }, 6000);
         }
-      } catch {}
+      } catch (err: unknown) {
+        logNonFatalError('PagBankBillingService.createPaidActivation', err);
+      }
     }
 
     return record;
   }
 
-  private parseFirestoreActivationDoc(doc: any): PaidActivationRecord | null {
+  private parseFirestoreActivationDoc(doc?: FirestoreDoc | null): PaidActivationRecord | null {
     const f = doc?.fields;
     const tokenOrHash = f?.activationTokenHash?.stringValue || f?.activationToken?.stringValue;
     if (!tokenOrHash) return null;
@@ -508,6 +762,7 @@ export class PagBankBillingService {
     const rawStatus = f?.status?.stringValue === 'completed' ? 'completed' : 'pending_signup';
     return {
       activationToken: String(tokenOrHash),
+      tokenDocId: String(tokenOrHash),
       referenceId: String(f?.referenceId?.stringValue || ''),
       email: String(f?.email?.stringValue || ''),
       name: String(f?.name?.stringValue || ''),
@@ -525,6 +780,7 @@ export class PagBankBillingService {
   }): Promise<PaidActivationRecord | null> {
     const cleanToken = (params.token || '').trim();
     const cleanRef = (params.ref || '').trim();
+    const isSha256Hex = /^[a-f0-9]{64}$/i.test(cleanToken);
     const tokenHash = cleanToken ? hashTokenSha256(cleanToken) : '';
 
     if (tokenHash && this.paidActivationsStore.has(tokenHash)) {
@@ -539,7 +795,7 @@ export class PagBankBillingService {
       }
     }
 
-    const projectId = this.getFirestoreProjectId();
+    const projectId = getFirestoreProjectId();
     if (!projectId) return null;
 
     try {
@@ -547,43 +803,50 @@ export class PagBankBillingService {
       const authToken = (await client.getAccessToken())?.token;
       if (!authToken) return null;
 
-      if (tokenHash) {
-        const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-          projectId
-        )}/databases/(default)/documents/paid_activations/${encodeURIComponent(tokenHash)}`;
-        const res = await fetch(url, { headers: { Authorization: `Bearer ${authToken}` } });
+      const candidateDocIds = Array.from(
+        new Set([tokenHash, isSha256Hex ? cleanToken.toLowerCase() : ''].filter(Boolean))
+      );
+      for (const docId of candidateDocIds) {
+        const url = buildFirestoreDocumentUrl(
+          projectId,
+          `paid_activations/${encodeURIComponent(docId)}`
+        );
+        const res = await fetchWithTimeout(url, { headers: { Authorization: `Bearer ${authToken}` } }, 6000);
         if (res.ok) {
-          const parsed = this.parseFirestoreActivationDoc(await res.json());
+          const parsed = this.parseFirestoreActivationDoc((await res.json()) as FirestoreDoc);
           if (parsed) {
-            this.paidActivationsStore.set(tokenHash, { ...parsed, activationToken: cleanToken });
-            return { ...parsed, activationToken: cleanToken };
+            const hydrated = { ...parsed, activationToken: cleanToken, tokenDocId: docId };
+            this.paidActivationsStore.set(docId, hydrated);
+            return hydrated;
           }
         }
       }
 
       if (cleanRef) {
-        const qUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-          projectId
-        )}/databases/(default)/documents:runQuery`;
-        const qRes = await fetch(qUrl, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${authToken}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            structuredQuery: {
-              from: [{ collectionId: 'paid_activations' }],
-              where: {
-                fieldFilter: {
-                  field: { fieldPath: 'referenceId' },
-                  op: 'EQUAL',
-                  value: { stringValue: cleanRef },
+        const qUrl = buildFirestoreRunQueryUrl(projectId);
+        const qRes = await fetchWithTimeout(
+          qUrl,
+          {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${authToken}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              structuredQuery: {
+                from: [{ collectionId: 'paid_activations' }],
+                where: {
+                  fieldFilter: {
+                    field: { fieldPath: 'referenceId' },
+                    op: 'EQUAL',
+                    value: { stringValue: cleanRef },
+                  },
                 },
+                limit: 1,
               },
-              limit: 1,
-            },
-          }),
-        });
+            }),
+          },
+          6000
+        );
         if (qRes.ok) {
-          const rows = (await qRes.json()) as Array<{ document?: any }>;
+          const rows = (await qRes.json()) as Array<{ document?: FirestoreDoc }>;
           const parsed = this.parseFirestoreActivationDoc(rows?.[0]?.document);
           if (parsed) {
             this.paidActivationsStore.set(parsed.activationToken, parsed);
@@ -591,7 +854,9 @@ export class PagBankBillingService {
           }
         }
       }
-    } catch {}
+    } catch (err: unknown) {
+      logNonFatalError('PagBankBillingService.getPaidActivation', err);
+    }
 
     return null;
   }
@@ -600,40 +865,50 @@ export class PagBankBillingService {
     const existing = await this.getPaidActivation({ token: activationToken });
     if (!existing) return null;
 
-    const tokenHash = hashTokenSha256(activationToken);
+    const cleanToken = activationToken.trim();
+    const tokenHash =
+      existing.tokenDocId ||
+      (/^[a-f0-9]{64}$/i.test(cleanToken) ? cleanToken.toLowerCase() : hashTokenSha256(cleanToken));
     const completedAt = new Date().toISOString();
     const updated: PaidActivationRecord = {
       ...existing,
+      tokenDocId: tokenHash,
       status: 'completed',
       completedUid,
       completedAt,
     };
     this.paidActivationsStore.set(tokenHash, updated);
 
-    const projectId = this.getFirestoreProjectId();
+    const projectId = getFirestoreProjectId();
     if (projectId) {
       try {
         const client = await this.googleAuth.getClient();
         const token = (await client.getAccessToken())?.token;
         if (token) {
-          const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-            projectId
-          )}/databases/(default)/documents/paid_activations/${encodeURIComponent(
-            tokenHash
-          )}?updateMask.fieldPaths=status&updateMask.fieldPaths=completedUid&updateMask.fieldPaths=completedAt`;
-          await fetch(url, {
-            method: 'PATCH',
-            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              fields: {
-                status: { stringValue: 'completed' },
-                completedUid: { stringValue: completedUid },
-                completedAt: { timestampValue: completedAt },
-              },
-            }),
-          });
+          const url = buildFirestoreDocumentUrl(
+            projectId,
+            `paid_activations/${encodeURIComponent(tokenHash)}`,
+            'updateMask.fieldPaths=status&updateMask.fieldPaths=completedUid&updateMask.fieldPaths=completedAt'
+          );
+          await fetchWithTimeout(
+            url,
+            {
+              method: 'PATCH',
+              headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                fields: {
+                  status: { stringValue: 'completed' },
+                  completedUid: { stringValue: completedUid },
+                  completedAt: { timestampValue: completedAt },
+                },
+              }),
+            },
+            6000
+          );
         }
-      } catch {}
+      } catch (err: unknown) {
+        logNonFatalError('PagBankBillingService.completePaidActivation', err);
+      }
     }
 
     return updated;
@@ -641,21 +916,74 @@ export class PagBankBillingService {
 
   public async deleteUserData(uid: string): Promise<void> {
     this.usersStore.delete(uid);
-    const projectId = this.getFirestoreProjectId();
+    const projectId = getFirestoreProjectId();
     if (!projectId) return;
     try {
       const client = await this.googleAuth.getClient();
       const token = (await client.getAccessToken())?.token;
       if (!token) return;
-      for (const collection of ['users', 'user_plans']) {
-        const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-          projectId
-        )}/databases/(default)/documents/${collection}/${encodeURIComponent(uid)}`;
-        await fetch(url, {
-          method: 'DELETE',
-          headers: { Authorization: `Bearer ${token}` },
-        }).catch(() => {});
+
+      const docsBase = getFirestoreDocumentsBaseUrl(projectId);
+
+      // 1. Remover subcoleção users/{uid}/workspaces (incluindo individual e empresa)
+      const wsCollectionUrl = `${docsBase}/users/${encodeURIComponent(uid)}/workspaces`;
+      const wsDeleteTargets = new Set<string>([
+        `${wsCollectionUrl}/individual`,
+        `${wsCollectionUrl}/empresa`,
+      ]);
+      try {
+        const listRes = await fetchWithTimeout(
+          wsCollectionUrl,
+          { headers: { Authorization: `Bearer ${token}` } },
+          6000
+        );
+        if (listRes.ok) {
+          const listed = (await listRes.json()) as { documents?: Array<{ name?: string }> };
+          for (const docItem of listed.documents || []) {
+            if (docItem?.name) {
+              wsDeleteTargets.add(`https://firestore.googleapis.com/v1/${docItem.name}`);
+            }
+          }
+        }
+      } catch (err: unknown) {
+        logNonFatalError('PagBankBillingService.deleteUserData.listWorkspaces', err);
       }
-    } catch {}
+      for (const targetUrl of wsDeleteTargets) {
+        await fetchWithTimeout(
+          targetUrl,
+          { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } },
+          6000
+        ).catch((err: unknown) => logNonFatalError('PagBankBillingService.deleteUserData.workspaceDoc', err));
+      }
+
+      // 2. Remover documentos raiz do usuário em users, user_plans, usage e workspaces
+      for (const collection of ['users', 'user_plans', 'usage', 'workspaces']) {
+        const url = `${docsBase}/${collection}/${encodeURIComponent(uid)}`;
+        await fetchWithTimeout(
+          url,
+          { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } },
+          6000
+        ).catch((err: unknown) => logNonFatalError(`PagBankBillingService.deleteUserData.${collection}`, err));
+      }
+
+      // 3. Remover conta no Firebase Authentication via Identity Toolkit Admin REST API
+      const deleteAccountUrl = `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(
+        projectId
+      )}/accounts:delete`;
+      await fetchWithTimeout(
+        deleteAccountUrl,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ localId: uid }),
+        },
+        8000
+      ).catch((err: unknown) => logNonFatalError('PagBankBillingService.deleteUserData.authDelete', err));
+    } catch (err: unknown) {
+      logNonFatalError('PagBankBillingService.deleteUserData', err);
+    }
   }
 }

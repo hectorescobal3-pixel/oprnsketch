@@ -5,6 +5,7 @@ import { buildServer } from '../backend/src/server';
 import { TenantContextRunner, RequestTenantContext } from '../backend/src/security/tenant-context';
 import { TenantScopedRepository, IdorViolationError } from '../backend/src/modules/repository/tenant-scoped-repository';
 import { CookieSecurityManager, SESSION_COOKIE_NAME } from '../backend/src/security/cookie-manager';
+import { hashTokenSha256 } from '../backend/src/security/crypto-utils';
 import { SecretsVault } from '../backend/src/security/secrets-vault';
 import { PromptSanitizer, PromptInjectionViolationError, InputSanitizationError } from '../backend/src/ai/prompt-sanitizer';
 import { DistributedRateLimiter } from '../backend/src/security/rate-limiter';
@@ -416,8 +417,11 @@ describe('SUÍTE MESTRE UNIFICADA: Auditoria e Blindagem de Cibersegurança do B
       const { mockPool } = createMockPool();
       const mockRedis = createMockRedis();
       const server = buildServer({ pool: mockPool, redis: mockRedis, isProduction: false });
+      await server.ready();
 
       const sessionId = 'test_valid_session_123';
+      const signedCookie = server.signCookie(sessionId);
+      const sessionKey = `sess:${hashTokenSha256(sessionId)}`;
       const sessionData = {
         userId: USER_A_ID,
         email: 'hector@escorp.systems',
@@ -425,14 +429,14 @@ describe('SUÍTE MESTRE UNIFICADA: Auditoria e Blindagem de Cibersegurança do B
         activeOrgId: null,
       };
 
-      // Mock session in redis
-      await mockRedis.set(`sess:${sessionId}`, JSON.stringify(sessionData));
+      // Mock session in redis (SHA-256 digested session key)
+      await mockRedis.set(sessionKey, JSON.stringify(sessionData));
 
       const res = await server.inject({
         method: 'GET',
         url: '/api/clients',
         cookies: {
-          [SESSION_COOKIE_NAME]: sessionId,
+          [SESSION_COOKIE_NAME]: signedCookie,
         },
       });
 
@@ -446,20 +450,23 @@ describe('SUÍTE MESTRE UNIFICADA: Auditoria e Blindagem de Cibersegurança do B
       const { mockPool } = createMockPool();
       const mockRedis = createMockRedis();
       const server = buildServer({ pool: mockPool, redis: mockRedis });
+      await server.ready();
 
       const sessionId = 'test_logout_session_456';
-      await mockRedis.set(`sess:${sessionId}`, JSON.stringify({ userId: USER_A_ID }));
+      const signedCookie = server.signCookie(sessionId);
+      const sessionKey = `sess:${hashTokenSha256(sessionId)}`;
+      await mockRedis.set(sessionKey, JSON.stringify({ userId: USER_A_ID }));
 
       const res = await server.inject({
         method: 'POST',
         url: '/api/auth/logout',
         cookies: {
-          [SESSION_COOKIE_NAME]: sessionId,
+          [SESSION_COOKIE_NAME]: signedCookie,
         },
       });
 
       expect(res.statusCode).toBe(200);
-      expect(await mockRedis.get(`sess:${sessionId}`)).toBeNull();
+      expect(await mockRedis.get(sessionKey)).toBeNull();
     });
   });
 });

@@ -4,6 +4,7 @@ import { AppStorage } from '../services/app-storage';
 import { AiConversationalService, ChatAttachment, AgentUsedMetadata } from '../services/ai-conversational-service';
 import { NavigationModuleId } from './Sidebar';
 import { SubscriptionPlan } from '../services/user-plan-service';
+import { logClientWarning } from '../utils/safe-log';
 
 const FREE_AI_DAILY_LIMIT = 5;
 
@@ -41,7 +42,7 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
   context,
   userName,
   onFileReceived,
-  uploadProgress,
+  uploadProgress: _uploadProgress,
   onLoadDemoInvoice,
   onNavigateModule,
   userPlan = 'free',
@@ -205,8 +206,8 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
       setFreeDailyUsed(nextCount);
       try {
         localStorage.setItem(getFreeAiDailyStorageKey(), String(nextCount));
-      } catch {
-        // ignore storage errors
+      } catch (err: unknown) {
+        logClientWarning('HomeOperationsCenter.dailyQuotaStorage', err);
       }
     }
 

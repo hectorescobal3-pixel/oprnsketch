@@ -1,6 +1,17 @@
 import { deleteDoc, doc, getDoc, onSnapshot, setDoc } from 'firebase/firestore';
 import { getFirebaseAuthClient, getFirebaseFirestoreDb } from './firebase-client';
-import { ActiveWorkspace, AppStorage } from './app-storage';
+import {
+  ActiveWorkspace,
+  AdItem,
+  AppStorage,
+  B2BLead,
+  ClientRecord,
+  LibraryDocument,
+  MetasData,
+  TeamMemberRecord,
+  UserProfileData,
+} from './app-storage';
+import { logClientWarning } from '../utils/safe-log';
 
 const DEVICE_ID = `dev_${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36)}`;
 const MAX_FIRESTORE_PAYLOAD_BYTES = 880_000;
@@ -18,13 +29,13 @@ export interface WorkspaceCloudPayload {
   updatedAt: string;
   updatedAtMs: number;
   updatedByDevice: string;
-  perfil?: any;
-  clientes?: any[];
-  anuncios?: any[];
-  metas?: any;
-  biblioteca?: any[];
-  equipe?: any[];
-  leads?: any[];
+  perfil?: UserProfileData;
+  clientes?: ClientRecord[];
+  anuncios?: AdItem[];
+  metas?: MetasData;
+  biblioteca?: LibraryDocument[];
+  equipe?: TeamMemberRecord[];
+  leads?: B2BLead[];
 }
 
 function scopeToStatusKey(scope: 'PERSONAL' | 'CORPORATE' | ActiveWorkspace): keyof WorkspacesStatusMap {
@@ -83,6 +94,7 @@ function buildSafeCloudPayload(uid: string, env: ActiveWorkspace): WorkspaceClou
 
 class CloudSyncManager {
   private pushTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private lastSyncedAtMs = new Map<string, number>();
   private activeUid: string | null = null;
   private unsubscribers: Array<() => void> = [];
 
@@ -104,7 +116,9 @@ class CloudSyncManager {
           corporate: parsed?.corporate === 'closed' ? 'closed' : 'active',
         };
       }
-    } catch {}
+    } catch (err: unknown) {
+      logClientWarning('CloudSyncService.op_3709', err);
+    }
     return { personal: 'active', corporate: 'active' };
   }
 
@@ -112,7 +126,9 @@ class CloudSyncManager {
     if (!uid) return;
     try {
       localStorage.setItem(`opensketch_${uid}_workspaces_status`, JSON.stringify(status));
-    } catch {}
+    } catch (err: unknown) {
+      logClientWarning('CloudSyncService.op_3992', err);
+    }
   }
 
   public isWorkspaceClosed(
@@ -132,7 +148,7 @@ class CloudSyncManager {
     try {
       const snap = await getDoc(doc(db, 'users', uid));
       if (!snap.exists()) return fallback;
-      const ws = (snap.data() as any)?.workspacesStatus;
+      const ws = (snap.data() as { workspacesStatus?: Partial<Record<'personal' | 'corporate', WorkspaceStatusValue>> } | undefined)?.workspacesStatus;
       if (ws && typeof ws === 'object') {
         const resolved: WorkspacesStatusMap = {
           personal: ws.personal === 'closed' ? 'closed' : 'active',
@@ -141,7 +157,9 @@ class CloudSyncManager {
         this.setWorkspacesStatusLocal(uid, resolved);
         return resolved;
       }
-    } catch {}
+    } catch (err: unknown) {
+      logClientWarning('CloudSyncService.op_5105', err);
+    }
     return fallback;
   }
 
@@ -169,7 +187,9 @@ class CloudSyncManager {
             },
             { merge: true }
           );
-        } catch {}
+        } catch (err: unknown) {
+      logClientWarning('CloudSyncService.op_6008', err);
+    }
       }
     }
     return next;
@@ -195,7 +215,9 @@ class CloudSyncManager {
       if (db) {
         try {
           await deleteDoc(doc(db, 'users', targetUid, 'workspaces', env));
-        } catch {}
+        } catch (err: unknown) {
+      logClientWarning('CloudSyncService.op_6838', err);
+    }
       }
     }
   }
@@ -234,6 +256,7 @@ class CloudSyncManager {
       const payload = buildSafeCloudPayload(uid, env);
       const ref = doc(db, 'users', uid, 'workspaces', env);
       await setDoc(ref, payload, { merge: true });
+      this.lastSyncedAtMs.set(`${uid}:${env}`, payload.updatedAtMs);
       return true;
     } catch (err) {
       if (typeof window !== 'undefined') {
@@ -262,6 +285,17 @@ class CloudSyncManager {
       const snap = await getDoc(ref);
       if (!snap.exists()) return false;
       const data = snap.data() as WorkspaceCloudPayload;
+      const syncKey = `${uid}:${env}`;
+      const remoteMs = Number(data.updatedAtMs || 0);
+      const lastMs = this.lastSyncedAtMs.get(syncKey) || 0;
+      if (data.updatedByDevice === DEVICE_ID) {
+        if (remoteMs > lastMs) this.lastSyncedAtMs.set(syncKey, remoteMs);
+        return false;
+      }
+      if (remoteMs > 0 && remoteMs <= lastMs) {
+        return false;
+      }
+      this.lastSyncedAtMs.set(syncKey, remoteMs || Date.now());
       AppStorage.hydrateWorkspaceFromCloud(uid, env, data);
       if (typeof window !== 'undefined') {
         window.dispatchEvent(
@@ -307,6 +341,11 @@ class CloudSyncManager {
           if (this.isWorkspaceClosed(uid, env)) return;
           const data = snap.data() as WorkspaceCloudPayload;
           if (data.updatedByDevice === DEVICE_ID) return;
+          const syncKey = `${uid}:${env}`;
+          const remoteMs = Number(data.updatedAtMs || 0);
+          const lastMs = this.lastSyncedAtMs.get(syncKey) || 0;
+          if (remoteMs > 0 && remoteMs <= lastMs) return;
+          this.lastSyncedAtMs.set(syncKey, remoteMs || Date.now());
           AppStorage.hydrateWorkspaceFromCloud(uid, env, data);
           if (typeof window !== 'undefined') {
             window.dispatchEvent(
@@ -316,7 +355,7 @@ class CloudSyncManager {
             );
           }
         },
-        () => {}
+        (err: unknown) => logClientWarning('CloudSyncService.onSnapshot_1', err)
       );
       this.unsubscribers.push(unsub);
     }
@@ -326,7 +365,7 @@ class CloudSyncManager {
       doc(db, 'users', uid),
       (snap) => {
         if (!snap.exists()) return;
-        const ws = (snap.data() as any)?.workspacesStatus;
+        const ws = (snap.data() as { workspacesStatus?: Partial<Record<'personal' | 'corporate', WorkspaceStatusValue>> } | undefined)?.workspacesStatus;
         if (!ws || typeof ws !== 'object') return;
         const nextStatus: WorkspacesStatusMap = {
           personal: ws.personal === 'closed' ? 'closed' : 'active',
@@ -353,8 +392,8 @@ class CloudSyncManager {
           }
         }
       },
-      () => {}
-    );
+        (err: unknown) => logClientWarning('CloudSyncService.onSnapshot_2', err)
+      );
     this.unsubscribers.push(userUnsub);
 
     if (typeof window !== 'undefined' && typeof document !== 'undefined') {
@@ -376,11 +415,14 @@ class CloudSyncManager {
 
   public stopRealtimeSync(): void {
     this.activeUid = null;
+    this.lastSyncedAtMs.clear();
     while (this.unsubscribers.length > 0) {
       const fn = this.unsubscribers.pop();
       try {
         fn?.();
-      } catch {}
+      } catch (err: unknown) {
+      logClientWarning('CloudSyncService.op_14184', err);
+    }
     }
   }
 }

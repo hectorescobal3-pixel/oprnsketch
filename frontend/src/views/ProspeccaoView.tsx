@@ -6,6 +6,24 @@ import { getMunicipalitiesByState, filterMunicipalities } from '../services/ibge
 import { InteractiveFlatWorldMap } from '../components/InteractiveFlatWorldMap';
 import { getCurrentFirebaseIdToken } from '../services/firebase-client';
 import { getApiBaseUrl } from '../services/user-plan-service';
+import { useToast } from '../hooks/useToast';
+import { logClientWarning } from '../utils/safe-log';
+
+function toSafeExternalHttpUrl(raw?: string | null): string | null {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return null;
+  const hasExplicitScheme = /^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(trimmed);
+  const candidate = hasExplicitScheme ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
 
 const PROFESSIONS_LIST = [
   'Todas as Profissões',
@@ -159,7 +177,7 @@ export const ProspeccaoView: React.FC = () => {
 
   // 3. Base Persistida de Leads da Empresa
   const [savedLeads, setSavedLeads] = useState<B2BLead[]>([]);
-  const [feedbackToast, setFeedbackToast] = useState<string | null>(null);
+  const { toastMessage: feedbackToast, showToast } = useToast(3500);
 
   // 4. Barra de Chat de IA de Frases de Prospecção
   const [aiPrompt, setAiPrompt] = useState<string>('');
@@ -173,10 +191,7 @@ export const ProspeccaoView: React.FC = () => {
   const stateDropdownRef = useRef<HTMLDivElement>(null);
   const cityDropdownRef = useRef<HTMLDivElement>(null);
 
-  const showToast = (msg: string) => {
-    setFeedbackToast(msg);
-    setTimeout(() => setFeedbackToast(null), 3500);
-  };
+
 
   // Carrega base salva ao iniciar e sincroniza com a profissão ativa do perfil da empresa
   useEffect(() => {
@@ -243,9 +258,9 @@ export const ProspeccaoView: React.FC = () => {
           return;
         }
       }
-    } catch {
-      // ignore cache read errors
-    }
+    } catch (err: unknown) {
+        logClientWarning('ProspeccaoView.cacheRead', err);
+      }
 
     setIsSearchingB2B(true);
     const controller = new AbortController();
@@ -274,12 +289,12 @@ export const ProspeccaoView: React.FC = () => {
       if (res.ok && contentType.includes('application/json')) {
         const data = await res.json();
         if (Array.isArray(data?.opportunities)) {
-          const opps: PlaceOpportunity[] = data.opportunities.map((raw: any) => {
+          const opps: PlaceOpportunity[] = (data.opportunities as Array<Partial<PlaceOpportunity> & { category?: string; address?: string; phone?: string; latitude?: number; longitude?: number }>).map((raw, idx) => {
             const lat = typeof raw.coordinates?.lat === 'number' ? raw.coordinates.lat : (typeof raw.latitude === 'number' ? raw.latitude : -14.235);
             const lng = typeof raw.coordinates?.lng === 'number' ? raw.coordinates.lng : (typeof raw.longitude === 'number' ? raw.longitude : -51.925);
             return {
-              id: raw.id,
-              name: raw.name,
+              id: raw.id || `opp-${idx}`,
+              name: raw.name || 'Empresa mapeada',
               cnpj: raw.cnpj || '00.000.000/0001-00',
               profession: raw.profession || selectedProfession,
               area: raw.area || raw.category || 'Geral',
@@ -324,7 +339,9 @@ export const ProspeccaoView: React.FC = () => {
             b2bMemCacheRef.current.set(cacheKey, cachePayload);
             try {
               localStorage.setItem(cacheKey, JSON.stringify(cachePayload));
-            } catch {}
+            } catch (err: unknown) {
+      logClientWarning('ProspeccaoView.action', err);
+    }
           }
           handleGeneratePhrases(undefined, undefined, targetCity, targetState);
           return;
@@ -449,8 +466,9 @@ export const ProspeccaoView: React.FC = () => {
       setSavedLeads([...result.leads]);
       showToast(`🎉 Parabéns! "${result.newClient.name}" agora é um Cliente na Carteira!`);
       setSelectedOpp(null);
-    } catch (err: any) {
-      alert(err.message || 'Erro ao converter lead.');
+    } catch (err: unknown) {
+      const msg = err instanceof Error && err.message ? err.message : 'Erro ao converter lead.';
+      showToast(msg, 4500);
     }
   };
 
@@ -1179,19 +1197,26 @@ export const ProspeccaoView: React.FC = () => {
                 <strong style={{ color: '#8A96A3' }}>Telefone / WhatsApp: </strong>
                 <span style={{ color: '#93C5FD' }}>{selectedOpp.phoneNumber || 'Sem telefone público'}</span>
               </div>
-              {selectedOpp.website && (
-                <div style={{ marginBottom: '6px' }}>
-                  <strong style={{ color: '#8A96A3' }}>Site (OSM): </strong>
-                  <a
-                    href={selectedOpp.website.startsWith('http') ? selectedOpp.website : `https://${selectedOpp.website}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    style={{ color: '#6EE7B7', textDecoration: 'underline' }}
-                  >
-                    {selectedOpp.website}
-                  </a>
-                </div>
-              )}
+              {selectedOpp.website && (() => {
+                const safeWebsiteUrl = toSafeExternalHttpUrl(selectedOpp.website);
+                return (
+                  <div style={{ marginBottom: '6px' }}>
+                    <strong style={{ color: '#8A96A3' }}>Site (OSM): </strong>
+                    {safeWebsiteUrl ? (
+                      <a
+                        href={safeWebsiteUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{ color: '#6EE7B7', textDecoration: 'underline' }}
+                      >
+                        {selectedOpp.website}
+                      </a>
+                    ) : (
+                      <span style={{ color: '#D9DEE4' }}>{selectedOpp.website}</span>
+                    )}
+                  </div>
+                );
+              })()}
               {selectedOpp.email && (
                 <div style={{ marginBottom: '6px' }}>
                   <strong style={{ color: '#8A96A3' }}>E-mail: </strong>

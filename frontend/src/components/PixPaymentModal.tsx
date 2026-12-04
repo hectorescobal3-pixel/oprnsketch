@@ -1,5 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { validatePaidActivation } from '../services/user-plan-service';
+import {
+  fetchCurrentUserPlanFromBackend,
+  validatePaidActivation,
+} from '../services/user-plan-service';
+import { formatBRL } from '../utils/formatters';
+import { logClientWarning } from '../utils/safe-log';
 
 export interface PixPaymentData {
   plan: 'essential_monthly' | 'pro_lifetime';
@@ -58,39 +63,52 @@ export const PixPaymentModal: React.FC<PixPaymentModalProps> = ({
   }, [isOpen, data]);
 
   useEffect(() => {
-    if (!isOpen || !data?.referenceId || !isAnonymous || confirmed) return;
+    if (!isOpen || !data?.referenceId || confirmed) return;
 
     let cancelled = false;
     const checkStatus = async () => {
       try {
-        const res = await validatePaidActivation({ ref: data.referenceId });
-        if (!cancelled && res.valid && res.activationToken) {
-          setConfirmed(true);
-          setStatusText('Pagamento confirmado! Liberando criação da sua conta...');
-          setTimeout(() => {
-            onActivationConfirmed?.(res.activationToken!, res.email);
-          }, 900);
+        if (isAnonymous) {
+          const res = await validatePaidActivation({ ref: data.referenceId });
+          if (!cancelled && res.valid && res.activationToken) {
+            setConfirmed(true);
+            setStatusText('Pagamento confirmado! Liberando criação da sua conta...');
+            setTimeout(() => {
+              onActivationConfirmed?.(res.activationToken!, res.email);
+            }, 900);
+          }
+        } else {
+          const doc = await fetchCurrentUserPlanFromBackend();
+          if (
+            !cancelled &&
+            doc &&
+            doc.planStatus === 'active' &&
+            (doc.plan === data.plan || doc.plan === 'pro_lifetime')
+          ) {
+            setConfirmed(true);
+            setStatusText('Pagamento confirmado! Seus módulos foram liberados.');
+            setTimeout(() => {
+              void onManualRefresh?.();
+            }, 900);
+          }
         }
-      } catch {
-        // segue aguardando webhook
+      } catch (err: unknown) {
+        logClientWarning('PixPaymentModal.pollStatus', err);
       }
     };
 
-    const poll = setInterval(checkStatus, 4000);
+    const poll = setInterval(checkStatus, isAnonymous ? 4000 : 5000);
     return () => {
       cancelled = true;
       clearInterval(poll);
     };
-  }, [isOpen, data?.referenceId, isAnonymous, confirmed, onActivationConfirmed]);
+  }, [isOpen, data?.referenceId, data?.plan, isAnonymous, confirmed, onActivationConfirmed, onManualRefresh]);
 
   if (!isOpen || !data) return null;
 
   const planTitle =
     data.plan === 'pro_lifetime' ? 'Plano Completo Vitalício' : 'Plano Essencial Mensal';
-  const amountFormatted = (data.amountCents / 100).toLocaleString('pt-BR', {
-    style: 'currency',
-    currency: 'BRL',
-  });
+  const amountFormatted = formatBRL(data.amountCents / 100);
 
   const handleCopyPix = async () => {
     try {
@@ -115,8 +133,18 @@ export const PixPaymentModal: React.FC<PixPaymentModalProps> = ({
         }
         setStatusText('Pagamento ainda não compensado. Se acabou de pagar, aguarde alguns segundos.');
       } else {
-        await onManualRefresh?.();
-        setStatusText('Verificação solicitada. Assim que o PagBank confirmar, seus módulos serão liberados automaticamente.');
+        const doc = await fetchCurrentUserPlanFromBackend();
+        if (
+          doc &&
+          doc.planStatus === 'active' &&
+          (doc.plan === data.plan || doc.plan === 'pro_lifetime')
+        ) {
+          setConfirmed(true);
+          setStatusText('Pagamento confirmado! Seus módulos foram liberados.');
+          await onManualRefresh?.();
+          return;
+        }
+        setStatusText('Pagamento ainda não compensado. Se acabou de pagar, aguarde alguns segundos.');
       }
     } finally {
       setChecking(false);

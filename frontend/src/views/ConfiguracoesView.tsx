@@ -7,6 +7,15 @@ import { sanitizePlainText, sanitizeEmail, sanitizePhone, escapeHtml } from '../
 import { LegalModal, LegalTab } from '../components/LegalModal';
 import { AiConversationalService } from '../services/ai-conversational-service';
 import { getFirebaseAuthClient } from '../services/firebase-client';
+import {
+  clearByokGeminiKey,
+  getByokGeminiKey,
+  hasByokGeminiKey,
+  setByokGeminiKey,
+} from '../services/byok-key-store';
+import { MASTER_OWNER_EMAIL, isMasterOwnerEmail } from '../services/user-plan-service';
+import { useToast } from '../hooks/useToast';
+import { logClientWarning } from '../utils/safe-log';
 
 interface ConfiguracoesViewProps {
   context: WorkspaceContext;
@@ -21,7 +30,7 @@ interface ConfiguracoesViewProps {
 
 export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
   context,
-  onSwitchContext,
+  onSwitchContext: _onSwitchContext,
   theme = 'dark',
   onToggleTheme,
   userEmail,
@@ -52,7 +61,7 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
   });
 
   // Toast & Edit Mode State
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const { toastMessage, showToast } = useToast(3200);
   const [isEditing, setIsEditing] = useState<boolean>(false);
   const [activeTeamCode, setActiveTeamCode] = useState<string | null>(null);
   const [codeExpiresAt, setCodeExpiresAt] = useState<number | null>(null);
@@ -63,20 +72,8 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
   const [linkStatusMessage, setLinkStatusMessage] = useState<{ ok: boolean; text: string } | null>(null);
 
   // BYOK Gemini API Key & Monthly AI Quota State
-  const [userGeminiKey, setUserGeminiKey] = useState<string>(() => {
-    try {
-      return localStorage.getItem('opensketch_user_gemini_key') || '';
-    } catch {
-      return '';
-    }
-  });
-  const [hasSavedByokKey, setHasSavedByokKey] = useState<boolean>(() => {
-    try {
-      return Boolean(localStorage.getItem('opensketch_user_gemini_key')?.trim());
-    } catch {
-      return false;
-    }
-  });
+  const [userGeminiKey, setUserGeminiKey] = useState<string>(() => getByokGeminiKey());
+  const [hasSavedByokKey, setHasSavedByokKey] = useState<boolean>(() => hasByokGeminiKey());
   const [showGeminiKey, setShowGeminiKey] = useState(false);
   const [aiQuota, setAiQuota] = useState<{
     plan: 'free' | 'essential_monthly' | 'pro_lifetime';
@@ -108,10 +105,7 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const fullNameInputRef = useRef<HTMLInputElement | null>(null);
 
-  const showToast = (msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3200);
-  };
+
 
   // Reload profile whenever the active workspace context changes
   useEffect(() => {
@@ -121,9 +115,7 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
       !loaded.email?.trim() ||
       loaded.email === 'hector.julian@escorp.systems' ||
       loaded.email === 'contato@minhaempresa.com.br';
-    const isMasterAccount =
-      isOwner ||
-      String(authEmail || '').trim().toLowerCase() === 'escorpsystems@gmail.com';
+    const isMasterAccount = isOwner || isMasterOwnerEmail(authEmail);
     const shouldPrefillEscorp =
       isMasterAccount &&
       isCorporate &&
@@ -135,7 +127,7 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
           username: '@escorpids',
           profession: loaded.profession?.trim() || 'Inteligência Comercial & Tecnologia',
           segment: loaded.segment?.trim() || 'SaaS B2B & Copiloto IA',
-          email: 'escorpsystems@gmail.com',
+          email: MASTER_OWNER_EMAIL,
         }
       : {
           ...loaded,
@@ -185,48 +177,6 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
     return () => clearInterval(timer);
   }, [activeTeamCode, codeExpiresAt, profile.username]);
 
-  // Image compression helper
-  const compressImage = (
-    file: File,
-    maxWidth: number,
-    maxHeight: number,
-    quality = 0.82
-  ): Promise<string> => {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        const img = new Image();
-        img.onload = () => {
-          let width = img.width;
-          let height = img.height;
-
-          if (width > maxWidth) {
-            height = Math.round((height * maxWidth) / width);
-            width = maxWidth;
-          }
-          if (height > maxHeight) {
-            width = Math.round((width * maxHeight) / height);
-            height = maxHeight;
-          }
-
-          const canvas = document.createElement('canvas');
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-          if (!ctx) {
-            resolve(reader.result as string);
-            return;
-          }
-          ctx.drawImage(img, 0, 0, width, height);
-          resolve(canvas.toDataURL('image/jpeg', quality));
-        };
-        img.onerror = reject;
-        img.src = e.target?.result as string;
-      };
-      reader.onerror = reject;
-      reader.readAsDataURL(file);
-    });
-  };
 
   // Cover image change with Security Armor (1200x400 max)
   const handleCoverUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -257,8 +207,9 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
       });
       setProfile((prev) => ({ ...prev, coverImage: finalCover, coverUrl: finalCover }));
       showToast('✓ Preview da capa atualizado! Clique em "Salvar Dados do Perfil" para gravar.');
-    } catch (err: any) {
-      alert(err?.message || 'Arquivo não permitido. Envie apenas fotos válidas JPG, PNG ou WEBP.');
+    } catch (err: unknown) {
+      const msg = err instanceof Error && err.message ? err.message : 'Arquivo não permitido. Envie apenas fotos válidas JPG, PNG ou WEBP.';
+      showToast(msg, 4500);
     }
   };
 
@@ -272,8 +223,9 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
       const compressed = await sanitizeAndCompressImage(file, 256, 0.85);
       setProfile((prev) => ({ ...prev, profilePhoto: compressed, avatarUrl: compressed }));
       showToast('✓ Preview da foto atualizado! Clique em "Salvar Dados do Perfil" para gravar.');
-    } catch (err: any) {
-      alert(err?.message || 'Arquivo não permitido. Envie apenas fotos válidas JPG, PNG ou WEBP.');
+    } catch (err: unknown) {
+      const msg = err instanceof Error && err.message ? err.message : 'Arquivo não permitido. Envie apenas fotos válidas JPG, PNG ou WEBP.';
+      showToast(msg, 4500);
     }
   };
 
@@ -468,7 +420,7 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
     showToast(`✓ Arquivo "meus-dados-opensketch-${currentEnv}.html" baixado!`);
   };
 
-  const supportEmail = 'escorpsystems@gmail.com';
+  const supportEmail = MASTER_OWNER_EMAIL;
   const supportSubject = 'Suporte opensketch — Solicitação de Ajuda';
   const supportBody = `Olá, equipe de suporte do opensketch!\n\nPreciso de ajuda com a plataforma. Seguem os detalhes:\n\n- Ambiente utilizado (Meu Trabalho ou Minha Empresa): \n- O que está acontecendo / Minha dúvida: \n\nAguardo retorno. Obrigado(a)!`;
   const supportGmailUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(supportEmail)}&su=${encodeURIComponent(supportSubject)}&body=${encodeURIComponent(supportBody)}`;
@@ -897,7 +849,9 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                                 await navigator.clipboard.writeText(activeTeamCode);
                                 setCodeCopied(true);
                                 setTimeout(() => setCodeCopied(false), 2500);
-                              } catch {}
+                              } catch (err: unknown) {
+      logClientWarning('ConfiguracoesView.clipboard', err);
+    }
                             }}
                             title="Copiar código"
                             style={{
@@ -1408,9 +1362,9 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                   return;
                 }
                 try {
-                  localStorage.setItem('opensketch_user_gemini_key', trimmed);
+                  setByokGeminiKey(trimmed);
                   setHasSavedByokKey(true);
-                  showToast('✓ Chave Gemini própria salva! Uso ilimitado sem consumir cota do servidor.');
+                  showToast('✓ Chave Gemini própria ativada para esta sessão (sessionStorage)!');
                 } catch {
                   showToast('Não foi possível salvar a chave localmente.');
                 }
@@ -1433,9 +1387,7 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  try {
-                    localStorage.removeItem('opensketch_user_gemini_key');
-                  } catch {}
+                  clearByokGeminiKey();
                   setUserGeminiKey('');
                   setHasSavedByokKey(false);
                   showToast('Chave própria removida. Voltando para a franquia mensal do servidor.');

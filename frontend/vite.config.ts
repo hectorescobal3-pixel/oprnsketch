@@ -1,8 +1,30 @@
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 
+/**
+ * Permite o inline script preamble do React Fast Refresh apenas no servidor vite dev,
+ * preservando a CSP estrita de producao sem 'unsafe-inline' em frontend/dist/index.html.
+ */
+function devFastRefreshCspPlugin(): Plugin {
+  return {
+    name: 'opensketch-dev-csp',
+    transformIndexHtml(html, ctx) {
+      if (!ctx.server) return html;
+      return html
+        .replace(
+          "script-src 'self' blob:",
+          "script-src 'self' 'unsafe-inline' blob:"
+        )
+        .replace(
+          'https://assets.pagseguro.com.br;"',
+          'https://assets.pagseguro.com.br http://localhost:3001 http://127.0.0.1:3001 ws://localhost:*;"'
+        );
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), devFastRefreshCspPlugin()],
   build: {
     sourcemap: false,
     rollupOptions: {
