@@ -252,24 +252,51 @@ export class PagBankBillingService {
     }
 
     const fromFirestore = await this.getFirestoreUser(uid);
-    if (fromFirestore) {
-      this.usersStore.set(uid, fromFirestore);
-      return fromFirestore;
-    }
-
-    const existing = this.usersStore.get(uid);
-    if (existing) {
+    const existing = fromFirestore || this.usersStore.get(uid) || null;
+    if (existing && existing.plan !== 'free') {
+      this.usersStore.set(uid, existing);
       return existing;
     }
 
     // Só vincula ativação pendente por e-mail se o provedor tiver verificado o e-mail
-    const normalizedEmail = (profile?.email || '').trim().toLowerCase();
+    const normalizedEmail = (profile?.email || existing?.email || '').trim().toLowerCase();
     if (normalizedEmail && profile?.emailVerified === true) {
-      for (const act of this.paidActivationsStore.values()) {
-        if (act.email === normalizedEmail && act.status === 'pending_signup') {
-          return this.updateUserPlan(uid, act.plan, 'active');
-        }
+      const pendingAct = await this.findPendingPaidActivationByEmail(normalizedEmail);
+      if (pendingAct) {
+        const now = new Date();
+        const nowIso = now.toISOString();
+        const thirtyDaysAheadIso = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString();
+        const isEssentialMonthly = pendingAct.plan === 'essential_monthly';
+        const isProLifetime = pendingAct.plan === 'pro_lifetime';
+
+        const activatedRecord: UserPlanRecord = {
+          uid,
+          email: existing?.email || profile?.email || pendingAct.email,
+          name: existing?.name || profile?.name || pendingAct.name,
+          role: existing?.role || 'user',
+          isOwner: Boolean(existing?.isOwner),
+          plan: existing?.isOwner ? 'pro_lifetime' : pendingAct.plan,
+          planStatus: 'active',
+          lifetimeAccess: Boolean(existing?.isOwner) || isProLifetime,
+          unlimitedQuota: Boolean(existing?.unlimitedQuota),
+          planStartedAt: nowIso,
+          planExpiresAt: isEssentialMonthly ? thirtyDaysAheadIso : null,
+          nextBillingDate: isEssentialMonthly ? thirtyDaysAheadIso : null,
+          updatedAt: nowIso,
+        };
+        this.usersStore.set(uid, activatedRecord);
+        await this.persistFirestoreUser(activatedRecord);
+        this.emitter.emit(`user:${uid}`, activatedRecord);
+        await this.completePaidActivation(pendingAct.tokenDocId || pendingAct.activationToken, uid).catch(
+          (err: unknown) => logNonFatalError('PagBankBillingService.getOrInitUserPlan.completePaidActivation', err)
+        );
+        return activatedRecord;
       }
+    }
+
+    if (existing) {
+      this.usersStore.set(uid, existing);
+      return existing;
     }
 
     const initial: UserPlanRecord = {
@@ -831,6 +858,65 @@ export class PagBankBillingService {
       completedUid: f?.completedUid?.stringValue || undefined,
       completedAt: f?.completedAt?.timestampValue || f?.completedAt?.stringValue || undefined,
     };
+  }
+
+  private async findPendingPaidActivationByEmail(normalizedEmail: string): Promise<PaidActivationRecord | null> {
+    if (!normalizedEmail) return null;
+
+    for (const act of this.paidActivationsStore.values()) {
+      if (act.email === normalizedEmail && act.status === 'pending_signup') {
+        return act;
+      }
+    }
+
+    const projectId = getFirestoreProjectId();
+    if (!projectId) return null;
+
+    try {
+      const client = await this.googleAuth.getClient();
+      const authToken = (await client.getAccessToken())?.token;
+      if (!authToken) return null;
+
+      const qUrl = buildFirestoreRunQueryUrl(projectId);
+      const qRes = await fetchWithTimeout(
+        qUrl,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${authToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            structuredQuery: {
+              from: [{ collectionId: 'paid_activations' }],
+              where: {
+                fieldFilter: {
+                  field: { fieldPath: 'email' },
+                  op: 'EQUAL',
+                  value: { stringValue: normalizedEmail },
+                },
+              },
+              limit: 10,
+            },
+          }),
+        },
+        6000
+      );
+      if (qRes.ok) {
+        const rows = (await qRes.json()) as Array<{ document?: FirestoreDoc }>;
+        for (const row of rows || []) {
+          const parsed = this.parseFirestoreActivationDoc(row?.document);
+          if (parsed) {
+            const cacheKey = parsed.tokenDocId || parsed.activationToken;
+            if (cacheKey) this.paidActivationsStore.set(cacheKey, parsed);
+            if (parsed.status === 'pending_signup') {
+              return parsed;
+            }
+          }
+        }
+      }
+    } catch (err: unknown) {
+      logNonFatalError('PagBankBillingService.findPendingPaidActivationByEmail', err);
+    }
+
+    return null;
   }
 
   public async getPaidActivation(params: {

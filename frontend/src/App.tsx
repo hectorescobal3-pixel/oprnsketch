@@ -27,6 +27,7 @@ import {
   initDefaultFreeUserPlan,
   isMasterOwnerEmail,
   subscribeUserPlanRealtime,
+  validatePaidActivation,
 } from './services/user-plan-service';
 import {
   getCurrentFirebaseIdToken,
@@ -238,18 +239,50 @@ export const App: React.FC = () => {
     setUpgradeModal({ isOpen: true, highlightPlan, featureName });
   };
 
+  const PENDING_ANON_PIX_STORAGE_KEY = 'opensketch_pending_pix_checkout';
   const [landingCheckoutLoading, setLandingCheckoutLoading] = useState<PlanType | null>(null);
   const [landingCheckoutError, setLandingCheckoutError] = useState<string | null>(null);
   const [landingPixData, setLandingPixData] = useState<PixPaymentData | null>(null);
+  const [landingPixEmail, setLandingPixEmail] = useState<string>('');
+  const [anonCheckoutForm, setAnonCheckoutForm] = useState<{
+    isOpen: boolean;
+    plan: 'essential_monthly' | 'pro_lifetime';
+    email: string;
+    cpf: string;
+    name: string;
+    error: string | null;
+  }>({
+    isOpen: false,
+    plan: 'essential_monthly',
+    email: '',
+    cpf: '',
+    name: '',
+    error: null,
+  });
 
-  const handleLandingPlanSelect = async (plan: PlanType) => {
+  const formatAnonCpfCnpj = (value: string): string => {
+    const d = value.replace(/\D/g, '').slice(0, 14);
+    if (d.length <= 11) {
+      return d
+        .replace(/^(\d{3})(\d)/, '$1.$2')
+        .replace(/^(\d{3})\.(\d{3})(\d)/, '$1.$2.$3')
+        .replace(/\.(\d{3})(\d)/, '.$1-$2');
+    }
+    return d
+      .replace(/^(\d{2})(\d)/, '$1.$2')
+      .replace(/^(\d{2})\.(\d{3})(\d)/, '$1.$2.$3')
+      .replace(/\.(\d{3})(\d)/, '.$1/$2')
+      .replace(/(\d{4})(\d)/, '$1-$2');
+  };
+
+  const handleLandingPlanSelect = (plan: PlanType) => {
     setLandingCheckoutError(null);
     if (plan === 'gratuito') {
       try {
         localStorage.removeItem('opensketch_pending_checkout_plan');
       } catch (err: unknown) {
-      logClientWarning('App.op_8187', err);
-    }
+        logClientWarning('App.op_8187', err);
+      }
       navigatePublic('/cadastro');
       return;
     }
@@ -257,10 +290,65 @@ export const App: React.FC = () => {
     const mapped: 'essential_monthly' | 'pro_lifetime' =
       plan === 'essencial' ? 'essential_monthly' : 'pro_lifetime';
 
-    setLandingCheckoutLoading(plan);
+    setAnonCheckoutForm((prev) => ({
+      ...prev,
+      isOpen: true,
+      plan: mapped,
+      error: null,
+    }));
+  };
+
+  const handleAnonPrePixSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanEmail = anonCheckoutForm.email.trim().toLowerCase();
+    const cleanCpf = anonCheckoutForm.cpf.replace(/\D/g, '');
+    const cleanName = anonCheckoutForm.name.trim();
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setAnonCheckoutForm((prev) => ({
+        ...prev,
+        error: 'Informe um e-mail válido para receber a confirmação e liberar seu acesso.',
+      }));
+      return;
+    }
+    if (cleanCpf.length !== 11 && cleanCpf.length !== 14) {
+      setAnonCheckoutForm((prev) => ({
+        ...prev,
+        error: 'Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido para gerar o PIX no PagBank.',
+      }));
+      return;
+    }
+
+    const planTypeForLoading: PlanType =
+      anonCheckoutForm.plan === 'essential_monthly' ? 'essencial' : 'vitalicio';
+    setLandingCheckoutLoading(planTypeForLoading);
+    setAnonCheckoutForm((prev) => ({ ...prev, error: null }));
+
     try {
-      const result = await createAnonymousPagBankCheckout(mapped);
+      const result = await createAnonymousPagBankCheckout(anonCheckoutForm.plan, {
+        email: cleanEmail,
+        name: cleanName || undefined,
+        cpf: cleanCpf,
+        paymentMethod: 'PIX',
+      });
       if (result.pixCopyPaste) {
+        try {
+          if (typeof sessionStorage !== 'undefined') {
+            sessionStorage.setItem(
+              PENDING_ANON_PIX_STORAGE_KEY,
+              JSON.stringify({
+                referenceId: result.referenceId,
+                email: cleanEmail,
+                plan: result.plan,
+                createdAt: Date.now(),
+              })
+            );
+          }
+        } catch (err: unknown) {
+          logClientWarning('App.savePendingAnonPix', err);
+        }
+        setAnonCheckoutForm((prev) => ({ ...prev, isOpen: false, error: null }));
+        setLandingPixEmail(cleanEmail);
         setLandingPixData({
           plan: result.plan,
           amountCents: result.amountCents,
@@ -277,17 +365,70 @@ export const App: React.FC = () => {
         return;
       }
       const msg = result.message || 'Não foi possível gerar o pagamento PIX no PagBank.';
+      setAnonCheckoutForm((prev) => ({ ...prev, error: msg }));
       setLandingCheckoutError(msg);
       showToast(msg, 5000);
     } catch (rawErr: unknown) {
       const err = asErrorLike(rawErr);
-      const msg = err instanceof Error && err.message ? err.message : 'Erro ao iniciar o checkout do PagBank.';
+      const msg = err.message || 'Erro ao iniciar o checkout do PagBank.';
+      setAnonCheckoutForm((prev) => ({ ...prev, error: msg }));
       setLandingCheckoutError(msg);
       showToast(msg, 5000);
     } finally {
       setLandingCheckoutLoading(null);
     }
   };
+
+  useEffect(() => {
+    if (currentUser || landingPixData) return;
+    if (typeof window === 'undefined' || typeof sessionStorage === 'undefined') return;
+
+    let cancelled = false;
+    const checkPendingSessionPix = async () => {
+      try {
+        const raw = sessionStorage.getItem(PENDING_ANON_PIX_STORAGE_KEY);
+        if (!raw) return;
+        const parsed = JSON.parse(raw) as {
+          referenceId?: string;
+          email?: string;
+          createdAt?: number;
+        };
+        if (!parsed?.referenceId) return;
+        if (parsed.createdAt && Date.now() - parsed.createdAt > 45 * 60 * 1000) {
+          sessionStorage.removeItem(PENDING_ANON_PIX_STORAGE_KEY);
+          return;
+        }
+        const status = await validatePaidActivation({ ref: parsed.referenceId });
+        if (!cancelled && status.valid && status.activationToken) {
+          sessionStorage.removeItem(PENDING_ANON_PIX_STORAGE_KEY);
+          const qs = new URLSearchParams({ token: status.activationToken });
+          const resolvedEmail = (status.email || parsed.email || '').trim();
+          if (resolvedEmail) qs.set('email', resolvedEmail);
+          window.history.pushState({}, '', `/criar-conta?${qs.toString()}`);
+          setPublicRoute('/criar-conta');
+        }
+      } catch (err: unknown) {
+        logClientWarning('App.recoverPendingAnonPix', err);
+      }
+    };
+
+    void checkPendingSessionPix();
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void checkPendingSessionPix();
+      }
+    };
+    const handleFocus = () => {
+      void checkPendingSessionPix();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('focus', handleFocus);
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', handleFocus);
+    };
+  }, [currentUser, landingPixData]);
 
   useEffect(() => {
     const handlePopState = () => {
@@ -1333,17 +1474,222 @@ export const App: React.FC = () => {
           checkoutError={landingCheckoutError}
         />
         </React.Suspense>
+        {anonCheckoutForm.isOpen && (
+          <div
+            onClick={() => !landingCheckoutLoading && setAnonCheckoutForm((prev) => ({ ...prev, isOpen: false }))}
+            style={{
+              position: 'fixed',
+              inset: 0,
+              backgroundColor: 'rgba(5, 7, 10, 0.84)',
+              backdropFilter: 'blur(8px)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              zIndex: 3400,
+              padding: '16px',
+            }}
+          >
+            <form
+              onSubmit={handleAnonPrePixSubmit}
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                backgroundColor: '#11151C',
+                border: '1px solid #3B5B78',
+                borderRadius: '18px',
+                maxWidth: '440px',
+                width: '100%',
+                padding: '26px',
+                boxShadow: '0 24px 64px rgba(0, 0, 0, 0.8)',
+                color: '#F8FAFC',
+                boxSizing: 'border-box',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px', marginBottom: '14px' }}>
+                <div>
+                  <div
+                    style={{
+                      display: 'inline-block',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.06em',
+                      color: '#93C5FD',
+                      backgroundColor: 'rgba(59, 91, 120, 0.25)',
+                      border: '1px solid #3B5B78',
+                      padding: '3px 10px',
+                      borderRadius: '999px',
+                      marginBottom: '8px',
+                    }}
+                  >
+                    Checkout Seguro PagBank • PIX
+                  </div>
+                  <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 700, color: '#F8FAFC' }}>
+                    {anonCheckoutForm.plan === 'pro_lifetime'
+                      ? 'Plano Completo Vitalício (R$ 119,99)'
+                      : 'Plano Essencial Mensal (R$ 39,99/mês)'}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  disabled={landingCheckoutLoading !== null}
+                  onClick={() => setAnonCheckoutForm((prev) => ({ ...prev, isOpen: false }))}
+                  aria-label="Fechar"
+                  style={{
+                    background: '#1C1E22',
+                    border: '1px solid #2D3540',
+                    color: '#94A3B8',
+                    borderRadius: '8px',
+                    width: '34px',
+                    height: '34px',
+                    cursor: 'pointer',
+                    fontSize: '16px',
+                    flexShrink: 0,
+                  }}
+                >
+                  ✕
+                </button>
+              </div>
+              <p style={{ margin: '0 0 16px 0', fontSize: '13px', color: '#94A3B8', lineHeight: 1.5 }}>
+                Informe seu e-mail e CPF para vincular o plano automaticamente após o pagamento (via senha ou botão Google) e enviar a confirmação por e-mail.
+              </p>
+
+              {anonCheckoutForm.error && (
+                <div
+                  style={{
+                    marginBottom: '14px',
+                    padding: '10px 12px',
+                    borderRadius: '8px',
+                    backgroundColor: 'rgba(239, 68, 68, 0.14)',
+                    border: '1px solid rgba(239, 68, 68, 0.45)',
+                    color: '#FCA5A5',
+                    fontSize: '12.5px',
+                    lineHeight: 1.45,
+                  }}
+                >
+                  {anonCheckoutForm.error}
+                </div>
+              )}
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginBottom: '18px' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#CBD5E1', marginBottom: '5px' }}>
+                    E-mail para acesso *
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    autoFocus
+                    value={anonCheckoutForm.email}
+                    onChange={(e) => setAnonCheckoutForm((prev) => ({ ...prev, email: e.target.value }))}
+                    placeholder="seu@email.com"
+                    style={{
+                      width: '100%',
+                      boxSizing: 'border-box',
+                      padding: '10px 12px',
+                      borderRadius: '8px',
+                      border: '1px solid #2D3540',
+                      backgroundColor: '#090B0E',
+                      color: '#F8FAFC',
+                      fontSize: '14px',
+                    }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#CBD5E1', marginBottom: '5px' }}>
+                    CPF ou CNPJ *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    inputMode="numeric"
+                    value={anonCheckoutForm.cpf}
+                    onChange={(e) =>
+                      setAnonCheckoutForm((prev) => ({ ...prev, cpf: formatAnonCpfCnpj(e.target.value) }))
+                    }
+                    placeholder="000.000.000-00"
+                    style={{
+                      width: '100%',
+                      boxSizing: 'border-box',
+                      padding: '10px 12px',
+                      borderRadius: '8px',
+                      border: '1px solid #2D3540',
+                      backgroundColor: '#090B0E',
+                      color: '#F8FAFC',
+                      fontSize: '14px',
+                    }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#CBD5E1', marginBottom: '5px' }}>
+                    Nome completo (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={anonCheckoutForm.name}
+                    onChange={(e) => setAnonCheckoutForm((prev) => ({ ...prev, name: e.target.value }))}
+                    placeholder="Como deseja ser chamado(a)"
+                    style={{
+                      width: '100%',
+                      boxSizing: 'border-box',
+                      padding: '10px 12px',
+                      borderRadius: '8px',
+                      border: '1px solid #2D3540',
+                      backgroundColor: '#090B0E',
+                      color: '#F8FAFC',
+                      fontSize: '14px',
+                    }}
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={landingCheckoutLoading !== null}
+                style={{
+                  width: '100%',
+                  padding: '12px',
+                  borderRadius: '10px',
+                  border: '1px solid #4A7296',
+                  backgroundColor: '#2C4863',
+                  color: '#FFFFFF',
+                  fontSize: '14px',
+                  fontWeight: 700,
+                  cursor: landingCheckoutLoading ? 'wait' : 'pointer',
+                }}
+              >
+                {landingCheckoutLoading ? 'Gerando QR Code PIX PagBank...' : 'Gerar QR Code PIX agora'}
+              </button>
+            </form>
+          </div>
+        )}
         {Boolean(landingPixData) && (
           <React.Suspense fallback={null}>
             <PixPaymentModal
           isOpen={Boolean(landingPixData)}
           data={landingPixData}
           isAnonymous={true}
-          onClose={() => setLandingPixData(null)}
+          onClose={() => {
+            setLandingPixData(null);
+            try {
+              if (typeof sessionStorage !== 'undefined') {
+                sessionStorage.removeItem(PENDING_ANON_PIX_STORAGE_KEY);
+              }
+            } catch (err: unknown) {
+              logClientWarning('App.clearPendingAnonPixOnClose', err);
+            }
+          }}
           onActivationConfirmed={(activationToken, email) => {
             setLandingPixData(null);
+            try {
+              if (typeof sessionStorage !== 'undefined') {
+                sessionStorage.removeItem(PENDING_ANON_PIX_STORAGE_KEY);
+              }
+            } catch (err: unknown) {
+              logClientWarning('App.clearPendingAnonPixOnConfirm', err);
+            }
+            const resolvedEmail = (email || landingPixEmail || '').trim();
             const qs = new URLSearchParams({ token: activationToken });
-            if (email) qs.set('email', email);
+            if (resolvedEmail) qs.set('email', resolvedEmail);
             if (typeof window !== 'undefined') {
               window.history.pushState({}, '', `/criar-conta?${qs.toString()}`);
             }

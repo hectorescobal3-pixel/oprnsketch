@@ -62,8 +62,15 @@ async function dispatchEmail(params: {
 }): Promise<{ delivered: boolean; dryRun: boolean }> {
   const { host, port, user, pass, from } = getSmtpConfig();
 
-  if (!host || !user) {
-    console.info(`[EmailService:dry-run] to=${params.to} | subject="${params.subject}"`);
+  if (!host || !user || !pass) {
+    const missingVars = [
+      !host ? 'SMTP_HOST' : null,
+      !user ? 'SMTP_USER' : null,
+      !pass ? 'SMTP_PASS' : null,
+    ].filter(Boolean);
+    console.info(
+      `[EmailService:dry-run] missing=${missingVars.join(',')} | to=${params.to} | subject="${params.subject}"`
+    );
     return { delivered: false, dryRun: true };
   }
 
@@ -188,8 +195,8 @@ export async function sendCheckoutActivationEmail(
 
   return dispatchEmail({
     to: params.to,
-    subject: `opensketch • Pagamento confirmado! Crie sua senha para acessar (${params.planName})`,
-    text: `${greeting},\n\n${planSummary}\n\nPara finalizar seu cadastro e liberar seu acesso imediatamente, crie sua senha pelo link exclusivo abaixo:\n${params.activationUrl}\n\nObrigado pela escolha. A ESCORP I.D.S. agradece a sua confiança.`,
-    html: `<p>${greeting},</p><p>${planSummary}</p><p>Para finalizar seu cadastro e liberar seu acesso imediatamente, clique no botão abaixo para definir sua senha:</p><p><a href="${params.activationUrl}" style="display:inline-block;padding:12px 22px;background-color:#EA580C;color:#FFFFFF;text-decoration:none;border-radius:8px;font-weight:700;">Criar Minha Senha e Acessar o opensketch</a></p><p style="font-size:13px;color:#475569;">Ou acesse pelo link direto: <a href="${params.activationUrl}" style="color:#2C4863;">${params.activationUrl}</a></p><p style="margin-top:20px;"><strong>Obrigado pela escolha. A ESCORP I.D.S. agradece a sua confiança.</strong></p>`,
+    subject: `opensketch • Pagamento confirmado! Acesse sua conta (${params.planName})`,
+    text: `${greeting},\n\n${planSummary}\n\nPara finalizar seu acesso imediatamente, crie sua senha pelo link abaixo ou clique em "Continuar com o Google" usando este mesmo e-mail (${params.to}):\n${params.activationUrl}\n\nObrigado pela escolha. A ESCORP I.D.S. agradece a sua confiança.`,
+    html: `<p>${greeting},</p><p>${planSummary}</p><p>Para finalizar seu cadastro e liberar seu acesso imediatamente, clique no botão abaixo para definir sua senha (ou escolha <strong>"Continuar com o Google"</strong> usando este mesmo e-mail):</p><p><a href="${params.activationUrl}" style="display:inline-block;padding:12px 22px;background-color:#EA580C;color:#FFFFFF;text-decoration:none;border-radius:8px;font-weight:700;">Criar Senha ou Entrar com o Google</a></p><p style="font-size:13px;color:#475569;">Ou acesse pelo link direto: <a href="${params.activationUrl}" style="color:#2C4863;">${params.activationUrl}</a></p><p style="margin-top:20px;"><strong>Obrigado pela escolha. A ESCORP I.D.S. agradece a sua confiança.</strong></p>`,
   });
 }

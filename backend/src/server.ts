@@ -2418,7 +2418,7 @@ REGRAS OBRIGATÓRIAS:
     if (result.mode === 'pagbank_card' && result.activated && result.activationToken) {
       recordProcessedWebhookRef(result.referenceId);
       if (customerEmail) {
-        const frontendUrl = (process.env.FRONTEND_URL || process.env.APP_URL || 'http://localhost:3000').replace(/\/+$/, '');
+        const frontendUrl = (process.env.FRONTEND_URL || process.env.APP_URL || 'https://opensketch-e7eb1.web.app').replace(/\/+$/, '');
         const activationUrl = `${frontendUrl}/criar-conta?token=${encodeURIComponent(
           String(result.activationToken)
         )}&email=${encodeURIComponent(customerEmail)}`;
@@ -2657,7 +2657,7 @@ REGRAS OBRIGATÓRIAS:
           return reply.send({ received: true, idempotent: true });
         }
         recordProcessedWebhookRef(referenceId);
-        const frontendUrl = (process.env.FRONTEND_URL || process.env.APP_URL || 'http://localhost:3000').replace(/\/+$/, '');
+        const frontendUrl = (process.env.FRONTEND_URL || process.env.APP_URL || 'https://opensketch-e7eb1.web.app').replace(/\/+$/, '');
         const activationUrl = `${frontendUrl}/criar-conta?token=${encodeURIComponent(
           activation.activationToken
         )}&email=${encodeURIComponent(customerEmail)}`;

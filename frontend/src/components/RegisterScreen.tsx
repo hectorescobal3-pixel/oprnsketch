@@ -60,7 +60,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
           resolvedToken: res.activationToken || activationToken || undefined,
           notice: `Pagamento confirmado (${
             res.plan === 'pro_lifetime' ? 'Plano Completo Vitalício' : 'Plano Essencial Mensal'
-          })${ownerHint}. Defina sua senha abaixo para liberar o acesso imediato.`,
+          })${ownerHint}. Defina sua senha abaixo ou clique em "Continuar com o Google" usando o mesmo e-mail para liberar o acesso imediato.`,
         });
       } else {
         setActivationState({

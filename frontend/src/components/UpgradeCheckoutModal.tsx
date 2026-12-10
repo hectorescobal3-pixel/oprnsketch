@@ -24,6 +24,7 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
   const [loadingPlan, setLoadingPlan] = useState<'essential_monthly' | 'pro_lifetime' | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [pixData, setPixData] = useState<PixPaymentData | null>(null);
+  const [customerCpf, setCustomerCpf] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<'PIX' | 'CREDIT_CARD'>('PIX');
   const [cardHolder, setCardHolder] = useState('');
   const [cardNumber, setCardNumber] = useState('');
@@ -31,6 +32,21 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
   const [cardExpYear, setCardExpYear] = useState('');
   const [cardCvv, setCardCvv] = useState('');
   const [installments, setInstallments] = useState(1);
+
+  const formatCpfOrCnpj = (value: string): string => {
+    const d = value.replace(/\D/g, '').slice(0, 14);
+    if (d.length <= 11) {
+      return d
+        .replace(/^(\d{3})(\d)/, '$1.$2')
+        .replace(/^(\d{3})\.(\d{3})(\d)/, '$1.$2.$3')
+        .replace(/\.(\d{3})(\d)/, '.$1-$2');
+    }
+    return d
+      .replace(/^(\d{2})(\d)/, '$1.$2')
+      .replace(/^(\d{2})\.(\d{3})(\d)/, '$1.$2.$3')
+      .replace(/\.(\d{3})(\d)/, '.$1/$2')
+      .replace(/(\d{4})(\d)/, '$1-$2');
+  };
 
   useEffect(() => {
     if (!isOpen) {
@@ -42,6 +58,12 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
   if (!isOpen) return null;
 
   const handleCheckout = async (plan: 'essential_monthly' | 'pro_lifetime') => {
+    const cleanCpf = customerCpf.replace(/\D/g, '');
+    if (cleanCpf.length !== 11 && cleanCpf.length !== 14) {
+      setStatusMessage('Informe seu CPF (11 dígitos) ou CNPJ (14 dígitos) para emitir a cobrança no PagBank.');
+      return;
+    }
+
     setLoadingPlan(plan);
     setStatusMessage(null);
     setPixData(null);
@@ -61,6 +83,7 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
           securityCode: cardCvv,
         });
         result = await createPagBankCheckout(plan, userName, {
+          cpf: cleanCpf,
           paymentMethod: 'CREDIT_CARD',
           encryptedCard: encrypted.encryptedCard,
           cardHolderName: encrypted.holderName,
@@ -69,15 +92,21 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
         setCardNumber('');
         setCardCvv('');
       } else {
-        result = await createPagBankCheckout(plan, userName, { paymentMethod: 'PIX' });
+        result = await createPagBankCheckout(plan, userName, {
+          cpf: cleanCpf,
+          paymentMethod: 'PIX',
+        });
       }
       if (result.mode === 'pagbank_card') {
         const st = String(result.chargeStatus || '').toUpperCase();
-        setStatusMessage(
-          st === 'PAID' || st === 'AUTHORIZED'
-            ? '✓ Pagamento no Cartão de Crédito aprovado! Seus módulos estão sendo liberados.'
-            : `Cobrança registrada (${st || 'EM PROCESSAMENTO'}). Aguardando confirmação do PagBank.`
-        );
+        if (result.activated || st === 'PAID' || st === 'AUTHORIZED') {
+          setStatusMessage('✓ Pagamento no Cartão de Crédito aprovado! Seus módulos foram liberados.');
+          setTimeout(() => onClose(), 900);
+        } else {
+          setStatusMessage(
+            `Cobrança registrada (${st || 'EM PROCESSAMENTO'}). Aguardando confirmação do PagBank.`
+          );
+        }
       } else if (result.pixCopyPaste) {
         setPixData({
           plan: result.plan,
@@ -187,6 +216,38 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
             <div>{statusMessage}</div>
           </div>
         )}
+
+        <div style={{ marginBottom: '14px' }}>
+          <label
+            style={{
+              display: 'block',
+              fontSize: '12px',
+              fontWeight: 600,
+              color: '#CBD5E1',
+              marginBottom: '6px',
+            }}
+          >
+            CPF ou CNPJ do pagador (obrigatório para PIX e Cartão PagBank)
+          </label>
+          <input
+            type="text"
+            inputMode="numeric"
+            value={customerCpf}
+            onChange={(e) => setCustomerCpf(formatCpfOrCnpj(e.target.value))}
+            placeholder="000.000.000-00"
+            style={{
+              width: '100%',
+              maxWidth: '280px',
+              boxSizing: 'border-box',
+              padding: '10px 12px',
+              borderRadius: '8px',
+              border: '1px solid #334155',
+              backgroundColor: '#090B0E',
+              color: '#F8FAFC',
+              fontSize: '13.5px',
+            }}
+          />
+        </div>
 
         <div style={{ display: 'flex', gap: '8px', marginBottom: '16px', flexWrap: 'wrap' }}>
           <button

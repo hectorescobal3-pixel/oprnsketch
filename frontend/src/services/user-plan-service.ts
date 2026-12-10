@@ -553,6 +553,9 @@ export function subscribeUserPlanRealtime(
 }
 
 export interface PagBankPaymentOptions {
+  email?: string;
+  name?: string;
+  cpf?: string;
   paymentMethod?: 'PIX' | 'CREDIT_CARD';
   encryptedCard?: string;
   cardHolderName?: string;
@@ -574,6 +577,8 @@ export async function createPagBankCheckout(
   orderId?: string;
   chargeId?: string | null;
   chargeStatus?: string | null;
+  activated?: boolean;
+  userPlan?: UserPlanDocument;
   pixCopyPaste?: string | null;
   pixQrCodeUrl?: string | null;
   pixExpiresAt?: string | null;
@@ -582,6 +587,7 @@ export async function createPagBankCheckout(
   const authUser = getFirebaseAuthClient()?.currentUser;
   const idToken = await getCurrentFirebaseIdToken();
   const apiBase = getApiBaseUrl();
+  const cleanCpf = options?.cpf ? options.cpf.replace(/\D/g, '') : undefined;
   const res = await fetch(`${apiBase}/api/payments/create-checkout`, {
     method: 'POST',
     headers: {
@@ -591,9 +597,10 @@ export async function createPagBankCheckout(
     credentials: 'include',
     body: JSON.stringify({
       plan,
-      name: name || authUser?.displayName || undefined,
+      name: name || options?.name || authUser?.displayName || undefined,
       uid: authUser?.uid || undefined,
-      email: authUser?.email || undefined,
+      email: options?.email || authUser?.email || undefined,
+      cpf: cleanCpf || undefined,
       paymentMethod: options?.paymentMethod || 'PIX',
       ...(options?.paymentMethod === 'CREDIT_CARD'
         ? {
@@ -616,7 +623,30 @@ export async function createPagBankCheckout(
     throw new Error(errMsg);
   }
 
-  return res.json();
+  const data = (await res.json()) as {
+    mode: string;
+    checkoutId: string;
+    referenceId: string;
+    plan: 'essential_monthly' | 'pro_lifetime';
+    amountCents: number;
+    checkoutUrl: string | null;
+    orderId?: string;
+    chargeId?: string | null;
+    chargeStatus?: string | null;
+    activated?: boolean;
+    userPlan?: UserPlanDocument;
+    pixCopyPaste?: string | null;
+    pixQrCodeUrl?: string | null;
+    pixExpiresAt?: string | null;
+    message?: string;
+  };
+  if (data?.activated && data?.userPlan) {
+    applyAuthenticatedPlanState({
+      ...data.userPlan,
+      uid: data.userPlan.uid || authUser?.uid || 'user',
+    });
+  }
+  return data;
 }
 
 export async function createAnonymousPagBankCheckout(
@@ -639,11 +669,15 @@ export async function createAnonymousPagBankCheckout(
   message?: string;
 }> {
   const apiBase = getApiBaseUrl();
+  const cleanCpf = options?.cpf ? options.cpf.replace(/\D/g, '') : undefined;
   const res = await fetch(`${apiBase}/api/payments/checkout`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       plan,
+      email: options?.email?.trim().toLowerCase() || undefined,
+      name: options?.name?.trim() || undefined,
+      cpf: cleanCpf || undefined,
       paymentMethod: options?.paymentMethod || 'PIX',
       ...(options?.paymentMethod === 'CREDIT_CARD'
         ? {

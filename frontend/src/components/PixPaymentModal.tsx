@@ -191,9 +191,29 @@ export const PixPaymentModal: React.FC<PixPaymentModalProps> = ({
     };
 
     const poll = setInterval(checkStatus, isAnonymous ? 4000 : 5000);
+    const handleVisibilityOrFocus = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void checkStatus();
+      }
+    };
+    const handleWindowFocus = () => {
+      void checkStatus();
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', handleWindowFocus);
+    }
     return () => {
       cancelled = true;
       clearInterval(poll);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', handleWindowFocus);
+      }
     };
   }, [isOpen, data?.referenceId, data?.plan, isAnonymous, confirmed, onActivationConfirmed, onManualRefresh]);
 
