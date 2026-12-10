@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   fetchCurrentUserPlanFromBackend,
   validatePaidActivation,
@@ -25,6 +25,12 @@ interface PixPaymentModalProps {
   onManualRefresh?: () => Promise<void> | void;
 }
 
+function normalizePixEmv(raw: string | null | undefined): string {
+  // Remove quebras de linha, tabs e espaços nas bordas, preservando espaços simples
+  // internos exigidos pelos campos TLV do padrão EMV BR Code (nome/cidade) e CRC16.
+  return String(raw || '').replace(/[\r\n\t]+/g, '').trim();
+}
+
 function formatRemainingTime(expiresAt: string | null): string {
   if (!expiresAt) return '30:00';
   const diffMs = new Date(expiresAt).getTime() - Date.now();
@@ -44,14 +50,18 @@ export const PixPaymentModal: React.FC<PixPaymentModalProps> = ({
   onManualRefresh,
 }) => {
   const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState<string | null>(null);
   const [countdown, setCountdown] = useState<string>(() => formatRemainingTime(data?.pixExpiresAt || null));
   const [checking, setChecking] = useState(false);
   const [statusText, setStatusText] = useState<string>('Aguardando pagamento via PIX...');
   const [confirmed, setConfirmed] = useState(false);
+  const pixTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const copyTimeoutRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!isOpen || !data) return;
     setCopied(false);
+    setCopyError(null);
     setConfirmed(false);
     setStatusText('Aguardando pagamento via PIX...');
     setCountdown(formatRemainingTime(data.pixExpiresAt));
@@ -59,7 +69,13 @@ export const PixPaymentModal: React.FC<PixPaymentModalProps> = ({
     const timer = setInterval(() => {
       setCountdown(formatRemainingTime(data.pixExpiresAt));
     }, 1000);
-    return () => clearInterval(timer);
+    return () => {
+      clearInterval(timer);
+      if (copyTimeoutRef.current !== null) {
+        window.clearTimeout(copyTimeoutRef.current);
+        copyTimeoutRef.current = null;
+      }
+    };
   }, [isOpen, data]);
 
   useEffect(() => {
@@ -109,15 +125,70 @@ export const PixPaymentModal: React.FC<PixPaymentModalProps> = ({
   const planTitle =
     data.plan === 'pro_lifetime' ? 'Plano Completo Vitalício' : 'Plano Essencial Mensal';
   const amountFormatted = formatBRL(data.amountCents / 100);
+  const cleanPixCode = normalizePixEmv(data.pixCopyPaste);
 
   const handleCopyPix = async () => {
-    try {
-      await navigator.clipboard.writeText(data.pixCopyPaste);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 3000);
-    } catch {
+    setCopyError(null);
+    if (!cleanPixCode) {
       setCopied(false);
+      setCopyError('Código PIX indisponível no momento.');
+      return;
     }
+
+    const markCopied = () => {
+      setCopied(true);
+      if (copyTimeoutRef.current !== null) {
+        window.clearTimeout(copyTimeoutRef.current);
+      }
+      copyTimeoutRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copyTimeoutRef.current = null;
+      }, 3000);
+    };
+
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(cleanPixCode);
+        markCopied();
+        return;
+      }
+    } catch (err: unknown) {
+      logClientWarning('PixPaymentModal.clipboardWriteText', err);
+    }
+
+    let helperTextarea: HTMLTextAreaElement | null = null;
+    try {
+      helperTextarea = document.createElement('textarea');
+      helperTextarea.value = cleanPixCode;
+      helperTextarea.setAttribute('readonly', '');
+      helperTextarea.style.position = 'fixed';
+      helperTextarea.style.top = '-9999px';
+      helperTextarea.style.left = '-9999px';
+      helperTextarea.style.opacity = '0';
+      helperTextarea.style.fontSize = '16px';
+      document.body.appendChild(helperTextarea);
+      helperTextarea.focus();
+      helperTextarea.select();
+      helperTextarea.setSelectionRange(0, cleanPixCode.length);
+
+      const ok = document.execCommand('copy');
+      if (ok) {
+        markCopied();
+        return;
+      }
+    } catch (err: unknown) {
+      logClientWarning('PixPaymentModal.copyFallback', err);
+    } finally {
+      if (helperTextarea && helperTextarea.parentNode) {
+        helperTextarea.parentNode.removeChild(helperTextarea);
+      }
+    }
+
+    setCopied(false);
+    pixTextareaRef.current?.focus();
+    pixTextareaRef.current?.select();
+    pixTextareaRef.current?.setSelectionRange(0, cleanPixCode.length);
+    setCopyError('Não foi possível copiar automaticamente. Selecione o código acima para copiar.');
   };
 
   const handleVerifyNow = async () => {
@@ -308,10 +379,17 @@ export const PixPaymentModal: React.FC<PixPaymentModalProps> = ({
             Código PIX Copia e Cola
           </label>
           <textarea
+            ref={pixTextareaRef}
             readOnly
-            value={data.pixCopyPaste}
+            value={cleanPixCode}
             rows={3}
-            onClick={(e) => e.currentTarget.select()}
+            spellCheck={false}
+            autoCorrect="off"
+            autoCapitalize="off"
+            onClick={(e) => {
+              e.currentTarget.select();
+              e.currentTarget.setSelectionRange(0, cleanPixCode.length);
+            }}
             style={{
               width: '100%',
               boxSizing: 'border-box',
@@ -322,6 +400,7 @@ export const PixPaymentModal: React.FC<PixPaymentModalProps> = ({
               color: '#E2E8F0',
               fontSize: '12px',
               fontFamily: 'monospace',
+              wordBreak: 'break-all',
               resize: 'none',
               marginBottom: '10px',
             }}
@@ -343,6 +422,11 @@ export const PixPaymentModal: React.FC<PixPaymentModalProps> = ({
           >
             {copied ? '✓ Código PIX copiado!' : 'Copiar Código PIX'}
           </button>
+          {copyError && (
+            <div style={{ marginTop: '8px', fontSize: '12px', color: '#FCA5A5', lineHeight: 1.4 }}>
+              {copyError}
+            </div>
+          )}
         </div>
 
         {/* Status & Manual Verification */}
