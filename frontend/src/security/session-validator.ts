@@ -73,7 +73,15 @@ export function validateAndParseWorkspaceContext(
 
   try {
     const parsed = JSON.parse(rawJson);
-    if (!parsed || typeof parsed !== 'object') {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { type: 'PERSONAL' };
+    }
+
+    if (
+      Object.prototype.hasOwnProperty.call(parsed, '__proto__') ||
+      Object.prototype.hasOwnProperty.call(parsed, 'constructor') ||
+      Object.prototype.hasOwnProperty.call(parsed, 'prototype')
+    ) {
       return { type: 'PERSONAL' };
     }
 

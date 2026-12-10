@@ -80,10 +80,25 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
     return null;
   };
 
-  // Carregar clientes do ambiente ativo
+  // Carregar clientes do ambiente ativo e atualizar em cloud-synced
   useEffect(() => {
     setClients(AppStorage.getClients(context.type));
+    const onCloudSynced = () => setClients(AppStorage.getClients(context.type));
+    window.addEventListener('opensketch:cloud-synced', onCloudSynced);
+    return () => window.removeEventListener('opensketch:cloud-synced', onCloudSynced);
   }, [context.type]);
+
+  useEffect(() => {
+    if (!isModalOpen && !viewingClient) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (viewingClient) setViewingClient(null);
+        else if (isModalOpen) setIsModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isModalOpen, viewingClient]);
 
   const handleOpenCreateModal = () => {
     setEditingClient(null);
@@ -244,12 +259,14 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
     const updated = AppStorage.saveClient(context.type, clientToSave);
     setClients(updated);
     setIsModalOpen(false);
+    showToast(editingClient ? '✓ Dados do cliente atualizados!' : '✓ Cliente cadastrado com sucesso!');
   };
 
   const handleDeleteClient = (clientId: string, clientName: string) => {
     if (window.confirm(`Deseja remover "${clientName}" da sua lista de clientes?`)) {
       const updated = AppStorage.deleteClient(context.type, clientId);
       setClients(updated);
+      showToast(`✓ Cliente "${clientName}" removido.`);
     }
   };
 
@@ -267,6 +284,9 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
     <div className="responsive-view-container" style={{ flex: 1, padding: '32px 36px', overflowY: 'auto', boxSizing: 'border-box' }}>
       {toastMessage && (
         <div
+          role="status"
+          aria-live="polite"
+          className="responsive-toast"
           style={{
             position: 'fixed',
             bottom: '28px',
@@ -308,6 +328,7 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
         </div>
 
         <button
+          type="button"
           onClick={handleOpenCreateModal}
           style={{
             minHeight: '48px',
@@ -361,6 +382,7 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
           />
           {searchTerm && (
             <button
+              type="button"
               onClick={() => setSearchTerm('')}
               style={{
                 background: 'none',
@@ -452,6 +474,7 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
                   <td style={{ padding: '18px 20px', textAlign: 'right' }}>
                     <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
                       <button
+                        type="button"
                         onClick={(e) => {
                           e.stopPropagation();
                           handleOpenEditModal(client);
@@ -471,6 +494,7 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
                         Editar
                       </button>
                       <button
+                        type="button"
                         onClick={(e) => {
                           e.stopPropagation();
                           handleDeleteClient(client.id, client.name);
@@ -501,6 +525,7 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
       {/* ================= MODAL ENXUTO (EXCLUSIVAMENTE OS 4 CAMPOS ESSENCIAIS PARA 50+) ================= */}
       {isModalOpen && (
         <div
+          onClick={() => setIsModalOpen(false)}
           style={{
             position: 'fixed',
             inset: 0,
@@ -509,7 +534,9 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            zIndex: 1000,
+            padding: '16px',
+            boxSizing: 'border-box',
+            zIndex: 2000,
           }}
         >
           <input
@@ -521,6 +548,10 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
           />
           <div
             className="responsive-modal-card"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="cliente-modal-title"
+            onClick={(e) => e.stopPropagation()}
             style={{
               backgroundColor: '#1C1E22',
               border: '1px solid #3D5A73',
@@ -535,11 +566,12 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
-              <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 600, color: '#D9DEE4' }}>
+              <h2 id="cliente-modal-title" style={{ margin: 0, fontSize: '20px', fontWeight: 600, color: '#D9DEE4' }}>
                 {editingClient ? 'Editar Cliente' : 'Novo Cliente'}
               </h2>
               <button
                 type="button"
+                aria-label="Fechar modal"
                 onClick={() => setIsModalOpen(false)}
                 style={{
                   background: 'none',
@@ -852,6 +884,9 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
         >
           <div
             className="responsive-modal-card"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="cliente-view-title"
             onClick={(e) => e.stopPropagation()}
             style={{
               backgroundColor: '#1C1E22',
@@ -871,7 +906,7 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
                 <div style={{ fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.06em', color: '#93C5FD', fontWeight: 700, marginBottom: '4px' }}>
                   Ficha Completa do Cliente
                 </div>
-                <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 700, color: '#FFFFFF' }}>
+                <h2 id="cliente-view-title" style={{ margin: 0, fontSize: '20px', fontWeight: 700, color: '#FFFFFF' }}>
                   {viewingClient.name}
                 </h2>
               </div>
@@ -897,7 +932,7 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
               </button>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '18px' }}>
+            <div className="responsive-two-col-grid" style={{ marginBottom: '18px' }}>
               <div style={{ backgroundColor: '#16191E', border: '1px solid #272C34', borderRadius: '10px', padding: '12px 14px' }}>
                 <div style={{ fontSize: '11px', color: '#8A96A3', fontWeight: 600, marginBottom: '4px' }}>CPF / CNPJ</div>
                 <div style={{ fontSize: '14px', color: '#D9DEE4', fontWeight: 600 }}>

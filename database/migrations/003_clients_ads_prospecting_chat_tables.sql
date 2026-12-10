@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS clients (
     name VARCHAR(255) NOT NULL,
     phone VARCHAR(32),
     email VARCHAR(255) NOT NULL,
-    document_tax_id VARCHAR(32) NOT NULL DEFAULT 'Não informado',
+    document_tax_id TEXT NOT NULL DEFAULT 'Não informado',
     segment VARCHAR(128) NOT NULL,
     status client_status_type NOT NULL DEFAULT 'ATIVO',
     notes TEXT,
@@ -154,6 +154,7 @@ CREATE INDEX IF NOT EXISTS idx_ads_corporate ON ads(organization_id, created_at 
 CREATE INDEX IF NOT EXISTS idx_leads_org ON b2b_prospecting_leads(organization_id, fit_score DESC);
 CREATE INDEX IF NOT EXISTS idx_chat_personal ON chat_messages(user_id, created_at ASC) WHERE context_scope = 'PERSONAL';
 CREATE INDEX IF NOT EXISTS idx_chat_corp ON chat_messages(organization_id, created_at ASC) WHERE context_scope = 'CORPORATE';
+CREATE UNIQUE INDEX IF NOT EXISTS uq_user_profiles_personal ON user_profiles(user_id) WHERE context_scope = 'PERSONAL' AND organization_id IS NULL;
 
 -- ==============================================================================
 -- 4. ROW-LEVEL SECURITY (RLS) POLICIES

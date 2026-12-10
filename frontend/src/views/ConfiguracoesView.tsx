@@ -177,6 +177,17 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
     return () => clearInterval(timer);
   }, [activeTeamCode, codeExpiresAt, profile.username]);
 
+  useEffect(() => {
+    if (confirmModalMode === 'NONE') return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setConfirmModalMode('NONE');
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [confirmModalMode]);
+
 
   // Cover image change with Security Armor (1200x400 max)
   const handleCoverUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -437,6 +448,9 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
       {/* Toast Feedback */}
       {toastMessage && (
         <div
+          role="status"
+          aria-live="polite"
+          className="responsive-toast"
           style={{
             position: 'fixed',
             bottom: '28px',
@@ -449,7 +463,7 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
             fontSize: '14px',
             fontWeight: 500,
             boxShadow: '0 8px 24px rgba(0,0,0,0.3)',
-            zIndex: 1100,
+            zIndex: 3000,
             display: 'flex',
             alignItems: 'center',
             gap: '10px',
@@ -482,6 +496,8 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: '12px',
           marginBottom: '28px',
           borderBottom: `1px solid ${borderColor}`,
           paddingBottom: '20px',
@@ -581,10 +597,12 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
               style={{
                 position: 'absolute',
                 bottom: '-40px',
-                left: '24px',
+                left: '16px',
+                right: '16px',
                 display: 'flex',
                 alignItems: 'flex-end',
-                gap: '16px',
+                flexWrap: 'wrap',
+                gap: '12px',
               }}
             >
               <div
@@ -688,7 +706,7 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                 transition: 'border-color 0.15s ease, opacity 0.15s ease',
               };
               return (
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '16px', marginBottom: '20px' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))', gap: '16px', marginBottom: '20px' }}>
                   <div>
                     <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: mutedText, marginBottom: '6px' }}>
                       Nome Completo / Razão Social
@@ -1046,7 +1064,7 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
         </div>
 
         {/* ================= 4. APARÊNCIA, CÓPIA DE DADOS E SUPORTE ================= */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '20px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: '20px' }}>
           {/* Aparência */}
           <div
             style={{
@@ -1187,10 +1205,12 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                 alignItems: 'center',
                 gap: '10px',
                 backgroundColor: inputBg,
-                padding: '6px 14px',
+                padding: '8px 14px',
                 borderRadius: '7px',
                 border: `1px solid ${borderColor}`,
-                height: '34px',
+                minHeight: '34px',
+                maxWidth: '100%',
+                wordBreak: 'break-all',
               }}
             >
               <span style={{ fontSize: '15px' }}>✉️</span>
@@ -1326,7 +1346,8 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
               onChange={(e) => setUserGeminiKey(e.target.value)}
               placeholder="Cole sua chave Google Gemini (ex: AIzaSy...)"
               style={{
-                flex: '1 1 280px',
+                flex: '1 1 220px',
+                minWidth: 0,
                 padding: '10px 12px',
                 borderRadius: '8px',
                 border: `1px solid ${borderColor}`,
@@ -1443,7 +1464,7 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                 borderRadius: '12px',
               }}
             >
-              <div style={{ flex: 1, minWidth: '240px' }}>
+              <div style={{ flex: 1, minWidth: 'min(100%, 240px)' }}>
                 <div style={{ fontSize: '15px', fontWeight: 600, color: textColor, marginBottom: '4px' }}>
                   Encerrar perfil {currentLabel}
                 </div>
@@ -1490,7 +1511,7 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                 borderRadius: '12px',
               }}
             >
-              <div style={{ flex: 1, minWidth: '240px' }}>
+              <div style={{ flex: 1, minWidth: 'min(100%, 240px)' }}>
                 <div style={{ fontSize: '15px', fontWeight: 600, color: textColor, marginBottom: '4px' }}>
                   Encerrar conta completa
                 </div>
@@ -1527,6 +1548,7 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
       {/* ================= MODAL DE CONFIRMAÇÃO ACESSÍVEL (50+) ================= */}
       {confirmModalMode !== 'NONE' && (
         <div
+          onClick={() => setConfirmModalMode('NONE')}
           style={{
             position: 'fixed',
             inset: 0,
@@ -1541,6 +1563,10 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
         >
           <div
             className="responsive-modal-card"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="confirm-terminate-title"
+            onClick={(e) => e.stopPropagation()}
             style={{
               backgroundColor: cardBg,
               border: '1px solid #E11D48',
@@ -1554,7 +1580,7 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '16px' }}>
               <span style={{ fontSize: '28px' }}>⚠️</span>
-              <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 700, color: textColor }}>
+              <h2 id="confirm-terminate-title" style={{ margin: 0, fontSize: '20px', fontWeight: 700, color: textColor }}>
                 {confirmModalMode === 'PROFILE'
                   ? `Encerrar perfil ${currentLabel}?`
                   : 'Encerrar conta completa?'}

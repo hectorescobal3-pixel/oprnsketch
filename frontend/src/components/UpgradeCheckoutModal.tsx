@@ -55,6 +55,17 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
     }
   }, [isOpen]);
 
+  useEffect(() => {
+    if (!isOpen || pixData) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && loadingPlan === null) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, pixData, loadingPlan, onClose]);
+
   if (!isOpen) return null;
 
   const handleCheckout = async (plan: 'essential_monthly' | 'pro_lifetime') => {
@@ -99,12 +110,17 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
       }
       if (result.mode === 'pagbank_card') {
         const st = String(result.chargeStatus || '').toUpperCase();
-        if (result.activated || st === 'PAID' || st === 'AUTHORIZED') {
+        if (result.activated) {
           setStatusMessage('✓ Pagamento no Cartão de Crédito aprovado! Seus módulos foram liberados.');
           setTimeout(() => onClose(), 900);
+        } else if (st === 'DECLINED' || st === 'CANCELED') {
+          setStatusMessage(
+            result.message || 'Pagamento no cartão recusado ou cancelado. Verifique os dados ou tente via PIX.'
+          );
         } else {
           setStatusMessage(
-            `Cobrança registrada (${st || 'EM PROCESSAMENTO'}). Aguardando confirmação do PagBank.`
+            result.message ||
+              `Cobrança registrada (${st || 'EM PROCESSAMENTO'}). Aguardando confirmação do PagBank.`
           );
         }
       } else if (result.pixCopyPaste) {
@@ -152,6 +168,10 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
       onClick={onClose}
     >
       <div
+        className="responsive-modal-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="upgrade-modal-title"
         onClick={(e) => e.stopPropagation()}
         style={{
           backgroundColor: '#11151C',
@@ -172,7 +192,7 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
             <div style={{ fontSize: '11px', fontWeight: 700, color: '#4A7296', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: '6px' }}>
               Desbloquear Recursos • Pagamento Seguro PagBank
             </div>
-            <h2 style={{ margin: '0 0 6px 0', fontSize: '22px', fontWeight: 800, color: '#F8FAFC' }}>
+            <h2 id="upgrade-modal-title" style={{ margin: '0 0 6px 0', fontSize: '22px', fontWeight: 800, color: '#F8FAFC' }}>
               {lockedFeatureName
                 ? `Libere "${lockedFeatureName}" agora`
                 : 'Escolha seu plano no opensketch'}
@@ -293,12 +313,13 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
               backgroundColor: '#090B0E',
               border: '1px solid #2A2F38',
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 170px), 1fr))',
               gap: '10px',
             }}
           >
             <input
               type="text"
+              aria-label="Nome impresso no cartão"
               placeholder="Nome impresso no cartão"
               value={cardHolder}
               onChange={(e) => setCardHolder(e.target.value)}
@@ -307,6 +328,7 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
             <input
               type="text"
               inputMode="numeric"
+              aria-label="Número do cartão"
               placeholder="Número do cartão"
               value={cardNumber}
               onChange={(e) => setCardNumber(e.target.value)}
@@ -316,32 +338,36 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
               <input
                 type="text"
                 inputMode="numeric"
+                aria-label="Mês de validade do cartão"
                 placeholder="MM"
                 maxLength={2}
                 value={cardExpMonth}
                 onChange={(e) => setCardExpMonth(e.target.value)}
-                style={{ width: '56px', padding: '9px 10px', borderRadius: '8px', border: '1px solid #2A2F38', backgroundColor: '#11151C', color: '#F8FAFC', fontSize: '13px' }}
+                style={{ flex: 1, minWidth: 0, padding: '9px 10px', borderRadius: '8px', border: '1px solid #2A2F38', backgroundColor: '#11151C', color: '#F8FAFC', fontSize: '13px' }}
               />
               <input
                 type="text"
                 inputMode="numeric"
+                aria-label="Ano de validade do cartão"
                 placeholder="AAAA"
                 maxLength={4}
                 value={cardExpYear}
                 onChange={(e) => setCardExpYear(e.target.value)}
-                style={{ width: '74px', padding: '9px 10px', borderRadius: '8px', border: '1px solid #2A2F38', backgroundColor: '#11151C', color: '#F8FAFC', fontSize: '13px' }}
+                style={{ flex: 1.3, minWidth: 0, padding: '9px 10px', borderRadius: '8px', border: '1px solid #2A2F38', backgroundColor: '#11151C', color: '#F8FAFC', fontSize: '13px' }}
               />
               <input
                 type="password"
                 inputMode="numeric"
+                aria-label="Código de segurança CVV"
                 placeholder="CVV"
                 maxLength={4}
                 value={cardCvv}
                 onChange={(e) => setCardCvv(e.target.value)}
-                style={{ width: '68px', padding: '9px 10px', borderRadius: '8px', border: '1px solid #2A2F38', backgroundColor: '#11151C', color: '#F8FAFC', fontSize: '13px' }}
+                style={{ flex: 1, minWidth: 0, padding: '9px 10px', borderRadius: '8px', border: '1px solid #2A2F38', backgroundColor: '#11151C', color: '#F8FAFC', fontSize: '13px' }}
               />
             </div>
             <select
+              aria-label="Parcelamento"
               value={installments}
               onChange={(e) => setInstallments(Number(e.target.value) || 1)}
               style={{ padding: '9px 11px', borderRadius: '8px', border: '1px solid #2A2F38', backgroundColor: '#11151C', color: '#F8FAFC', fontSize: '13px' }}
@@ -356,7 +382,7 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
         <div
           style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(270px, 1fr))',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))',
             gap: '18px',
           }}
         >
@@ -400,6 +426,7 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
                 fontWeight: 700,
                 fontSize: '13px',
                 cursor: loadingPlan || currentPlan !== 'free' ? 'not-allowed' : 'pointer',
+                opacity: loadingPlan !== null || currentPlan === 'essential_monthly' || currentPlan === 'pro_lifetime' ? 0.65 : 1,
               }}
             >
               {currentPlan === 'essential_monthly'
@@ -452,6 +479,7 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
                 fontWeight: 700,
                 fontSize: '13px',
                 cursor: loadingPlan || currentPlan === 'pro_lifetime' ? 'not-allowed' : 'pointer',
+                opacity: loadingPlan !== null || currentPlan === 'pro_lifetime' ? 0.65 : 1,
               }}
             >
               {currentPlan === 'pro_lifetime'

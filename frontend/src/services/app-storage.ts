@@ -286,16 +286,33 @@ export class AppStorage {
     );
   }
 
-  public static safeSetItem(key: string, value: string): void {
+  private static notifyCloudSync(key: string): void {
+    if (!this.isHydratingFromCloud && this.activeUserUid !== 'anon' && this.cloudSyncHook) {
+      const indPrefix = `opensketch_${this.activeUserUid}_individual_`;
+      const empPrefix = `opensketch_${this.activeUserUid}_empresa_`;
+      if (key.startsWith(indPrefix)) {
+        this.cloudSyncHook(this.activeUserUid, 'individual', key.endsWith('_perfil'));
+      } else if (key.startsWith(empPrefix)) {
+        this.cloudSyncHook(this.activeUserUid, 'empresa', key.endsWith('_perfil'));
+      }
+    }
+  }
+
+  public static safeSetItem(key: string, value: string, skipCloudSync = false): void {
     // Keep in-memory store updated for session resilience
     this.memoryStore.set(key, value);
 
     if (typeof localStorage === 'undefined') {
+      if (!skipCloudSync) {
+        this.notifyCloudSync(key);
+      }
       return;
     }
 
+    let wroteSuccessfully = false;
     try {
       localStorage.setItem(key, value);
+      wroteSuccessfully = true;
     } catch (err: unknown) {
       if (this.isQuotaExceededError(err)) {
         console.warn(`[OPENsketch Storage] Cota de armazenamento excedida ao gravar chave "${key}". Ativando resiliência.`);
@@ -315,14 +332,8 @@ export class AppStorage {
       }
       throw err;
     } finally {
-      if (!this.isHydratingFromCloud && this.activeUserUid !== 'anon' && this.cloudSyncHook) {
-        const indPrefix = `opensketch_${this.activeUserUid}_individual_`;
-        const empPrefix = `opensketch_${this.activeUserUid}_empresa_`;
-        if (key.startsWith(indPrefix)) {
-          this.cloudSyncHook(this.activeUserUid, 'individual', key.endsWith('_perfil'));
-        } else if (key.startsWith(empPrefix)) {
-          this.cloudSyncHook(this.activeUserUid, 'empresa', key.endsWith('_perfil'));
-        }
+      if (wroteSuccessfully && !skipCloudSync) {
+        this.notifyCloudSync(key);
       }
     }
   }
@@ -429,7 +440,7 @@ export class AppStorage {
               profilePhoto: null,
               onboardingCompleted: false,
             };
-      this.safeSetItem(key, JSON.stringify(initial));
+      this.safeSetItem(key, JSON.stringify(initial), true);
       return initial;
     }
     try {
@@ -473,7 +484,7 @@ export class AppStorage {
     { companyUsername: string; companyName: string; ownerUid?: string; code: string; expiresAt: number; updatedAt: string }
   > {
     try {
-      const raw = localStorage.getItem('opensketch_team_links_registry');
+      const raw = this.safeGetItem('opensketch_team_links_registry');
       if (!raw) return {};
       const parsed = JSON.parse(raw);
       return parsed && typeof parsed === 'object' ? parsed : {};
@@ -548,7 +559,7 @@ export class AppStorage {
     const now = Date.now();
     let guardState = { failures: 0, lockedUntil: 0 };
     try {
-      const rawGuard = localStorage.getItem(guardKey);
+      const rawGuard = this.safeGetItem(guardKey);
       if (rawGuard) {
         const parsed = JSON.parse(rawGuard);
         if (parsed && typeof parsed === 'object') {
@@ -634,7 +645,7 @@ export class AppStorage {
     const corpTeamKey = `opensketch_${targetOwnerUid}_empresa_equipe`;
     let existingMembers: TeamMemberRecord[] = [];
     try {
-      const raw = localStorage.getItem(corpTeamKey);
+      const raw = this.safeGetItem(corpTeamKey);
       existingMembers = raw ? (JSON.parse(raw) as TeamMemberRecord[]) : [];
       if (!Array.isArray(existingMembers)) existingMembers = [];
     } catch {
@@ -680,7 +691,7 @@ export class AppStorage {
   public static getTeamMembers(): TeamMemberRecord[] {
     const key = this.getKey('equipe', 'empresa');
     try {
-      const raw = localStorage.getItem(key);
+      const raw = this.safeGetItem(key);
       if (!raw) return [];
       const parsed = JSON.parse(raw);
       if (!Array.isArray(parsed)) return [];
@@ -996,11 +1007,12 @@ export class AppStorage {
     const key = this.getKey('clientes', env);
     const data = this.safeGetItem(key);
     if (!data) {
-      this.safeSetItem(key, JSON.stringify([]));
+      this.safeSetItem(key, JSON.stringify([]), true);
       return [];
     }
     try {
-      return JSON.parse(data);
+      const parsed = JSON.parse(data);
+      return Array.isArray(parsed) ? parsed : [];
     } catch {
       return [];
     }
@@ -1030,11 +1042,12 @@ export class AppStorage {
     const key = this.getKey('anuncios', env);
     const data = this.safeGetItem(key);
     if (!data) {
-      this.safeSetItem(key, JSON.stringify([]));
+      this.safeSetItem(key, JSON.stringify([]), true);
       return [];
     }
     try {
-      return JSON.parse(data);
+      const parsed = JSON.parse(data);
+      return Array.isArray(parsed) ? parsed : [];
     } catch {
       return [];
     }
@@ -1118,11 +1131,12 @@ export class AppStorage {
               ],
             }
           : DEFAULT_METAS;
-      this.safeSetItem(key, JSON.stringify(initial));
+      this.safeSetItem(key, JSON.stringify(initial), true);
       return initial;
     }
     try {
-      return JSON.parse(data);
+      const parsed = JSON.parse(data);
+      return parsed && typeof parsed === 'object' ? parsed : DEFAULT_METAS;
     } catch {
       return DEFAULT_METAS;
     }
@@ -1167,15 +1181,16 @@ export class AppStorage {
     amount: number,
     categoryName = 'Projetos e Atendimentos Concluídos'
   ): MetasData {
+    const safeAmount = Number.isFinite(amount) && amount > 0 ? amount : 0;
     const current = this.getMetas(scope);
-    const newRealizado = Math.min(100, current.realizadoTotal + amount);
+    const newRealizado = Math.min(100, current.realizadoTotal + safeAmount);
 
     const dist = [...current.distribution];
     const catIndex = dist.findIndex((d) => d.label === categoryName);
     if (catIndex >= 0) {
-      dist[catIndex].value += amount;
+      dist[catIndex] = { ...dist[catIndex], value: dist[catIndex].value + safeAmount };
     } else if (dist.length > 0) {
-      dist[0].value += amount;
+      dist[0] = { ...dist[0], value: dist[0].value + safeAmount };
     }
 
     const totalDist = dist.reduce((acc, d) => acc + d.value, 0);
@@ -1198,20 +1213,20 @@ export class AppStorage {
     const key = this.getKey('biblioteca', env);
     const data = this.safeGetItem(key);
     if (!data) {
-      this.safeSetItem(key, JSON.stringify([]));
+      this.safeSetItem(key, JSON.stringify([]), true);
       return [];
     }
     try {
       const parsed = JSON.parse(data);
       if (!Array.isArray(parsed) || (parsed.length > 0 && !parsed[0].category)) {
-        this.safeSetItem(key, JSON.stringify([]));
+        this.safeSetItem(key, JSON.stringify([]), true);
         return [];
       }
       const cleaned = parsed.filter(
         (d: { id?: string; fileName?: string }) => !LEGACY_DEMO_DOC_IDS.has(d?.id || '') && !LEGACY_DEMO_DOC_NAMES.has(d?.fileName || '')
       );
       if (cleaned.length !== parsed.length) {
-        this.safeSetItem(key, JSON.stringify(cleaned));
+        this.safeSetItem(key, JSON.stringify(cleaned), true);
       }
       return cleaned;
     } catch {
@@ -1242,6 +1257,7 @@ export class AppStorage {
         }
       }
     }
+    this.notifyCloudSync(key);
     return docs;
   }
 
@@ -1267,20 +1283,15 @@ export class AppStorage {
 
   // ================= B2B LEADS & PROSPECÇÃO (CORPORATE ONLY) =================
   public static getLeads(): B2BLead[] {
-    const key = 'opensketch_empresa_prospeccao';
-    const legacyKey = this.getKey('leads', 'CORPORATE');
-    const data = this.safeGetItem(key) || this.safeGetItem(legacyKey);
+    const scopedKey = this.getKey('leads', 'CORPORATE');
+    const data = this.safeGetItem(scopedKey);
     if (!data) {
-      this.safeSetItem(key, JSON.stringify(DEFAULT_LEADS));
-      this.safeSetItem(legacyKey, JSON.stringify(DEFAULT_LEADS));
+      this.safeSetItem(scopedKey, JSON.stringify(DEFAULT_LEADS), true);
       return DEFAULT_LEADS;
     }
     try {
       const parsed = JSON.parse(data);
-      if (!this.safeGetItem(key)) {
-        this.safeSetItem(key, JSON.stringify(parsed));
-      }
-      return parsed;
+      return Array.isArray(parsed) ? parsed : DEFAULT_LEADS;
     } catch {
       return DEFAULT_LEADS;
     }
@@ -1294,7 +1305,6 @@ export class AppStorage {
     } else {
       leads.unshift(lead);
     }
-    this.safeSetItem('opensketch_empresa_prospeccao', JSON.stringify(leads));
     this.safeSetItem(this.getKey('leads', 'CORPORATE'), JSON.stringify(leads));
     return leads;
   }
@@ -1313,7 +1323,6 @@ export class AppStorage {
         leads[index].notes = leads[index].notes || [];
         leads[index].notes!.unshift(note);
       }
-      this.safeSetItem('opensketch_empresa_prospeccao', JSON.stringify(leads));
       this.safeSetItem(this.getKey('leads', 'CORPORATE'), JSON.stringify(leads));
     }
     return leads;
@@ -1328,7 +1337,6 @@ export class AppStorage {
     lead.lastInteraction = new Date().toLocaleString('pt-BR');
     lead.notes = lead.notes || [];
     lead.notes.unshift('Lead convertido em Cliente Ativo na Carteira Corporativa.');
-    this.safeSetItem('opensketch_empresa_prospeccao', JSON.stringify(leads));
     this.safeSetItem(this.getKey('leads', 'CORPORATE'), JSON.stringify(leads));
 
     const newClient: ClientRecord = {

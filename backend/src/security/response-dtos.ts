@@ -11,13 +11,26 @@ export function toSessionUserDTO(session: AuthenticatedUserSession) {
   };
 }
 
+export function maskTaxId(taxId?: string | null): string {
+  const raw = String(taxId || '').trim();
+  if (!raw || raw === 'Não informado') return raw;
+  const clean = raw.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  if (/^\d{11}$/.test(clean)) {
+    return `***.***.***-${clean.slice(-2)}`;
+  }
+  if (/^[A-Z0-9]{14}$/.test(clean)) {
+    return `**.***.***/****-${clean.slice(-2)}`;
+  }
+  return '[REDACTED_TAX_ID]';
+}
+
 export function toClientDTO(c: ClientEntity) {
   return {
     id: c.id,
     name: c.name,
     phone: c.phone ?? '',
     email: c.email,
-    documentTaxId: c.documentTaxId,
+    documentTaxId: maskTaxId(c.documentTaxId),
     segment: c.segment,
     status: c.status,
     notes: c.notes ?? '',

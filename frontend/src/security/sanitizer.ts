@@ -78,6 +78,7 @@ export function sanitizePhone(phone: string): string {
 export function isSafeMediaUrl(url?: string | null): boolean {
   if (!url || typeof url !== 'string') return false;
   const trimmed = url.trim();
+  if (/[\r\n\0]/.test(trimmed)) return false;
   if (/^https:\/\//i.test(trimmed)) return true;
   if (/^data:(image\/(png|jpeg|jpg|webp|gif)|video\/(mp4|webm|quicktime|ogg)|application\/pdf);base64,/i.test(trimmed)) {
     return true;

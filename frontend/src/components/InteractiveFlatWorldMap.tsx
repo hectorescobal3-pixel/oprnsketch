@@ -702,6 +702,37 @@ export const InteractiveFlatWorldMap: React.FC<InteractiveFlatWorldMapProps> = (
     setIsGrabbing(false);
   };
 
+  const handleTouchStart = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    if (e.touches.length !== 1) return;
+    const touch = e.touches[0];
+    flightRef.current.isFlying = false;
+    isDraggingRef.current = true;
+    setIsGrabbing(true);
+    lastMousePosRef.current = { x: touch.clientX, y: touch.clientY };
+  };
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    if (!isDraggingRef.current || e.touches.length !== 1) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const touch = e.touches[0];
+    const dx = touch.clientX - lastMousePosRef.current.x;
+    const dy = touch.clientY - lastMousePosRef.current.y;
+    lastMousePosRef.current = { x: touch.clientX, y: touch.clientY };
+
+    const rect = canvas.getBoundingClientRect();
+    const worldW = rect.width * 1.5;
+    const worldH = rect.height * 1.6;
+    const deltaLng = (dx / (worldW * camera.zoom)) * 360;
+    const deltaLat = (dy / (worldH * camera.zoom)) * 180;
+
+    const newLng = cameraRef.current.lng - deltaLng;
+    const newLat = Math.max(-85, Math.min(85, cameraRef.current.lat + deltaLat));
+
+    cameraRef.current = { ...cameraRef.current, lat: newLat, lng: newLng };
+    setCamera((prev) => ({ ...prev, lat: newLat, lng: newLng }));
+  };
+
   // AMPLIAÇÃO POR DUPLO CLIQUE (onDoubleClick)
   const handleDoubleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
@@ -777,6 +808,9 @@ export const InteractiveFlatWorldMap: React.FC<InteractiveFlatWorldMapProps> = (
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}
         onMouseLeave={handleMouseUp}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleMouseUp}
         onDoubleClick={handleDoubleClick}
         onWheel={handleWheel}
         style={{
@@ -784,6 +818,7 @@ export const InteractiveFlatWorldMap: React.FC<InteractiveFlatWorldMapProps> = (
           display: 'block',
           width: '100%',
           height: '100%',
+          touchAction: 'pan-y',
         }}
       />
 
@@ -826,6 +861,7 @@ export const InteractiveFlatWorldMap: React.FC<InteractiveFlatWorldMapProps> = (
           position: 'absolute',
           bottom: '14px',
           left: '14px',
+          maxWidth: 'calc(100% - 115px)',
           color: '#94A3B8',
           fontSize: '11px',
           fontWeight: 500,
@@ -836,7 +872,7 @@ export const InteractiveFlatWorldMap: React.FC<InteractiveFlatWorldMapProps> = (
           zIndex: 40,
         }}
       >
-        💡 Arraste para mover • Duplo clique para aproximar • Scroll para zoom
+        💡 Arraste para mover • Duplo clique para aproximar
       </div>
 
       {/* Botões Flutuantes de Zoom e Centralização */}
@@ -854,6 +890,7 @@ export const InteractiveFlatWorldMap: React.FC<InteractiveFlatWorldMapProps> = (
         <button
           type="button"
           onClick={handleZoomIn}
+          aria-label="Aproximar mapa"
           title="Aproximar (Zoom In)"
           style={{
             width: '36px',
@@ -884,6 +921,7 @@ export const InteractiveFlatWorldMap: React.FC<InteractiveFlatWorldMapProps> = (
         <button
           type="button"
           onClick={handleZoomOut}
+          aria-label="Afastar mapa"
           title="Afastar (Zoom Out)"
           style={{
             width: '36px',
@@ -914,6 +952,7 @@ export const InteractiveFlatWorldMap: React.FC<InteractiveFlatWorldMapProps> = (
         <button
           type="button"
           onClick={handleResetBrazil}
+          aria-label="Centralizar mapa no Brasil"
           title="Centralizar no Brasil"
           style={{
             padding: '6px 10px',

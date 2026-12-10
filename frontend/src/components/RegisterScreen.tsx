@@ -47,30 +47,41 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
   useEffect(() => {
     if (!activationToken && !activationRef) return;
     let cancelled = false;
-    validatePaidActivation({ token: activationToken, ref: activationRef }).then((res) => {
-      if (cancelled) return;
-      if (res.valid) {
-        if (res.name) setFullName(res.name);
-        if (res.email) setEmail(res.email);
-        const ownerHint = res.maskedEmail ? ` (${res.maskedEmail})` : '';
-        setActivationState({
-          checked: true,
-          valid: true,
-          plan: res.plan,
-          resolvedToken: res.activationToken || activationToken || undefined,
-          notice: `Pagamento confirmado (${
-            res.plan === 'pro_lifetime' ? 'Plano Completo Vitalício' : 'Plano Essencial Mensal'
-          })${ownerHint}. Defina sua senha abaixo ou clique em "Continuar com o Google" usando o mesmo e-mail para liberar o acesso imediato.`,
-        });
-      } else {
+    validatePaidActivation({ token: activationToken, ref: activationRef })
+      .then((res) => {
+        if (cancelled) return;
+        if (res.valid) {
+          if (res.name) setFullName(res.name);
+          if (res.email) setEmail(res.email);
+          const ownerHint = res.maskedEmail ? ` (${res.maskedEmail})` : '';
+          setActivationState({
+            checked: true,
+            valid: true,
+            plan: res.plan,
+            resolvedToken: res.activationToken || activationToken || undefined,
+            notice: `Pagamento confirmado (${
+              res.plan === 'pro_lifetime' ? 'Plano Completo Vitalício' : 'Plano Essencial Mensal'
+            })${ownerHint}. Defina sua senha abaixo ou clique em "Continuar com o Google" usando o mesmo e-mail para liberar o acesso imediato.`,
+          });
+        } else {
+          setActivationState({
+            checked: true,
+            valid: false,
+            notice: res.message,
+          });
+          setErrorMessage(res.message || 'Link de ativação inválido ou já utilizado.');
+        }
+      })
+      .catch((rawErr: unknown) => {
+        if (cancelled) return;
+        const err = asErrorLike(rawErr);
+        logClientWarning('RegisterScreen.validatePaidActivation', err);
         setActivationState({
           checked: true,
           valid: false,
-          notice: res.message,
         });
-        setErrorMessage(res.message || 'Link de ativação inválido ou já utilizado.');
-      }
-    });
+        setErrorMessage('Não foi possível validar seu link de ativação agora. Recarregue a página ou tente novamente.');
+      });
     return () => {
       cancelled = true;
     };
@@ -281,28 +292,31 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
         }}
       >
         {/* Link < Início no Topo */}
-        <div
-          style={{
-            position: 'absolute',
-            top: '32px',
-            left: '48px',
-            fontSize: '14px',
-            color: '#94A3B8',
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '6px',
-            fontWeight: 600,
-            transition: 'color 0.15s ease',
-          }}
-          onClick={onNavigateHome || onNavigateLogin}
-          onMouseEnter={(e) => (e.currentTarget.style.color = '#F8FAFC')}
-          onMouseLeave={(e) => (e.currentTarget.style.color = '#94A3B8')}
-        >
-          <span style={{ fontSize: '18px', lineHeight: 1 }}>‹</span> Início
+        <div style={{ width: '100%', maxWidth: '390px', marginBottom: '8px', display: 'flex', justifyContent: 'flex-start' }}>
+          <button
+            type="button"
+            style={{
+              background: 'none',
+              border: 'none',
+              padding: '6px 0',
+              fontSize: '14px',
+              color: '#94A3B8',
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              fontWeight: 600,
+              transition: 'color 0.15s ease',
+            }}
+            onClick={onNavigateHome || onNavigateLogin}
+            onMouseEnter={(e) => (e.currentTarget.style.color = '#F8FAFC')}
+            onMouseLeave={(e) => (e.currentTarget.style.color = '#94A3B8')}
+          >
+            <span style={{ fontSize: '18px', lineHeight: 1 }}>‹</span> Início
+          </button>
         </div>
 
-        <div style={{ width: '100%', maxWidth: '390px', marginTop: '16px', marginBottom: '16px' }}>
+        <div style={{ width: '100%', maxWidth: '390px', marginTop: '4px', marginBottom: '16px' }}>
           {/* Título e Subtítulo */}
           <div style={{ textAlign: 'center', marginBottom: '22px' }}>
             <h1
@@ -320,6 +334,25 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
               Preencha seus dados para começar no opensketch
             </p>
           </div>
+
+          {/* Confirmação de Ativação Pós-Pagamento */}
+          {activationState.checked && activationState.valid && activationState.notice && (
+            <div
+              role="status"
+              style={{
+                padding: '12px 14px',
+                backgroundColor: 'rgba(16, 185, 129, 0.14)',
+                border: '1px solid #10B981',
+                borderRadius: '10px',
+                color: '#A7F3D0',
+                fontSize: '12.5px',
+                marginBottom: '16px',
+                lineHeight: 1.45,
+              }}
+            >
+              ✓ {activationState.notice}
+            </div>
+          )}
 
           {/* Mensagem de Erro / Validação */}
           {errorMessage && (
@@ -559,6 +592,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Ocultar senha' : 'Ver senha'}
                   title={showPassword ? 'Ocultar senha' : 'Ver senha'}
                   style={{
                     backgroundColor: 'transparent',
@@ -623,6 +657,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowConfirmPassword((prev) => !prev)}
+                  aria-label={showConfirmPassword ? 'Ocultar confirmação de senha' : 'Ver confirmação de senha'}
                   title={showConfirmPassword ? 'Ocultar senha' : 'Ver senha'}
                   style={{
                     backgroundColor: 'transparent',
@@ -639,7 +674,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
             </div>
 
             {/* Checkbox: Lembrar minha senha */}
-            <div
+            <label
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -648,12 +683,11 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
                 cursor: 'pointer',
                 userSelect: 'none',
               }}
-              onClick={() => setRememberPassword((prev) => !prev)}
             >
               <input
                 type="checkbox"
                 checked={rememberPassword}
-                onChange={() => {}} // tratado no onClick do container
+                onChange={(e) => setRememberPassword(e.target.checked)}
                 style={{
                   width: '16px',
                   height: '16px',
@@ -664,7 +698,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
               <span style={{ fontSize: '13px', color: '#CBD5E1', fontWeight: 500 }}>
                 Lembrar minha senha
               </span>
-            </div>
+            </label>
 
             {/* Botão Principal: Criar Conta */}
             <button

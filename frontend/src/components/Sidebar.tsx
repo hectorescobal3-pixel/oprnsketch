@@ -122,7 +122,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <aside
       style={{
-        width: '240px',
+        width: '100%',
+        minWidth: '240px',
+        maxWidth: '260px',
+        height: '100%',
+        overflowY: 'auto',
         backgroundColor: '#121417',
         borderRight: '1px solid #1C1E22',
         display: 'flex',
@@ -172,6 +176,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
             return (
               <button
+                type="button"
                 key={mod.id}
                 onClick={() => {
                   if (locked && mod.requiredPlan && onRequestUpgrade) {

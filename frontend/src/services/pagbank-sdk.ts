@@ -50,6 +50,27 @@ export function encryptCardWithPagBankSdk(input: CardInputForEncryption): {
   const cleanYear = rawYear.length === 2 ? `20${rawYear}` : rawYear.slice(0, 4);
   const cleanCvv = input.securityCode.replace(/\D/g, '');
 
+  if (cleanHolder.length < 2) {
+    throw new Error('Informe o nome completo impresso no cartão.');
+  }
+  if (cleanNumber.length < 13 || cleanNumber.length > 19) {
+    throw new Error('Número de cartão inválido. Verifique os dígitos informados.');
+  }
+  const monthNum = Number.parseInt(cleanMonth, 10);
+  const yearNum = Number.parseInt(cleanYear, 10);
+  const now = new Date();
+  const currentYear = now.getFullYear();
+  const currentMonth = now.getMonth() + 1;
+  if (!Number.isFinite(monthNum) || monthNum < 1 || monthNum > 12) {
+    throw new Error('Mês de validade do cartão inválido.');
+  }
+  if (cleanYear.length !== 4 || !Number.isFinite(yearNum) || yearNum < currentYear || (yearNum === currentYear && monthNum < currentMonth)) {
+    throw new Error('Cartão com validade expirada ou ano inválido.');
+  }
+  if (cleanCvv.length < 3 || cleanCvv.length > 4) {
+    throw new Error('CVV inválido. Informe 3 ou 4 dígitos.');
+  }
+
   const result = window.PagSeguro.encryptCard({
     publicKey,
     holder: cleanHolder,

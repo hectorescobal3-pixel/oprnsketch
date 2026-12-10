@@ -1,5 +1,11 @@
 export function getFirestoreProjectId(): string | null {
-  return process.env.FIREBASE_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT || null;
+  const raw =
+    process.env.FIREBASE_PROJECT_ID ||
+    process.env.GOOGLE_CLOUD_PROJECT ||
+    process.env.GOOGLE_CLOUD_PROJECT_ID ||
+    '';
+  const trimmed = raw.trim();
+  return trimmed ? trimmed : null;
 }
 
 export function getFirestoreDocumentsBaseUrl(projectId: string): string {

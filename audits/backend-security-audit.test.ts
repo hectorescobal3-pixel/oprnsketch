@@ -7,8 +7,13 @@ import { TenantScopedRepository, IdorViolationError } from '../backend/src/modul
 import { CookieSecurityManager, SESSION_COOKIE_NAME } from '../backend/src/security/cookie-manager';
 import { hashTokenSha256 } from '../backend/src/security/crypto-utils';
 import { SecretsVault } from '../backend/src/security/secrets-vault';
+import crypto from 'crypto';
 import { PromptSanitizer, PromptInjectionViolationError, InputSanitizationError } from '../backend/src/ai/prompt-sanitizer';
 import { DistributedRateLimiter } from '../backend/src/security/rate-limiter';
+import { normalizePlanTier } from '../backend/src/security/ai-quota-guard';
+import { maskTaxId, toClientDTO } from '../backend/src/security/response-dtos';
+import { isSafeMediaUrl } from '../frontend/src/security/sanitizer';
+import { validateAndParseWorkspaceContext } from '../frontend/src/security/session-validator';
 
 describe('SUÍTE MESTRE UNIFICADA: Auditoria e Blindagem de Cibersegurança do Back-end (OWASP API Top 10)', () => {
   // Mock Data & Identifiers
@@ -467,6 +472,258 @@ describe('SUÍTE MESTRE UNIFICADA: Auditoria e Blindagem de Cibersegurança do B
 
       expect(res.statusCode).toBe(200);
       expect(await mockRedis.get(sessionKey)).toBeNull();
+    });
+  });
+
+  // ============================================================================
+  // PILAR 6: BLINDAGEM AVANÇADA (CPF/CNPJ, WEBHOOKS PAGBANK, TENANT HOPPING)
+  // ============================================================================
+
+  describe('6. Blindagem Avançada: CPF/CNPJ, Webhooks PagBank, Tenant Hopping & Fail-Closed', () => {
+    it('6.1. SecretsVault.redactSensitiveData mascara tax_id, cpf, cnpj, documentTaxId e padrões em logs PagBank', () => {
+      const orderLogPayload = {
+        tag: 'PAGBANK_ORDERS_REQUEST',
+        customer: {
+          name: 'Maria Silva',
+          email: 'maria@exemplo.com',
+          tax_id: '12345678909',
+        },
+        charges: [
+          {
+            payment_method: {
+              type: 'CREDIT_CARD',
+              card: { encrypted: 'enc_card_blob_xyz_999' },
+            },
+          },
+        ],
+        clientMeta: {
+          cpf: '123.456.789-09',
+          cnpj: '12.345.678/0001-99',
+          documentTaxId: '98765432100',
+          issuer_tax_id: '12345678000199',
+        },
+      };
+
+      const redacted = SecretsVault.redactSensitiveData(orderLogPayload);
+      const serialized = JSON.stringify(redacted);
+
+      expect(redacted.customer.tax_id).toBe('[REDACTED_TAX_ID]');
+      expect(redacted.charges[0].payment_method.card.encrypted).toBe('[REDACTED_SECRET]');
+      expect(redacted.clientMeta.cpf).toBe('[REDACTED_TAX_ID]');
+      expect(redacted.clientMeta.cnpj).toBe('[REDACTED_TAX_ID]');
+      expect(redacted.clientMeta.documentTaxId).toBe('[REDACTED_TAX_ID]');
+      expect(redacted.clientMeta.issuer_tax_id).toBe('[REDACTED_TAX_ID]');
+      expect(serialized).not.toContain('12345678909');
+      expect(serialized).not.toContain('98765432100');
+      expect(serialized).not.toContain('12345678000199');
+      expect(serialized).not.toContain('enc_card_blob_xyz_999');
+
+      const rawErrorText =
+        'PAGBANK_ORDERS_ERROR {"customer":{"tax_id":"12345678909"}} CPF 123.456.789-09 CNPJ 12.345.678/0001-99 CNPJ2 12.ABC.345/01DE-99';
+      const redactedText = SecretsVault.redactSensitiveData(rawErrorText);
+      expect(redactedText).not.toContain('12345678909');
+      expect(redactedText).not.toContain('123.456.789-09');
+      expect(redactedText).not.toContain('12.345.678/0001-99');
+      expect(redactedText).not.toContain('12.ABC.345/01DE-99');
+    });
+
+    it('6.2. SecretsVault.verifyNoSecretsLeaked detecta segredos críticos de PagBank, Google SA e SMTP', () => {
+      const prevSandbox = process.env.PAGBANK_SANDBOX_TOKEN;
+      const prevWebhook = process.env.PAGBANK_WEBHOOK_SECRET;
+      const prevSa = process.env.GOOGLE_SERVICE_ACCOUNT_JSON;
+      process.env.PAGBANK_SANDBOX_TOKEN = 'sbx_secret_token_test_123456';
+      process.env.PAGBANK_WEBHOOK_SECRET = 'wh_secret_test_abcdef';
+      process.env.GOOGLE_SERVICE_ACCOUNT_JSON = '{"private_key":"secret_sa_json_123"}';
+
+      try {
+        expect(SecretsVault.verifyNoSecretsLeaked('ok payload')).toBe(true);
+        expect(SecretsVault.verifyNoSecretsLeaked('leak: sbx_secret_token_test_123456')).toBe(false);
+        expect(SecretsVault.verifyNoSecretsLeaked('leak: wh_secret_test_abcdef')).toBe(false);
+        expect(SecretsVault.verifyNoSecretsLeaked('leak: {"private_key":"secret_sa_json_123"}')).toBe(false);
+      } finally {
+        if (prevSandbox === undefined) delete process.env.PAGBANK_SANDBOX_TOKEN;
+        else process.env.PAGBANK_SANDBOX_TOKEN = prevSandbox;
+        if (prevWebhook === undefined) delete process.env.PAGBANK_WEBHOOK_SECRET;
+        else process.env.PAGBANK_WEBHOOK_SECRET = prevWebhook;
+        if (prevSa === undefined) delete process.env.GOOGLE_SERVICE_ACCOUNT_JSON;
+        else process.env.GOOGLE_SERVICE_ACCOUNT_JSON = prevSa;
+      }
+    });
+
+    it('6.3. response-dtos mascara documentTaxId em toClientDTO preservando valor vazio/Não informado', () => {
+      expect(maskTaxId('123.456.789-09')).toBe('***.***.***-09');
+      expect(maskTaxId('12.345.678/0001-99')).toBe('**.***.***/****-99');
+      expect(maskTaxId('Não informado')).toBe('Não informado');
+
+      const dto = toClientDTO({
+        id: 'cli-1',
+        userId: USER_A_ID,
+        contextScope: 'PERSONAL',
+        name: 'Cliente Teste',
+        email: 'cli@teste.com',
+        documentTaxId: '12345678909',
+        segment: 'Vendas',
+        status: 'ATIVO',
+        totalInvoiced: 100,
+        invoicesCount: 1,
+        lastInvoiceDate: '2026-01-01',
+        createdAt: '2026-01-01T00:00:00.000Z',
+      });
+      expect(dto.documentTaxId).toBe('***.***.***-09');
+      expect(dto.documentTaxId).not.toContain('123456789');
+    });
+
+    it('6.4. normalizePlanTier opera em fail-closed (padrão free para valores desconhecidos)', () => {
+      expect(normalizePlanTier(undefined)).toBe('free');
+      expect(normalizePlanTier(null)).toBe('free');
+      expect(normalizePlanTier('')).toBe('free');
+      expect(normalizePlanTier('admin_hack')).toBe('free');
+      expect(normalizePlanTier('essential_monthly')).toBe('essential_monthly');
+      expect(normalizePlanTier('pro_lifetime')).toBe('pro_lifetime');
+    });
+
+    it('6.5. Anti-Tenant-Hopping bloqueia sessão autenticada tentando acessar organização não vinculada e bloqueia URL XSS em /api/ads', async () => {
+      const { mockPool } = createMockPool();
+      const mockRedis = createMockRedis();
+      const server = buildServer({ pool: mockPool, redis: mockRedis, isProduction: true });
+      await server.ready();
+
+      const sessionId = 'test_tenant_hop_789';
+      const signedCookie = server.signCookie(sessionId);
+      const sessionKey = `sess:${hashTokenSha256(sessionId)}`;
+      await mockRedis.set(
+        sessionKey,
+        JSON.stringify({
+          userId: USER_A_ID,
+          email: 'user@escorp.systems',
+          scope: 'CORPORATE',
+          activeOrgId: ORG_ALFA_ID,
+          allowedOrgIds: [ORG_ALFA_ID],
+        })
+      );
+
+      const hopRes = await server.inject({
+        method: 'GET',
+        url: '/api/clients',
+        headers: {
+          'x-workspace-context': ORG_BETA_ID,
+        },
+        cookies: {
+          [SESSION_COOKIE_NAME]: signedCookie,
+        },
+      });
+      expect(hopRes.statusCode).toBe(403);
+      expect(JSON.parse(hopRes.body).error).toBe('FORBIDDEN_TENANT_ACCESS');
+
+      const badAdRes = await server.inject({
+        method: 'POST',
+        url: '/api/ads',
+        headers: {
+          'content-type': 'application/json',
+          'x-workspace-context': 'personal',
+        },
+        cookies: {
+          [SESSION_COOKIE_NAME]: signedCookie,
+        },
+        payload: {
+          title: 'Anúncio Malicioso',
+          imageUrl: 'javascript:alert(document.cookie)',
+        },
+      });
+      expect(badAdRes.statusCode).toBe(400);
+      expect(JSON.parse(badAdRes.body).error).toBe('INVALID_IMAGE_URL');
+    });
+
+    it('6.6. Webhook PagBank valida assinatura sobre rawBody, preço server-side e idempotência contra replay', async () => {
+      const prevWebhookSecret = process.env.PAGBANK_WEBHOOK_SECRET;
+      process.env.PAGBANK_WEBHOOK_SECRET = 'pagbank_test_hmac_secret_2026';
+
+      try {
+        const { mockPool } = createMockPool();
+        const mockRedis = createMockRedis();
+        const server = buildServer({ pool: mockPool, redis: mockRedis, isProduction: true });
+        await server.ready();
+
+        const underpaidBody = JSON.stringify({
+          reference_id: `${USER_A_ID}:pro_lifetime:chk-underpaid-1`,
+          status: 'PAID',
+          charges: [{ status: 'PAID', amount: { value: 100 } }],
+        });
+        const underpaidSig = crypto
+          .createHash('sha256')
+          .update(`${process.env.PAGBANK_WEBHOOK_SECRET}-${underpaidBody}`, 'utf8')
+          .digest('hex');
+
+        const badSigRes = await server.inject({
+          method: 'POST',
+          url: '/api/webhooks/pagbank',
+          headers: {
+            'content-type': 'application/json',
+            'x-authenticity-token': 'invalid_signature_000',
+          },
+          payload: underpaidBody,
+        });
+        expect(badSigRes.statusCode).toBe(401);
+
+        const underpaidRes = await server.inject({
+          method: 'POST',
+          url: '/api/webhooks/pagbank',
+          headers: {
+            'content-type': 'application/json',
+            'x-authenticity-token': underpaidSig,
+          },
+          payload: underpaidBody,
+        });
+        expect(underpaidRes.statusCode).toBe(400);
+        expect(JSON.parse(underpaidRes.body).error).toBe('PAYMENT_AMOUNT_MISMATCH');
+
+        const validBody = JSON.stringify({
+          reference_id: `${USER_A_ID}:pro_lifetime:chk-valid-1`,
+          status: 'PAID',
+          charges: [{ status: 'PAID', amount: { value: 11999 } }],
+          customer: { email: 'comprador@escorp.systems', name: 'Comprador' },
+        });
+        const validSig = crypto
+          .createHmac('sha256', process.env.PAGBANK_WEBHOOK_SECRET)
+          .update(validBody, 'utf8')
+          .digest('hex');
+
+        const firstRes = await server.inject({
+          method: 'POST',
+          url: '/api/webhooks/pagbank',
+          headers: {
+            'content-type': 'application/json',
+            'x-pagbank-signature': validSig,
+          },
+          payload: validBody,
+        });
+        expect(firstRes.statusCode).toBe(200);
+        expect(JSON.parse(firstRes.body)).toEqual({ received: true });
+
+        const replayRes = await server.inject({
+          method: 'POST',
+          url: '/api/webhooks/pagbank',
+          headers: {
+            'content-type': 'application/json',
+            'x-pagbank-signature': validSig,
+          },
+          payload: validBody,
+        });
+        expect(replayRes.statusCode).toBe(200);
+        expect(JSON.parse(replayRes.body)).toEqual({ received: true, idempotent: true });
+      } finally {
+        if (prevWebhookSecret === undefined) delete process.env.PAGBANK_WEBHOOK_SECRET;
+        else process.env.PAGBANK_WEBHOOK_SECRET = prevWebhookSecret;
+      }
+    });
+
+    it('6.7. Frontend Security bloqueia URLs com caracteres de controle e prototype pollution em WorkspaceContext', () => {
+      expect(isSafeMediaUrl('https://cdn.opensketch.app/img.png')).toBe(true);
+      expect(isSafeMediaUrl("https://cdn.opensketch.app/img.png\r\nX-Injected: 1")).toBe(false);
+      expect(isSafeMediaUrl('javascript:alert(1)')).toBe(false);
+
+      const polluted = '{"__proto__":{"isAdmin":true},"type":"CORPORATE","organizationId":"org-1"}';
+      expect(validateAndParseWorkspaceContext(polluted)).toEqual({ type: 'PERSONAL' });
     });
   });
 });

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { WorkspaceContext } from '../components/HeaderNavigation';
 import { AppStorage, TeamMemberRecord, TeamSaleRecord } from '../services/app-storage';
 import { formatBRL } from '../utils/formatters';
@@ -100,6 +100,12 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context }) => 
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
 
   const corpProfile = AppStorage.getProfile(context.type);
+
+  useEffect(() => {
+    const onCloudSynced = () => setMembers(AppStorage.getTeamMembers());
+    window.addEventListener('opensketch:cloud-synced', onCloudSynced);
+    return () => window.removeEventListener('opensketch:cloud-synced', onCloudSynced);
+  }, []);
 
   const showNotice = (msg: string) => {
     setFeedbackMsg(msg);
@@ -383,6 +389,7 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context }) => 
 
     return (
       <div
+        className="responsive-view-container"
         style={{
           flex: 1,
           padding: '24px',
@@ -682,7 +689,7 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context }) => 
         </div>
 
         {/* 4. Gráfico de Pizza (SVG Donut) + Registro Manual */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(310px, 1fr))', gap: '18px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '18px' }}>
           <div style={cardStyle}>
             <h2 style={{ margin: '0 0 14px 0', fontSize: '16px', fontWeight: 700 }}>
               Distribuição de Desempenho ({periodTitle})
@@ -1003,6 +1010,7 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context }) => 
 
   return (
     <div
+      className="responsive-view-container"
       style={{
         flex: 1,
         padding: '24px',
@@ -1163,7 +1171,7 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context }) => 
       </div>
 
       {/* Cards Clicáveis de Colaboradores */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '14px' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '14px' }}>
         {memberSummaries.length === 0 ? (
           <div style={{ ...cardStyle, gridColumn: '1 / -1', textAlign: 'center', padding: '36px 24px', color: '#94A3B8' }}>
             <div style={{ fontSize: '15px', fontWeight: 700, color: '#F8FAFC', marginBottom: '8px' }}>

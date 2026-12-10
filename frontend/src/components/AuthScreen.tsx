@@ -270,33 +270,38 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         }}
       >
         {/* Link < Início no Topo */}
-        <div
-          style={{
-            position: 'absolute',
-            top: '40px',
-            left: '48px',
-            fontSize: '14px',
-            color: '#94A3B8',
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '6px',
-            fontWeight: 600,
-            transition: 'color 0.15s ease',
-          }}
-          onClick={() => {
-            if (isForgotPassword) {
-              setIsForgotPassword(false);
-              setRecoverySuccess(false);
-              setErrorMessage(null);
-            } else if (onNavigateHome) {
-              onNavigateHome();
-            }
-          }}
-          onMouseEnter={(e) => (e.currentTarget.style.color = '#F8FAFC')}
-          onMouseLeave={(e) => (e.currentTarget.style.color = '#94A3B8')}
-        >
-          <span style={{ fontSize: '18px', lineHeight: 1 }}>‹</span> Início
+        <div style={{ width: '100%', maxWidth: '390px', marginBottom: '16px', display: 'flex', justifyContent: 'flex-start' }}>
+          {(isForgotPassword || onNavigateHome) && (
+            <button
+              type="button"
+              style={{
+                background: 'none',
+                border: 'none',
+                padding: '6px 0',
+                fontSize: '14px',
+                color: '#94A3B8',
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                fontWeight: 600,
+                transition: 'color 0.15s ease',
+              }}
+              onClick={() => {
+                if (isForgotPassword) {
+                  setIsForgotPassword(false);
+                  setRecoverySuccess(false);
+                  setErrorMessage(null);
+                } else if (onNavigateHome) {
+                  onNavigateHome();
+                }
+              }}
+              onMouseEnter={(e) => (e.currentTarget.style.color = '#F8FAFC')}
+              onMouseLeave={(e) => (e.currentTarget.style.color = '#94A3B8')}
+            >
+              <span style={{ fontSize: '18px', lineHeight: 1 }}>‹</span> Início
+            </button>
+          )}
         </div>
 
         <div style={{ width: '100%', maxWidth: '390px' }}>
@@ -316,7 +321,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   Recuperar Senha
                 </h1>
                 <p style={{ margin: 0, fontSize: '14px', color: '#8A96A3', lineHeight: 1.5 }}>
-                  Informe seu e-mail ou celular cadastrado para receber as instruções de acesso.
+                  Informe seu e-mail cadastrado para receber o link de redefinição de senha.
                 </p>
               </div>
 
@@ -360,6 +365,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
                   <div style={{ marginBottom: '20px' }}>
                     <label
+                      htmlFor="recovery-input"
                       style={{
                         display: 'block',
                         fontSize: '13px',
@@ -368,14 +374,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                         marginBottom: '8px',
                       }}
                     >
-                      E-mail ou Celular cadastrado
+                      E-mail cadastrado
                     </label>
                     <input
                       id="recovery-input"
                       name="recovery-identifier"
                       autoComplete="username"
-                      type="text"
-                      placeholder="seu.email@exemplo.com ou (DDD) 9XXXX-XXXX"
+                      type="email"
+                      placeholder="seu.email@exemplo.com"
                       value={recoveryInput}
                       onChange={(e) => {
                         setRecoveryInput(e.target.value);
@@ -768,6 +774,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     <button
                       type="button"
                       onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? 'Ocultar senha' : 'Ver senha'}
                       title={showPassword ? 'Ocultar senha' : 'Ver senha'}
                       style={{
                         backgroundColor: 'transparent',

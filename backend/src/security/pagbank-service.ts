@@ -135,10 +135,124 @@ export const PAGBANK_PLAN_CATALOG: Record<
 };
 
 export class PagBankBillingService {
+  private static readonly MAX_MEMORY_CACHE_ENTRIES = 5000;
   private readonly usersStore = new Map<string, UserPlanRecord>();
   private readonly paidActivationsStore = new Map<string, PaidActivationRecord>();
+  private readonly processedWebhookRefs = new Set<string>();
   private readonly emitter = new EventEmitter();
   private readonly googleAuth = createFirestoreGoogleAuth();
+
+  private setUserStore(uid: string, record: UserPlanRecord): void {
+    if (this.usersStore.size >= PagBankBillingService.MAX_MEMORY_CACHE_ENTRIES && !this.usersStore.has(uid)) {
+      const oldestKey = this.usersStore.keys().next().value;
+      if (oldestKey !== undefined) this.usersStore.delete(oldestKey);
+    }
+    this.usersStore.set(uid, record);
+  }
+
+  private setPaidActivationStore(key: string, record: PaidActivationRecord): void {
+    if (this.paidActivationsStore.size >= PagBankBillingService.MAX_MEMORY_CACHE_ENTRIES && !this.paidActivationsStore.has(key)) {
+      const oldestKey = this.paidActivationsStore.keys().next().value;
+      if (oldestKey !== undefined) this.paidActivationsStore.delete(oldestKey);
+    }
+    this.paidActivationsStore.set(key, record);
+  }
+
+  private static isValidCpfOrCnpjDigits(digits: string): boolean {
+    if (/^\d{11}$/.test(digits)) {
+      if (/^(\d)\1{10}$/.test(digits)) return false;
+      let sum = 0;
+      for (let i = 0; i < 9; i++) sum += Number(digits[i]) * (10 - i);
+      let dv = 11 - (sum % 11);
+      if (dv >= 10) dv = 0;
+      if (dv !== Number(digits[9])) return false;
+      sum = 0;
+      for (let i = 0; i < 10; i++) sum += Number(digits[i]) * (11 - i);
+      dv = 11 - (sum % 11);
+      if (dv >= 10) dv = 0;
+      return dv === Number(digits[10]);
+    }
+    if (/^\d{14}$/.test(digits)) {
+      if (/^(\d)\1{13}$/.test(digits)) return false;
+      const calcDv = (slice: string, weights: number[]) => {
+        const sum = weights.reduce((acc, w, idx) => acc + Number(slice[idx]) * w, 0);
+        const rem = sum % 11;
+        return rem < 2 ? 0 : 11 - rem;
+      };
+      const dv1 = calcDv(digits, [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]);
+      if (dv1 !== Number(digits[12])) return false;
+      const dv2 = calcDv(digits, [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]);
+      return dv2 === Number(digits[13]);
+    }
+    return false;
+  }
+
+  private recordMemoryWebhookRef(referenceId: string): void {
+    if (this.processedWebhookRefs.size >= 5000) {
+      const oldest = this.processedWebhookRefs.values().next().value;
+      if (oldest !== undefined) this.processedWebhookRefs.delete(oldest);
+    }
+    this.processedWebhookRefs.add(referenceId);
+  }
+
+  /**
+   * Reivindica de forma idempotente o processamento de um referenceId de pagamento/webhook
+   * (usando Firestore `processed_webhooks/{sha256}` com pré-condição `exists=false` quando configurado,
+   * evitando replay em cold starts ou múltiplas instâncias).
+   */
+  public async claimWebhookReference(referenceId: string): Promise<boolean> {
+    const cleanRef = referenceId.trim();
+    if (!cleanRef) return false;
+    if (this.processedWebhookRefs.has(cleanRef)) {
+      return false;
+    }
+
+    const projectId = getFirestoreProjectId();
+    if (projectId) {
+      try {
+        const client = await this.googleAuth.getClient();
+        const token = (await client.getAccessToken())?.token;
+        if (token) {
+          const refHash = hashTokenSha256(cleanRef);
+          const url = buildFirestoreDocumentUrl(
+            projectId,
+            `processed_webhooks/${encodeURIComponent(refHash)}`,
+            'currentDocument.exists=false'
+          );
+          const res = await fetchWithTimeout(
+            url,
+            {
+              method: 'PATCH',
+              headers: {
+                Authorization: `Bearer ${token}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                fields: {
+                  referenceId: { stringValue: cleanRef },
+                  processedAt: { timestampValue: new Date().toISOString() },
+                },
+              }),
+            },
+            6000
+          );
+          if (res.status === 409 || res.status === 412) {
+            this.recordMemoryWebhookRef(cleanRef);
+            return false;
+          }
+          if (res.ok) {
+            this.recordMemoryWebhookRef(cleanRef);
+            return true;
+          }
+        }
+      } catch (err: unknown) {
+        logNonFatalError('PagBankBillingService.claimWebhookReference', err);
+      }
+    }
+
+    this.recordMemoryWebhookRef(cleanRef);
+    return true;
+  }
 
   private async getFirestoreUser(uid: string): Promise<UserPlanRecord | null> {
     const projectId = getFirestoreProjectId();
@@ -198,14 +312,51 @@ export class PagBankBillingService {
       const token = (await client.getAccessToken())?.token;
       if (!token) return;
 
+      const maskPaths = [
+        'plan',
+        'planStatus',
+        'subscriptionStatus',
+        'role',
+        'isOwner',
+        'lifetimeAccess',
+        'unlimitedQuota',
+        'planStartedAt',
+        'planExpiresAt',
+        'nextBillingDate',
+        'updatedAt',
+      ];
+      const toNullableTimestampField = (iso?: string | null) =>
+        iso ? { timestampValue: iso } : { nullValue: null };
+
+      const fields: Record<string, unknown> = {
+        plan: { stringValue: record.plan },
+        planStatus: { stringValue: record.planStatus },
+        subscriptionStatus: { stringValue: record.planStatus },
+        role: { stringValue: record.role },
+        isOwner: { booleanValue: record.isOwner },
+        lifetimeAccess: { booleanValue: record.lifetimeAccess },
+        unlimitedQuota: { booleanValue: record.unlimitedQuota },
+        planStartedAt: toNullableTimestampField(record.planStartedAt),
+        planExpiresAt: toNullableTimestampField(record.planExpiresAt),
+        nextBillingDate: toNullableTimestampField(record.nextBillingDate),
+        updatedAt: { timestampValue: record.updatedAt },
+      };
+
+      if (record.email?.trim()) {
+        maskPaths.push('email');
+        fields.email = { stringValue: record.email.trim() };
+      }
+      if (record.name?.trim()) {
+        maskPaths.push('name');
+        fields.name = { stringValue: record.name.trim() };
+      }
+
+      const maskQuery = maskPaths.map((p) => `updateMask.fieldPaths=${encodeURIComponent(p)}`).join('&');
       const url = buildFirestoreDocumentUrl(
         projectId,
         `users/${encodeURIComponent(record.uid)}`,
-        'updateMask.fieldPaths=plan&updateMask.fieldPaths=planStatus&updateMask.fieldPaths=subscriptionStatus&updateMask.fieldPaths=role&updateMask.fieldPaths=isOwner&updateMask.fieldPaths=lifetimeAccess&updateMask.fieldPaths=unlimitedQuota&updateMask.fieldPaths=email&updateMask.fieldPaths=name&updateMask.fieldPaths=planStartedAt&updateMask.fieldPaths=planExpiresAt&updateMask.fieldPaths=nextBillingDate&updateMask.fieldPaths=updatedAt'
+        maskQuery
       );
-
-      const toNullableTimestampField = (iso?: string | null) =>
-        iso ? { timestampValue: iso } : { nullValue: null };
 
       await fetchWithTimeout(url, {
         method: 'PATCH',
@@ -213,23 +364,7 @@ export class PagBankBillingService {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          fields: {
-            plan: { stringValue: record.plan },
-            planStatus: { stringValue: record.planStatus },
-            subscriptionStatus: { stringValue: record.planStatus },
-            role: { stringValue: record.role },
-            isOwner: { booleanValue: record.isOwner },
-            lifetimeAccess: { booleanValue: record.lifetimeAccess },
-            unlimitedQuota: { booleanValue: record.unlimitedQuota },
-            email: { stringValue: record.email || '' },
-            name: { stringValue: record.name || '' },
-            planStartedAt: toNullableTimestampField(record.planStartedAt),
-            planExpiresAt: toNullableTimestampField(record.planExpiresAt),
-            nextBillingDate: toNullableTimestampField(record.nextBillingDate),
-            updatedAt: { timestampValue: record.updatedAt },
-          },
-        }),
+        body: JSON.stringify({ fields }),
       }, 6000);
     } catch (err: unknown) {
       logNonFatalError('PagBankBillingService.persistFirestoreUser', err);
@@ -253,7 +388,7 @@ export class PagBankBillingService {
         unlimitedQuota: true,
         updatedAt: new Date().toISOString(),
       };
-      this.usersStore.set(uid, ownerRecord);
+      this.setUserStore(uid, ownerRecord);
       await this.persistFirestoreUser(ownerRecord);
       return ownerRecord;
     }
@@ -261,7 +396,20 @@ export class PagBankBillingService {
     const fromFirestore = await this.getFirestoreUser(uid);
     const existing = fromFirestore || this.usersStore.get(uid) || null;
     if (existing && existing.plan !== 'free') {
-      this.usersStore.set(uid, existing);
+      const mergedEmail = existing.email || profile?.email || undefined;
+      const mergedName = existing.name || profile?.name || undefined;
+      if (mergedEmail !== existing.email || mergedName !== existing.name) {
+        const enriched: UserPlanRecord = {
+          ...existing,
+          email: mergedEmail,
+          name: mergedName,
+          updatedAt: new Date().toISOString(),
+        };
+        this.setUserStore(uid, enriched);
+        await this.persistFirestoreUser(enriched);
+        return enriched;
+      }
+      this.setUserStore(uid, existing);
       return existing;
     }
 
@@ -291,7 +439,7 @@ export class PagBankBillingService {
           nextBillingDate: isEssentialMonthly ? thirtyDaysAheadIso : null,
           updatedAt: nowIso,
         };
-        this.usersStore.set(uid, activatedRecord);
+        this.setUserStore(uid, activatedRecord);
         await this.persistFirestoreUser(activatedRecord);
         this.emitter.emit(`user:${uid}`, activatedRecord);
         await this.completePaidActivation(pendingAct.tokenDocId || pendingAct.activationToken, uid).catch(
@@ -302,7 +450,20 @@ export class PagBankBillingService {
     }
 
     if (existing) {
-      this.usersStore.set(uid, existing);
+      const mergedEmail = existing.email || profile?.email || undefined;
+      const mergedName = existing.name || profile?.name || undefined;
+      if (mergedEmail !== existing.email || mergedName !== existing.name) {
+        const enriched: UserPlanRecord = {
+          ...existing,
+          email: mergedEmail,
+          name: mergedName,
+          updatedAt: new Date().toISOString(),
+        };
+        this.setUserStore(uid, enriched);
+        await this.persistFirestoreUser(enriched);
+        return enriched;
+      }
+      this.setUserStore(uid, existing);
       return existing;
     }
 
@@ -318,13 +479,18 @@ export class PagBankBillingService {
       unlimitedQuota: false,
       updatedAt: new Date().toISOString(),
     };
-    this.usersStore.set(uid, initial);
+    this.setUserStore(uid, initial);
     await this.persistFirestoreUser(initial);
     return initial;
   }
 
-  public async updateUserPlan(uid: string, plan: SubscriptionPlan, planStatus: UserPlanRecord['planStatus'] = 'active'): Promise<UserPlanRecord> {
-    const current = await this.getOrInitUserPlan(uid);
+  public async updateUserPlan(
+    uid: string,
+    plan: SubscriptionPlan,
+    planStatus: UserPlanRecord['planStatus'] = 'active',
+    profile?: { email?: string; name?: string }
+  ): Promise<UserPlanRecord> {
+    const current = await this.getOrInitUserPlan(uid, profile);
     const effectivePlan: SubscriptionPlan = current.isOwner ? 'pro_lifetime' : plan;
     const now = new Date();
     const nowIso = now.toISOString();
@@ -356,7 +522,7 @@ export class PagBankBillingService {
       nextBillingDate,
       updatedAt: nowIso,
     };
-    this.usersStore.set(uid, updated);
+    this.setUserStore(uid, updated);
     await this.persistFirestoreUser(updated);
     this.emitter.emit(`user:${uid}`, updated);
     return updated;
@@ -389,6 +555,17 @@ export class PagBankBillingService {
   }) {
     const planSpec = PAGBANK_PLAN_CATALOG[params.plan];
     const checkoutId = crypto.randomUUID();
+    if (!planSpec) {
+      return {
+        mode: 'pagbank_api_error' as const,
+        checkoutId,
+        referenceId: '',
+        plan: params.plan,
+        amountCents: 0,
+        checkoutUrl: null,
+        message: 'Plano selecionado inválido. Escolha Essencial Mensal ou Completo Vitalício.',
+      };
+    }
     const isAnonymous = !params.uid || params.uid === 'anon' || params.uid === 'guest';
     const refOwner = isAnonymous ? 'anon' : params.uid;
     const referenceId = `${refOwner}:${planSpec.id}:${checkoutId}`;
@@ -417,8 +594,17 @@ export class PagBankBillingService {
         : process.env.APP_URL || 'https://opensketch-e7eb1.web.app'
     ).replace(/\/+$/, '');
     const webhookUrlEnv = (process.env.PAGBANK_WEBHOOK_URL || '').trim();
+    const backendBaseEnv = (
+      process.env.BACKEND_URL ||
+      process.env.RENDER_EXTERNAL_URL ||
+      ''
+    )
+      .trim()
+      .replace(/\/+$/, '');
     const notificationUrl = webhookUrlEnv.startsWith('https://')
       ? webhookUrlEnv
+      : backendBaseEnv.startsWith('https://')
+      ? `${backendBaseEnv}/api/webhooks/pagbank`
       : `${publicHttpsBase}/api/webhooks/pagbank`;
 
     const rawName = String(params.customerName || '').trim();
@@ -426,6 +612,20 @@ export class PagBankBillingService {
     const rawEmail = String(params.customerEmail || '').trim().toLowerCase();
     const safeCustomerEmail = (rawEmail.includes('@') ? rawEmail : 'pagamentos@opensketch.app').slice(0, 120);
     const rawTaxDigits = String(params.customerTaxId || '').replace(/\D/g, '');
+    if (
+      (rawTaxDigits.length > 0 && rawTaxDigits.length !== 11 && rawTaxDigits.length !== 14) ||
+      (!isSandbox && pagbankToken && !PagBankBillingService.isValidCpfOrCnpjDigits(rawTaxDigits))
+    ) {
+      return {
+        mode: 'pagbank_api_error' as const,
+        checkoutId,
+        referenceId,
+        plan: planSpec.id,
+        amountCents: planSpec.amountCents,
+        checkoutUrl: null,
+        message: 'CPF ou CNPJ inválido para o PagBank. Verifique os dígitos informados e tente novamente.',
+      };
+    }
     const safeTaxId = rawTaxDigits.length === 11 || rawTaxDigits.length === 14 ? rawTaxDigits : '12345678909';
 
     let phoneDigits = String(params.customerPhone || '').replace(/\D/g, '');
@@ -625,6 +825,15 @@ export class PagBankBillingService {
               }
             }
 
+            let cardStatusMessage: string | undefined;
+            if (normalizedChargeStatus === 'DECLINED' || normalizedChargeStatus === 'CANCELED') {
+              cardStatusMessage =
+                'Pagamento não autorizado pela operadora do cartão. Verifique os dados, limite ou tente via PIX.';
+            } else if (normalizedChargeStatus === 'IN_ANALYSIS' || normalizedChargeStatus === 'WAITING' || normalizedChargeStatus === 'AUTHORIZED') {
+              cardStatusMessage =
+                'Cobrança em processamento pelo PagBank. Assim que for confirmada, seu acesso será liberado automaticamente.';
+            }
+
             return {
               mode: 'pagbank_card' as const,
               checkoutId: data?.id || checkoutId,
@@ -632,6 +841,7 @@ export class PagBankBillingService {
               chargeId: charge?.id || null,
               chargeStatus: chargeStatusRaw,
               activated,
+              ...(cardStatusMessage ? { message: cardStatusMessage } : {}),
               ...(activationToken ? { activationToken } : {}),
               ...(updatedUserPlan ? { userPlan: updatedUserPlan } : {}),
               referenceId,
@@ -682,6 +892,19 @@ export class PagBankBillingService {
             rootQrCode?.expiration_date ||
             pixExpirationIso;
 
+          const resolvedQrUrl = qrPngLink || qrBase64Link || qrGenericLink || null;
+          if (!pixCopyPaste && !resolvedQrUrl) {
+            return {
+              mode: 'pagbank_api_error' as const,
+              checkoutId,
+              referenceId,
+              plan: planSpec.id,
+              amountCents: planSpec.amountCents,
+              checkoutUrl: null,
+              message: 'O PagBank não retornou o código PIX para este pedido. Tente novamente em instantes.',
+            };
+          }
+
           return {
             mode: 'pagbank_pix' as const,
             checkoutId: data?.id || checkoutId,
@@ -692,7 +915,7 @@ export class PagBankBillingService {
             amountCents: planSpec.amountCents,
             checkoutUrl: null,
             pixCopyPaste,
-            pixQrCodeUrl: qrPngLink || qrBase64Link || qrGenericLink || null,
+            pixQrCodeUrl: resolvedQrUrl,
             pixExpiresAt,
           };
         } else {
@@ -732,6 +955,15 @@ export class PagBankBillingService {
         }
       } catch (err: unknown) {
         logNonFatalError('PagBankBillingService.createCheckout', err);
+        return {
+          mode: 'pagbank_api_error' as const,
+          checkoutId,
+          referenceId,
+          plan: planSpec.id,
+          amountCents: planSpec.amountCents,
+          checkoutUrl: null,
+          message: 'Falha de comunicação ou tempo esgotado ao conectar com o PagBank. Tente novamente em instantes.',
+        };
       }
     }
 
@@ -833,7 +1065,7 @@ export class PagBankBillingService {
       status: 'pending_signup',
       paidAt: new Date().toISOString(),
     };
-    this.paidActivationsStore.set(tokenHash, record);
+    this.setPaidActivationStore(tokenHash, record);
 
     const projectId = getFirestoreProjectId();
     if (projectId) {
@@ -892,57 +1124,58 @@ export class PagBankBillingService {
   private async findPendingPaidActivationByEmail(normalizedEmail: string): Promise<PaidActivationRecord | null> {
     if (!normalizedEmail) return null;
 
+    const projectId = getFirestoreProjectId();
+    if (projectId) {
+      try {
+        const client = await this.googleAuth.getClient();
+        const authToken = (await client.getAccessToken())?.token;
+        if (authToken) {
+          const qUrl = buildFirestoreRunQueryUrl(projectId);
+          const qRes = await fetchWithTimeout(
+            qUrl,
+            {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${authToken}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                structuredQuery: {
+                  from: [{ collectionId: 'paid_activations' }],
+                  where: {
+                    fieldFilter: {
+                      field: { fieldPath: 'email' },
+                      op: 'EQUAL',
+                      value: { stringValue: normalizedEmail },
+                    },
+                  },
+                  limit: 10,
+                },
+              }),
+            },
+            6000
+          );
+          if (qRes.ok) {
+            const rows = (await qRes.json()) as Array<{ document?: FirestoreDoc }>;
+            for (const row of rows || []) {
+              const parsed = this.parseFirestoreActivationDoc(row?.document);
+              if (parsed) {
+                const cacheKey = parsed.tokenDocId || parsed.activationToken;
+                if (cacheKey) this.setPaidActivationStore(cacheKey, parsed);
+                if (parsed.status === 'pending_signup') {
+                  return parsed;
+                }
+              }
+            }
+            return null;
+          }
+        }
+      } catch (err: unknown) {
+        logNonFatalError('PagBankBillingService.findPendingPaidActivationByEmail', err);
+      }
+    }
+
     for (const act of this.paidActivationsStore.values()) {
       if (act.email === normalizedEmail && act.status === 'pending_signup') {
         return act;
       }
-    }
-
-    const projectId = getFirestoreProjectId();
-    if (!projectId) return null;
-
-    try {
-      const client = await this.googleAuth.getClient();
-      const authToken = (await client.getAccessToken())?.token;
-      if (!authToken) return null;
-
-      const qUrl = buildFirestoreRunQueryUrl(projectId);
-      const qRes = await fetchWithTimeout(
-        qUrl,
-        {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${authToken}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            structuredQuery: {
-              from: [{ collectionId: 'paid_activations' }],
-              where: {
-                fieldFilter: {
-                  field: { fieldPath: 'email' },
-                  op: 'EQUAL',
-                  value: { stringValue: normalizedEmail },
-                },
-              },
-              limit: 10,
-            },
-          }),
-        },
-        6000
-      );
-      if (qRes.ok) {
-        const rows = (await qRes.json()) as Array<{ document?: FirestoreDoc }>;
-        for (const row of rows || []) {
-          const parsed = this.parseFirestoreActivationDoc(row?.document);
-          if (parsed) {
-            const cacheKey = parsed.tokenDocId || parsed.activationToken;
-            if (cacheKey) this.paidActivationsStore.set(cacheKey, parsed);
-            if (parsed.status === 'pending_signup') {
-              return parsed;
-            }
-          }
-        }
-      }
-    } catch (err: unknown) {
-      logNonFatalError('PagBankBillingService.findPendingPaidActivationByEmail', err);
     }
 
     return null;
@@ -956,26 +1189,34 @@ export class PagBankBillingService {
     const cleanRef = (params.ref || '').trim();
     const isSha256Hex = /^[a-f0-9]{64}$/i.test(cleanToken);
     const tokenHash = cleanToken ? hashTokenSha256(cleanToken) : '';
-
-    if (tokenHash && this.paidActivationsStore.has(tokenHash)) {
-      return this.paidActivationsStore.get(tokenHash)!;
-    }
-    if (cleanToken && this.paidActivationsStore.has(cleanToken)) {
-      return this.paidActivationsStore.get(cleanToken)!;
-    }
-    if (cleanRef) {
-      for (const item of this.paidActivationsStore.values()) {
-        if (item.referenceId === cleanRef) return item;
-      }
-    }
-
     const projectId = getFirestoreProjectId();
-    if (!projectId) return null;
+
+    const getCachedMemoryHit = (): PaidActivationRecord | null => {
+      if (tokenHash && this.paidActivationsStore.has(tokenHash)) {
+        return this.paidActivationsStore.get(tokenHash)!;
+      }
+      if (cleanToken && this.paidActivationsStore.has(cleanToken)) {
+        return this.paidActivationsStore.get(cleanToken)!;
+      }
+      if (cleanRef) {
+        for (const item of this.paidActivationsStore.values()) {
+          if (item.referenceId === cleanRef) return item;
+        }
+      }
+      return null;
+    };
+
+    const memoryHit = getCachedMemoryHit();
+    if (memoryHit && (!projectId || memoryHit.status === 'completed')) {
+      return memoryHit;
+    }
+
+    if (!projectId) return memoryHit;
 
     try {
       const client = await this.googleAuth.getClient();
       const authToken = (await client.getAccessToken())?.token;
-      if (!authToken) return null;
+      if (!authToken) return memoryHit;
 
       const candidateDocIds = Array.from(
         new Set([tokenHash, isSha256Hex ? cleanToken.toLowerCase() : ''].filter(Boolean))
@@ -989,8 +1230,12 @@ export class PagBankBillingService {
         if (res.ok) {
           const parsed = this.parseFirestoreActivationDoc((await res.json()) as FirestoreDoc);
           if (parsed) {
-            const hydrated = { ...parsed, activationToken: cleanToken, tokenDocId: docId };
-            this.paidActivationsStore.set(docId, hydrated);
+            const hydrated = {
+              ...parsed,
+              activationToken: cleanToken || parsed.activationToken,
+              tokenDocId: docId,
+            };
+            this.setPaidActivationStore(docId, hydrated);
             return hydrated;
           }
         }
@@ -1023,7 +1268,8 @@ export class PagBankBillingService {
           const rows = (await qRes.json()) as Array<{ document?: FirestoreDoc }>;
           const parsed = this.parseFirestoreActivationDoc(rows?.[0]?.document);
           if (parsed) {
-            this.paidActivationsStore.set(parsed.activationToken, parsed);
+            const cacheKey = parsed.tokenDocId || parsed.activationToken;
+            this.setPaidActivationStore(cacheKey, parsed);
             return parsed;
           }
         }
@@ -1032,12 +1278,15 @@ export class PagBankBillingService {
       logNonFatalError('PagBankBillingService.getPaidActivation', err);
     }
 
-    return null;
+    return memoryHit;
   }
 
   public async completePaidActivation(activationToken: string, completedUid: string): Promise<PaidActivationRecord | null> {
     const existing = await this.getPaidActivation({ token: activationToken });
     if (!existing) return null;
+    if (existing.status === 'completed') {
+      return existing;
+    }
 
     const cleanToken = activationToken.trim();
     const tokenHash =
@@ -1051,7 +1300,7 @@ export class PagBankBillingService {
       completedUid,
       completedAt,
     };
-    this.paidActivationsStore.set(tokenHash, updated);
+    this.setPaidActivationStore(tokenHash, updated);
 
     const projectId = getFirestoreProjectId();
     if (projectId) {

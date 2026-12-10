@@ -21,7 +21,7 @@ export const CATEGORY_PERSONA_MAP: Record<
   { displayName: string; badge: string; label: string; emoji: string }
 > = {
   sales: { displayName: 'Lana', badge: 'Lana • Vendas', label: 'Vendas', emoji: '💼' },
-  marketing: { displayName: 'Chloe', badge: 'Chloe • Marketing', label: 'Marketing', emoji: '📣' },
+  marketing: { displayName: 'Clowe', badge: 'Clowe • Marketing', label: 'Marketing', emoji: '📣' },
   'paid-media': { displayName: 'Lois', badge: 'Lois • Anúncios', label: 'Anúncios', emoji: '🎯' },
   finance: { displayName: 'Mike', badge: 'Mike • Finanças', label: 'Finanças', emoji: '💰' },
   strategy: { displayName: 'Lex', badge: 'Lex • Estratégia', label: 'Estratégia', emoji: '♟️' },
@@ -117,7 +117,7 @@ export function loadAgencyAgents(): AgencyAgentDefinition[] {
     const entries = fs.readdirSync(catDir, { withFileTypes: true });
     for (const entry of entries) {
       if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
-      if (entry.name === 'QUICKSTART.md') continue;
+      if (entry.name === 'QUICKSTART.md' || entry.name === 'EXECUTIVE-BRIEF.md') continue;
 
       const fullPath = path.join(catDir, entry.name);
       const raw = fs.readFileSync(fullPath, 'utf8');
@@ -146,7 +146,9 @@ export function loadAgencyAgents(): AgencyAgentDefinition[] {
     }
   }
 
-  cachedAgents = loaded;
+  if (loaded.length > 0) {
+    cachedAgents = loaded;
+  }
   return loaded;
 }
 
@@ -258,7 +260,7 @@ function pickBestAgentInCategory(
   for (const agent of pool) {
     const haystack = normalizeText(`${agent.name} ${agent.description}`);
     let score = 0;
-    for (const word of normPrompt.split(/\s+/)) {
+    for (const word of normPrompt.split(/[^a-z0-9]+/)) {
       if (word.length >= 4 && haystack.includes(word)) {
         score += 2;
       }

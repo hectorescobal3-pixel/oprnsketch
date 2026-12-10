@@ -1,5 +1,5 @@
 import { deleteDoc, doc, getDoc, onSnapshot, setDoc } from 'firebase/firestore';
-import { getCurrentFirebaseIdToken, getFirebaseAuthClient, getFirebaseFirestoreDb } from './firebase-client';
+import { getCurrentFirebaseIdToken, getFirebaseAuthClient, getFirebaseFirestoreDb, signOutFirebase } from './firebase-client';
 import { clearByokGeminiKey } from './byok-key-store';
 import { logClientWarning } from '../utils/safe-log';
 
@@ -132,10 +132,17 @@ export function applyAuthenticatedPlanState(data: Partial<UserPlanDocument> & { 
     isMasterOwnerEmail(data?.email) ||
     isMasterOwnerEmail(authEmail);
   const rawPlan = normalizeSubscriptionPlan(data?.plan);
+  const planStatus: PlanStatus =
+    data?.planStatus === 'pending' || data?.planStatus === 'canceled' ? data.planStatus : 'active';
+  const isActiveStatus = planStatus === 'active';
   const lifetimeAccess = isOwner || Boolean(data?.lifetimeAccess) || rawPlan === 'pro_lifetime';
-  const isActiveStatus = (data?.planStatus || 'active') === 'active';
-  const resolvedPlan: SubscriptionPlan =
-    isOwner || (lifetimeAccess && isActiveStatus) ? 'pro_lifetime' : rawPlan;
+  const resolvedPlan: SubscriptionPlan = isOwner
+    ? 'pro_lifetime'
+    : !isActiveStatus
+    ? 'free'
+    : lifetimeAccess
+    ? 'pro_lifetime'
+    : rawPlan;
   const unlimitedQuota = isOwner || Boolean(data?.unlimitedQuota);
 
   activeIsOwner = isOwner;
@@ -148,11 +155,15 @@ export function applyAuthenticatedPlanState(data: Partial<UserPlanDocument> & { 
     role: isOwner ? 'owner' : (data?.role || 'user'),
     isOwner,
     plan: resolvedPlan,
-    planStatus: data?.planStatus || 'active',
+    planStatus,
     lifetimeAccess,
     unlimitedQuota,
     updatedAt: data?.updatedAt || new Date().toISOString(),
   };
+
+  if (normalizedDoc.uid && normalizedDoc.uid !== 'owner') {
+    recentPlanInitCache.set(normalizedDoc.uid, { ts: Date.now(), doc: normalizedDoc });
+  }
 
   try {
     if (isOwner) {
@@ -232,6 +243,7 @@ export async function initDefaultFreeUserPlan(user: {
   }
 
   const runInit = async (): Promise<UserPlanDocument> => {
+    let backendConfirmedDoc: UserPlanDocument | null = null;
     // 1. Consulta sempre o backend autenticado primeiro (valida JWT do Firebase e OWNER_MASTER_EMAIL no servidor)
     try {
       const idToken = await getCurrentFirebaseIdToken();
@@ -247,6 +259,7 @@ export async function initDefaultFreeUserPlan(user: {
       if (res.ok) {
         const data = (await res.json()) as UserPlanDocument;
         const applied = applyAuthenticatedPlanState({ ...data, uid: data.uid || uid });
+        backendConfirmedDoc = applied;
         if (applied.plan !== 'free' || applied.isOwner) {
           return applied;
         }
@@ -327,6 +340,10 @@ export async function initDefaultFreeUserPlan(user: {
     } catch (err: unknown) {
       logClientWarning('userPlan.fallback_10491', err);
     }
+  }
+
+  if (backendConfirmedDoc) {
+    return backendConfirmedDoc;
   }
 
   const cachedPlan = getCachedPlanForUid(uid);
@@ -416,6 +433,7 @@ export function subscribeUserPlanRealtime(
     .catch((err: unknown) => logClientWarning('userPlan.migratePending', err));
 
   const db = getFirestoreDb();
+  let isMigratingPending = false;
 
   const migratePendingToUserDoc = async (pendingData: {
     plan?: string;
@@ -425,7 +443,8 @@ export function subscribeUserPlanRealtime(
     planExpiresAt?: string | null;
     nextBillingDate?: string | null;
   }, pendingEmail: string) => {
-    if (!db || !resolvedUid || !pendingData?.plan || pendingData.plan === 'free') return;
+    if (!db || !resolvedUid || !pendingData?.plan || pendingData.plan === 'free' || isMigratingPending) return;
+    isMigratingPending = true;
     const plan = normalizeSubscriptionPlan(pendingData.plan);
     const nowIso = new Date().toISOString();
     const migratedDoc: UserPlanDocument & {
@@ -454,6 +473,8 @@ export function subscribeUserPlanRealtime(
       await deleteDoc(doc(db, 'pending_subscriptions', pendingEmail));
     } catch (err: unknown) {
       logClientWarning('userPlan.fallback_14352', err);
+    } finally {
+      isMigratingPending = false;
     }
   };
 
@@ -501,50 +522,48 @@ export function subscribeUserPlanRealtime(
 
   if (typeof window !== 'undefined' && typeof fetch !== 'undefined') {
     const apiBase = getApiBaseUrl();
-    if (apiBase) {
-      const streamAbort = new AbortController();
-      cleanups.push(() => streamAbort.abort());
-      void (async () => {
-        try {
-          const idToken = await getCurrentFirebaseIdToken();
-          const res = await fetch(`${apiBase}/api/users/me/stream`, {
-            method: 'GET',
-            headers: {
-              Accept: 'text/event-stream',
-              ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
-            },
-            credentials: 'include',
-            signal: streamAbort.signal,
-          });
-          if (!res.ok || !res.body) return;
-          const reader = res.body.getReader();
-          const decoder = new TextDecoder('utf-8');
-          let buffer = '';
-          while (!streamAbort.signal.aborted) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            buffer += decoder.decode(value, { stream: true });
-            const lines = buffer.split(/\r?\n/);
-            buffer = lines.pop() || '';
-            for (const line of lines) {
-              if (!line.startsWith('data:')) continue;
-              const jsonStr = line.slice(5).trim();
-              if (!jsonStr) continue;
-              try {
-                const parsed = JSON.parse(jsonStr) as UserPlanDocument;
-                if (parsed && parsed.plan) {
-                  applyAuthenticatedPlanState({ ...parsed, uid: parsed.uid || resolvedUid });
-                }
-              } catch (err: unknown) {
-      logClientWarning('userPlan.fallback_17531', err);
-    }
+    const streamAbort = new AbortController();
+    cleanups.push(() => streamAbort.abort());
+    void (async () => {
+      try {
+        const idToken = await getCurrentFirebaseIdToken();
+        const res = await fetch(`${apiBase}/api/users/me/stream`, {
+          method: 'GET',
+          headers: {
+            Accept: 'text/event-stream',
+            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+          },
+          credentials: 'include',
+          signal: streamAbort.signal,
+        });
+        if (!res.ok || !res.body) return;
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        let buffer = '';
+        while (!streamAbort.signal.aborted) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split(/\r?\n/);
+          buffer = lines.pop() || '';
+          for (const line of lines) {
+            if (!line.startsWith('data:')) continue;
+            const jsonStr = line.slice(5).trim();
+            if (!jsonStr) continue;
+            try {
+              const parsed = JSON.parse(jsonStr) as UserPlanDocument;
+              if (parsed && parsed.plan) {
+                applyAuthenticatedPlanState({ ...parsed, uid: parsed.uid || resolvedUid });
+              }
+            } catch (err: unknown) {
+              logClientWarning('userPlan.fallback_17531', err);
             }
           }
-        } catch (err: unknown) {
-      logClientWarning('userPlan.fallback_17642', err);
-    }
-      })();
-    }
+        }
+      } catch (err: unknown) {
+        logClientWarning('userPlan.fallback_17642', err);
+      }
+    })();
   }
 
   return () => {
@@ -588,29 +607,42 @@ export async function createPagBankCheckout(
   const idToken = await getCurrentFirebaseIdToken();
   const apiBase = getApiBaseUrl();
   const cleanCpf = options?.cpf ? options.cpf.replace(/\D/g, '') : undefined;
-  const res = await fetch(`${apiBase}/api/payments/create-checkout`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
-    },
-    credentials: 'include',
-    body: JSON.stringify({
-      plan,
-      name: name || options?.name || authUser?.displayName || undefined,
-      uid: authUser?.uid || undefined,
-      email: options?.email || authUser?.email || undefined,
-      cpf: cleanCpf || undefined,
-      paymentMethod: options?.paymentMethod || 'PIX',
-      ...(options?.paymentMethod === 'CREDIT_CARD'
-        ? {
-            encryptedCard: options.encryptedCard,
-            cardHolderName: options.cardHolderName,
-            installments: options.installments || 1,
-          }
-        : {}),
-    }),
-  });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 20000);
+  let res: Response;
+  try {
+    res = await fetch(`${apiBase}/api/payments/create-checkout`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+      },
+      credentials: 'include',
+      signal: controller.signal,
+      body: JSON.stringify({
+        plan,
+        name: name || options?.name || authUser?.displayName || undefined,
+        uid: authUser?.uid || undefined,
+        email: options?.email || authUser?.email || undefined,
+        cpf: cleanCpf || undefined,
+        paymentMethod: options?.paymentMethod || 'PIX',
+        ...(options?.paymentMethod === 'CREDIT_CARD'
+          ? {
+              encryptedCard: options.encryptedCard,
+              cardHolderName: options.cardHolderName,
+              installments: options.installments || 1,
+            }
+          : {}),
+      }),
+    });
+  } catch (err: unknown) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('Tempo esgotado ao conectar com o servidor de pagamentos. Tente novamente.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeout);
+  }
 
   if (!res.ok) {
     let errMsg = 'Não foi possível iniciar o checkout PagBank.';
@@ -670,24 +702,37 @@ export async function createAnonymousPagBankCheckout(
 }> {
   const apiBase = getApiBaseUrl();
   const cleanCpf = options?.cpf ? options.cpf.replace(/\D/g, '') : undefined;
-  const res = await fetch(`${apiBase}/api/payments/checkout`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      plan,
-      email: options?.email?.trim().toLowerCase() || undefined,
-      name: options?.name?.trim() || undefined,
-      cpf: cleanCpf || undefined,
-      paymentMethod: options?.paymentMethod || 'PIX',
-      ...(options?.paymentMethod === 'CREDIT_CARD'
-        ? {
-            encryptedCard: options.encryptedCard,
-            cardHolderName: options.cardHolderName,
-            installments: options.installments || 1,
-          }
-        : {}),
-    }),
-  });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 20000);
+  let res: Response;
+  try {
+    res = await fetch(`${apiBase}/api/payments/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        plan,
+        email: options?.email?.trim().toLowerCase() || undefined,
+        name: options?.name?.trim() || undefined,
+        cpf: cleanCpf || undefined,
+        paymentMethod: options?.paymentMethod || 'PIX',
+        ...(options?.paymentMethod === 'CREDIT_CARD'
+          ? {
+              encryptedCard: options.encryptedCard,
+              cardHolderName: options.cardHolderName,
+              installments: options.installments || 1,
+            }
+          : {}),
+      }),
+    });
+  } catch (err: unknown) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('Tempo esgotado ao conectar com o PagBank. Tente novamente em instantes.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeout);
+  }
 
   if (!res.ok) {
     let errMsg = 'Não foi possível iniciar o checkout PagBank.';
@@ -718,20 +763,42 @@ export async function validatePaidActivation(params: {
   plan?: 'essential_monthly' | 'pro_lifetime';
   message?: string;
 }> {
-  const apiBase = getApiBaseUrl();
-  const qs = new URLSearchParams();
-  if (params.token) qs.set('token', params.token);
-  if (params.ref) qs.set('ref', params.ref);
-  const res = await fetch(`${apiBase}/api/payments/activation-status?${qs.toString()}`);
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
+  if (!params.token?.trim() && !params.ref?.trim()) {
     return {
       valid: false,
-      status: data?.status,
-      message: data?.message || 'Link de ativação inválido ou expirado.',
+      status: 'not_found',
+      message: 'Token ou referência de ativação não informada.',
     };
   }
-  return data;
+  const apiBase = getApiBaseUrl();
+  const qs = new URLSearchParams();
+  if (params.token) qs.set('token', params.token.trim());
+  if (params.ref) qs.set('ref', params.ref.trim());
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
+  try {
+    const res = await fetch(`${apiBase}/api/payments/activation-status?${qs.toString()}`, {
+      signal: controller.signal,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        valid: false,
+        status: data?.status,
+        message: data?.message || 'Link de ativação inválido ou expirado.',
+      };
+    }
+    return data;
+  } catch (err: unknown) {
+    logClientWarning('userPlan.validatePaidActivation', err);
+    return {
+      valid: false,
+      status: 'not_found',
+      message: 'Não foi possível consultar o status da ativação agora. Tente novamente.',
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 export async function completePaidActivation(params: {
@@ -761,4 +828,28 @@ export async function completePaidActivation(params: {
     throw new Error(data?.message || 'Não foi possível vincular seu plano pago à nova conta.');
   }
   return applyAuthenticatedPlanState(data.userPlan);
+}
+
+/**
+ * Encerra e exclui definitivamente a conta autenticada no backend (Postgres + Firestore + Firebase Auth)
+ * e limpa o estado local/sessão Firebase.
+ */
+export async function terminateCurrentUserAccount(uid?: string | null): Promise<void> {
+  const resolvedUid = uid || getFirebaseAuthClient()?.currentUser?.uid || null;
+  try {
+    const idToken = await getCurrentFirebaseIdToken();
+    const res = await fetch(`${getApiBaseUrl()}/api/users/me`, {
+      method: 'DELETE',
+      headers: idToken ? { Authorization: `Bearer ${idToken}` } : {},
+      credentials: 'include',
+    });
+    if (!res.ok && res.status !== 401 && res.status !== 404) {
+      logClientWarning('userPlan.terminateAccountHttp', `HTTP ${res.status}`);
+    }
+  } catch (err: unknown) {
+    logClientWarning('userPlan.terminateCurrentUserAccount', err);
+  }
+  clearCachedOwnerState();
+  clearCachedPlanForUid(resolvedUid);
+  await signOutFirebase().catch((err: unknown) => logClientWarning('userPlan.terminateSignOut', err));
 }

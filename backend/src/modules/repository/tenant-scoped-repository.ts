@@ -233,9 +233,22 @@ export class TenantScopedRepository {
 
       fields.push(`updated_at = CURRENT_TIMESTAMP`);
       values.push(clientId);
+      const idIdx = idx++;
+      values.push(context.contextScope === 'PERSONAL' ? context.userId : context.organizationId);
+      const ownerIdx = idx++;
 
-      const query = `UPDATE clients SET ${fields.join(', ')} WHERE id = $${idx} RETURNING *`;
+      const ownershipWhere =
+        context.contextScope === 'PERSONAL'
+          ? `id = $${idIdx} AND user_id = $${ownerIdx} AND context_scope = 'PERSONAL' AND organization_id IS NULL`
+          : `id = $${idIdx} AND organization_id = $${ownerIdx} AND context_scope = 'CORPORATE'`;
+
+      const query = `UPDATE clients SET ${fields.join(', ')} WHERE ${ownershipWhere} RETURNING *`;
       const result = await client.query(query, values);
+      if (result.rows.length === 0) {
+        throw new IdorViolationError(
+          `Attempted unauthorized update to client "${clientId}" outside active tenant scope.`
+        );
+      }
       return this.mapClientRow(result.rows[0]);
     });
   }

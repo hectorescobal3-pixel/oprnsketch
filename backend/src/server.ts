@@ -12,7 +12,9 @@ import Redis from 'ioredis';
 import { Pool } from 'pg';
 import { AuthGuard, AuthenticatedFastifyRequest, AuthenticatedUserSession, isMasterOwnerSession } from './security/auth-guard';
 import { logNonFatalError } from './security/safe-log';
-import { getFirestoreProjectId } from './security/firestore-rest-client';
+import { getFirestoreDocumentsBaseUrl, getFirestoreProjectId } from './security/firestore-rest-client';
+import { createFirestoreGoogleAuth } from './security/google-auth-helper';
+import { fetchWithTimeout } from './security/fetch-with-timeout';
 import { CookieSecurityManager, SESSION_COOKIE_NAME } from './security/cookie-manager';
 import { DistributedRateLimiter } from './security/rate-limiter';
 import { TenantContextRunner, RequestTenantContext } from './security/tenant-context';
@@ -37,6 +39,7 @@ import {
   aiProspectionBodySchema,
   userInitBodySchema,
   checkoutBodySchema,
+  activationStatusQuerySchema,
   completeActivationBodySchema,
 } from './security/route-schemas';
 import {
@@ -302,6 +305,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
   const rateLimiter = new DistributedRateLimiter(redis);
   const aiQuotaGuard = new AiQuotaGuard(redis);
   const pagBankService = new PagBankBillingService();
+  const firestoreAuth = createFirestoreGoogleAuth();
   const tenantRunner = new TenantContextRunner(pool);
   const repository = new TenantScopedRepository(tenantRunner);
 
@@ -478,7 +482,10 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
       try {
         const sessionRaw = await redis.get(`sess:${hashTokenSha256(sessionId)}`);
         if (sessionRaw) {
-          resolvedSession = JSON.parse(sessionRaw) as AuthenticatedUserSession;
+          const parsed = JSON.parse(sessionRaw) as AuthenticatedUserSession;
+          if (parsed && typeof parsed === 'object' && typeof parsed.userId === 'string' && parsed.userId) {
+            resolvedSession = parsed;
+          }
         }
       } catch (err: unknown) {
         logNonFatalError('Server.requireAuth.redisSession', err);
@@ -554,7 +561,10 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
     }
 
     // Validação estrita contra Tenant Hopping / IDOR
-    const clientScopeHeader = req.headers['x-workspace-context'] as string | undefined;
+    const rawScopeHeader = req.headers['x-workspace-context'];
+    const clientScopeHeader = Array.isArray(rawScopeHeader)
+      ? rawScopeHeader[0]
+      : rawScopeHeader;
     if (clientScopeHeader && clientScopeHeader !== 'personal' && clientScopeHeader !== 'corporate') {
       const normalizedHeader = String(clientScopeHeader).trim();
       const allowedList = Array.isArray(resolvedSession.allowedOrgIds)
@@ -571,7 +581,11 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
       resolvedSession.scope = 'CORPORATE';
       resolvedSession.activeOrgId = normalizedHeader;
     } else if (clientScopeHeader === 'corporate') {
+      const allowedList = Array.isArray(resolvedSession.allowedOrgIds) ? resolvedSession.allowedOrgIds : [];
       resolvedSession.scope = 'CORPORATE';
+      if (!resolvedSession.activeOrgId || !allowedList.includes(resolvedSession.activeOrgId)) {
+        resolvedSession.activeOrgId = null;
+      }
     } else {
       resolvedSession.scope = 'PERSONAL';
       resolvedSession.activeOrgId = null;
@@ -664,12 +678,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
       CookieSecurityManager.setSessionCookie(reply, sessionId, { isProduction: isProd });
 
       return reply.send({
-        user: {
-          id: session.userId,
-          email: session.email,
-          scope: session.scope,
-          organizationId: session.activeOrgId,
-        },
+        user: toSessionUserDTO(session),
       });
     } catch (err: unknown) {
       logNonFatalError('Server.authGoogle.verifyIdToken', err);
@@ -679,10 +688,18 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
 
   app.get('/api/auth/session', { preHandler: [authGuard.authenticate.bind(authGuard)] }, async (req, reply) => {
     const user = (req as AuthenticatedFastifyRequest).userSession!;
+    const allowed = await enforceRateLimit('auth_session', user.userId, 120, 60);
+    if (!allowed) {
+      return reply.status(429).send({ error: 'RATE_LIMIT_EXCEEDED', message: 'Limite de requisições excedido.' });
+    }
     return reply.send({ user: toSessionUserDTO(user) });
   });
 
   app.post('/api/auth/logout', async (req, reply) => {
+    const allowed = await enforceRateLimit('auth_logout', req.ip || 'anon', 30, 60);
+    if (!allowed) {
+      return reply.status(429).send({ error: 'RATE_LIMIT_EXCEEDED', message: 'Limite de requisições excedido.' });
+    }
     const rawCookie = req.cookies[SESSION_COOKIE_NAME];
     if (rawCookie) {
       const unsigned = req.unsignCookie(rawCookie);
@@ -698,14 +715,31 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
   // CLIENTS API (Strictly Tenant-Scoped & Anti-IDOR Protected)
   // ============================================================================
 
+  const isSafeAdImageUrl = (url?: string): boolean => {
+    if (!url) return true;
+    const trimmed = url.trim();
+    if (!trimmed) return true;
+    if (/[\r\n\0]/.test(trimmed)) return false;
+    if (/^https:\/\//i.test(trimmed)) return true;
+    return /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed);
+  };
+
   app.get('/api/clients', { preHandler: [authGuard.authenticate.bind(authGuard)] }, async (req, reply) => {
     const context = extractContext(req);
+    const allowed = await enforceRateLimit('clients_api', context.userId, 120, 60);
+    if (!allowed) {
+      return reply.status(429).send({ error: 'RATE_LIMIT_EXCEEDED', message: 'Limite de requisições excedido.' });
+    }
     const clients = await repository.listClients(context);
     return reply.send({ clients: clients.map(toClientDTO) });
   });
 
   app.post('/api/clients', { schema: { body: createClientBodySchema }, preHandler: [authGuard.authenticate.bind(authGuard)] }, async (req, reply) => {
     const context = extractContext(req);
+    const allowed = await enforceRateLimit('clients_api', context.userId, 120, 60);
+    if (!allowed) {
+      return reply.status(429).send({ error: 'RATE_LIMIT_EXCEEDED', message: 'Limite de requisições excedido.' });
+    }
     const body = (req.body as {
       name?: string;
       phone?: string;
@@ -724,6 +758,10 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
     }
 
     PromptSanitizer.validateSafeInput(body.name);
+    PromptSanitizer.validateSafeInput(body.email);
+    if (body.phone) PromptSanitizer.validateSafeInput(body.phone);
+    if (body.segment) PromptSanitizer.validateSafeInput(body.segment);
+    if (body.documentTaxId) PromptSanitizer.validateSafeInput(body.documentTaxId);
     PromptSanitizer.validateSafeInput(body.notes || '');
 
     const client = await repository.createClient(context, {
@@ -744,6 +782,10 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
 
   app.put('/api/clients/:id', { schema: { params: idParamSchema, body: updateClientBodySchema }, preHandler: [authGuard.authenticate.bind(authGuard)] }, async (req, reply) => {
     const context = extractContext(req);
+    const allowed = await enforceRateLimit('clients_api', context.userId, 120, 60);
+    if (!allowed) {
+      return reply.status(429).send({ error: 'RATE_LIMIT_EXCEEDED', message: 'Limite de requisições excedido.' });
+    }
     const { id } = req.params as { id: string };
     const body = (req.body as {
       name?: string;
@@ -755,6 +797,9 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
     }) || {};
 
     if (body.name) PromptSanitizer.validateSafeInput(body.name);
+    if (body.email) PromptSanitizer.validateSafeInput(body.email);
+    if (body.phone) PromptSanitizer.validateSafeInput(body.phone);
+    if (body.segment) PromptSanitizer.validateSafeInput(body.segment);
     if (body.notes) PromptSanitizer.validateSafeInput(body.notes);
 
     const updated = await repository.updateClient(context, id, body);
@@ -763,6 +808,10 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
 
   app.delete('/api/clients/:id', { schema: { params: idParamSchema }, preHandler: [authGuard.authenticate.bind(authGuard)] }, async (req, reply) => {
     const context = extractContext(req);
+    const allowed = await enforceRateLimit('clients_api', context.userId, 120, 60);
+    if (!allowed) {
+      return reply.status(429).send({ error: 'RATE_LIMIT_EXCEEDED', message: 'Limite de requisições excedido.' });
+    }
     const { id } = req.params as { id: string };
     const success = await repository.deleteClient(context, id);
     return reply.send({ success });
@@ -774,12 +823,20 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
 
   app.get('/api/ads', { preHandler: [authGuard.authenticate.bind(authGuard)] }, async (req, reply) => {
     const context = extractContext(req);
+    const allowed = await enforceRateLimit('ads_api', context.userId, 120, 60);
+    if (!allowed) {
+      return reply.status(429).send({ error: 'RATE_LIMIT_EXCEEDED', message: 'Limite de requisições excedido.' });
+    }
     const ads = await repository.listAds(context);
     return reply.send({ ads: ads.map(toAdDTO) });
   });
 
   app.post('/api/ads', { schema: { body: createAdBodySchema }, preHandler: [authGuard.authenticate.bind(authGuard)] }, async (req, reply) => {
     const context = extractContext(req);
+    const allowed = await enforceRateLimit('ads_api', context.userId, 120, 60);
+    if (!allowed) {
+      return reply.status(429).send({ error: 'RATE_LIMIT_EXCEEDED', message: 'Limite de requisições excedido.' });
+    }
     const body = (req.body as {
       title?: string;
       format?: '9:16' | '1:1' | '16:9';
@@ -793,8 +850,13 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
       return reply.status(400).send({ error: 'VALIDATION_ERROR', message: 'Título do anúncio é obrigatório.' });
     }
 
+    if (!isSafeAdImageUrl(body.imageUrl)) {
+      return reply.status(400).send({ error: 'INVALID_IMAGE_URL', message: 'URL de imagem inválida ou insegura.' });
+    }
+
     PromptSanitizer.validateSafeInput(body.title);
     PromptSanitizer.validateSafeInput(body.caption || '');
+    if (body.aspectRatioLabel) PromptSanitizer.validateSafeInput(body.aspectRatioLabel);
 
     const ad = await repository.createAd(context, {
       title: body.title,
@@ -810,6 +872,10 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
 
   app.delete('/api/ads/:id', { schema: { params: idParamSchema }, preHandler: [authGuard.authenticate.bind(authGuard)] }, async (req, reply) => {
     const context = extractContext(req);
+    const allowed = await enforceRateLimit('ads_api', context.userId, 120, 60);
+    if (!allowed) {
+      return reply.status(429).send({ error: 'RATE_LIMIT_EXCEEDED', message: 'Limite de requisições excedido.' });
+    }
     const { id } = req.params as { id: string };
     const success = await repository.deleteAd(context, id);
     return reply.send({ success });
@@ -830,10 +896,15 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
       });
     }
 
-    // Inspect for Prompt Injection attempts
+    // Inspect for Prompt Injection & SQL/NoSQL attempts
     if (customPrompt) {
       PromptSanitizer.detectInjection(String(customPrompt));
+      PromptSanitizer.validateSafeInput(String(customPrompt));
     }
+    if (profession) PromptSanitizer.validateSafeInput(String(profession));
+    if (targetCompany) PromptSanitizer.validateSafeInput(String(targetCompany));
+    if (city) PromptSanitizer.validateSafeInput(String(city));
+    if (state) PromptSanitizer.validateSafeInput(String(state));
 
     const guardResult = await enforceAiPlanAndQuota(req, reply);
     if (!guardResult) return;
@@ -914,7 +985,12 @@ Retorne APENAS um JSON válido com este formato:
   // SECURE BACKEND PROXY: GEMINI AI CHAT GATEWAY (Server-Side Secrets Only)
   // ============================================================================
 
-  app.get('/api/ai/agents', { preHandler: [requireAuth] }, async (_req, reply) => {
+  app.get('/api/ai/agents', { preHandler: [requireAuth] }, async (req, reply) => {
+    const userSession = (req as AuthenticatedFastifyRequest).userSession;
+    const allowed = await enforceRateLimit('ai_meta', userSession?.userId || req.ip || 'anon', 60, 60);
+    if (!allowed) {
+      return reply.status(429).send({ error: 'RATE_LIMIT_EXCEEDED', message: 'Limite de requisições excedido.' });
+    }
     const agents = listAgencyAgentsSummary();
     return reply.send({
       total: agents.length,
@@ -926,6 +1002,10 @@ Retorne APENAS um JSON válido com este formato:
   app.get('/api/ai/quota', { preHandler: [requireAuth] }, async (req, reply) => {
     const userSession = (req as AuthenticatedFastifyRequest).userSession;
     const ctx = extractContext(req);
+    const allowed = await enforceRateLimit('ai_meta', ctx.userId || req.ip || 'anon', 60, 60);
+    if (!allowed) {
+      return reply.status(429).send({ error: 'RATE_LIMIT_EXCEEDED', message: 'Limite de requisições excedido.' });
+    }
     const rawByokHeader = req.headers['x-gemini-user-key'];
     const hasByokAttempt = Boolean(
       (typeof rawByokHeader === 'string' && rawByokHeader.trim()) ||
@@ -1007,11 +1087,27 @@ Retorne APENAS um JSON válido com este formato:
       };
     }
 
+    if (workspaceSnapshot && JSON.stringify(workspaceSnapshot).length > 30000) {
+      return reply.status(400).send({
+        error: 'SNAPSHOT_TOO_LARGE',
+        message: 'O contexto enviado excede o tamanho máximo permitido.',
+      });
+    }
+
     try {
       PromptSanitizer.detectInjection(prompt);
       PromptSanitizer.validateSafeInput(prompt);
+      if (workspaceSnapshot?.profile?.fullName) {
+        PromptSanitizer.detectInjection(String(workspaceSnapshot.profile.fullName));
+      }
       if (workspaceSnapshot?.profile?.profession) {
         PromptSanitizer.detectInjection(String(workspaceSnapshot.profile.profession));
+      }
+      if (workspaceSnapshot?.profile?.areaAtuacao) {
+        PromptSanitizer.detectInjection(String(workspaceSnapshot.profile.areaAtuacao));
+      }
+      if (workspaceSnapshot?.profile?.segment) {
+        PromptSanitizer.detectInjection(String(workspaceSnapshot.profile.segment));
       }
     } catch (err: unknown) {
       logNonFatalError('Server.aiChat.sanitize', err);
@@ -1264,23 +1360,9 @@ DIRETRIZ DE LIBERDADE DE CENÁRIO, FORMATAÇÃO LIMPA E PRECISÃO:
   // ============================================================================
 
   app.post('/api/prospecting/search', { schema: { body: prospectingSearchBodySchema }, preHandler: [requireAuth] }, async (req, reply) => {
-    // 1. Session Auth (cookie or dev session)
-    const rawCookie = req.cookies[SESSION_COOKIE_NAME];
-    let userId = 'local_user';
-
-    const unsignedCookie = rawCookie ? req.unsignCookie(rawCookie) : null;
-    const sessionId = unsignedCookie?.valid ? unsignedCookie.value : '';
-    if (sessionId && redis.get) {
-      try {
-        const sessionRaw = await redis.get(`sess:${hashTokenSha256(sessionId)}`);
-        if (sessionRaw) {
-          const parsed = JSON.parse(sessionRaw);
-          userId = parsed.userId || userId;
-        }
-      } catch (err: unknown) {
-        logNonFatalError('Server.prospectingSearch.redisSession', err);
-      }
-    }
+    // 1. Session Auth from verified requireAuth middleware (supports cookie & Bearer token)
+    const userSession = (req as AuthenticatedFastifyRequest).userSession;
+    const userId = userSession?.userId || 'local_user';
 
     // 2. Rate Limiting (40 req/min)
     const rateSubject = userId !== 'local_user' ? userId : req.ip || 'local_user';
@@ -1821,6 +1903,14 @@ REGRAS OBRIGATÓRIAS:
       return safeProf && safeProf !== 'Todas as Profissões' ? safeProf : 'Comércio & Serviços';
     };
 
+    const setBoundedOsmCache = <V>(map: Map<string, V>, key: string, value: V, maxEntries = 500) => {
+      if (map.size >= maxEntries && !map.has(key)) {
+        const oldestKey = map.keys().next().value;
+        if (oldestKey !== undefined) map.delete(oldestKey);
+      }
+      map.set(key, value);
+    };
+
     const geocodeCityOsm = async (city: string, uf: string): Promise<{ lat: number; lng: number; detectedUf?: string }> => {
       const cleanCity = city.replace(/\s+/g, ' ').trim();
       const cacheKey = `${cleanCity.toLowerCase()}|${safeState === 'TODOS' ? 'ANY' : uf}`;
@@ -1849,7 +1939,7 @@ REGRAS OBRIGATÓRIAS:
             const detectedUf = iso.startsWith('BR-') ? iso.slice(3).toUpperCase() : undefined;
             const coords = { lat: Number(items[0].lat), lng: Number(items[0].lon), detectedUf };
             if (Number.isFinite(coords.lat) && Number.isFinite(coords.lng)) {
-              globalCache.set(cacheKey, coords);
+              setBoundedOsmCache(globalCache, cacheKey, coords);
               return coords;
             }
           }
@@ -2100,7 +2190,7 @@ REGRAS OBRIGATÓRIAS:
       const usedSource = overpassElements.length > 0 ? 'openstreetmap-overpass' : 'openstreetmap-nominatim';
       const tagged = elements.map((el) => ({ ...el, _resolvedCity: city, _resolvedUf: effectiveUf }));
       if (tagged.length > 0) {
-        cityCache.set(cKey, { ts: Date.now(), elements: tagged, usedSource, detectedUf: center.detectedUf });
+        setBoundedOsmCache(cityCache, cKey, { ts: Date.now(), elements: tagged, usedSource, detectedUf: center.detectedUf });
       }
       return { elements: tagged, usedSource, detectedUf: center.detectedUf };
     };
@@ -2199,7 +2289,7 @@ REGRAS OBRIGATÓRIAS:
         });
 
       if (opportunities.length > 0) {
-        osmCache.set(prospectKey, { ts: Date.now(), data: opportunities });
+        setBoundedOsmCache(osmCache, prospectKey, { ts: Date.now(), data: opportunities });
       }
 
       return reply.send({
@@ -2223,6 +2313,10 @@ REGRAS OBRIGATÓRIAS:
 
   app.post('/api/users/me/init', { schema: { body: userInitBodySchema }, preHandler: [requireAuth] }, async (req, reply) => {
     const user = (req as AuthenticatedFastifyRequest).userSession!;
+    const allowed = await enforceRateLimit('users_me', user.userId, 60, 60);
+    if (!allowed) {
+      return reply.status(429).send({ error: 'RATE_LIMIT_EXCEEDED', message: 'Limite de requisições excedido.' });
+    }
     const body = (req.body as { email?: string; name?: string }) || {};
     const isMasterOwner = isMasterOwnerSession(user);
 
@@ -2253,6 +2347,10 @@ REGRAS OBRIGATÓRIAS:
 
   app.get('/api/users/me', { preHandler: [requireAuth] }, async (req, reply) => {
     const user = (req as AuthenticatedFastifyRequest).userSession!;
+    const allowed = await enforceRateLimit('users_me', user.userId, 60, 60);
+    if (!allowed) {
+      return reply.status(429).send({ error: 'RATE_LIMIT_EXCEEDED', message: 'Limite de requisições excedido.' });
+    }
     const isMasterOwner = isMasterOwnerSession(user);
 
     if (isMasterOwner) {
@@ -2280,6 +2378,10 @@ REGRAS OBRIGATÓRIAS:
 
   app.delete('/api/users/me', { preHandler: [requireAuth] }, async (req, reply) => {
     const user = (req as AuthenticatedFastifyRequest).userSession!;
+    const allowed = await enforceRateLimit('users_delete', user.userId, 5, 60);
+    if (!allowed) {
+      return reply.status(429).send({ error: 'RATE_LIMIT_EXCEEDED', message: 'Muitas solicitações de exclusão. Aguarde um minuto.' });
+    }
     try {
       await pool.query('DELETE FROM clients WHERE user_id = $1', [user.userId]);
       await pool.query('DELETE FROM ads WHERE user_id = $1', [user.userId]);
@@ -2304,10 +2406,15 @@ REGRAS OBRIGATÓRIAS:
 
   app.get('/api/users/me/stream', { preHandler: [requireAuth] }, async (req, reply) => {
     const user = (req as AuthenticatedFastifyRequest).userSession!;
+    const allowed = await enforceRateLimit('users_stream', user.userId, 30, 60);
+    if (!allowed) {
+      return reply.status(429).send({ error: 'RATE_LIMIT_EXCEEDED', message: 'Muitas conexões de stream simultâneas.' });
+    }
+    const isMasterOwner = isMasterOwnerSession(user);
     const initial = await pagBankService.getOrInitUserPlan(user.userId, {
       email: user.email,
       emailVerified: user.emailVerified === true,
-      isOwner: Boolean(user.isOwner),
+      isOwner: isMasterOwner,
     });
 
     const reqOrigin =
@@ -2353,12 +2460,75 @@ REGRAS OBRIGATÓRIAS:
   });
 
   const processedWebhookRefs = new Set<string>();
+  const activatingKeys = new Set<string>();
   const recordProcessedWebhookRef = (ref: string) => {
     if (processedWebhookRefs.size >= 5000) {
       const oldest = processedWebhookRefs.values().next().value;
       if (oldest !== undefined) processedWebhookRefs.delete(oldest);
     }
     processedWebhookRefs.add(ref);
+  };
+
+  /**
+   * Garante idempotência durável de webhooks PagBank (memória + Redis SET NX + Firestore REST createDocument).
+   * Retorna true apenas na primeira vez que a referência é reivindicada.
+   */
+  const claimWebhookIdempotency = async (referenceId: string): Promise<boolean> => {
+    if (!referenceId) return false;
+    if (processedWebhookRefs.has(referenceId)) {
+      return false;
+    }
+
+    const refHash = hashTokenSha256(referenceId);
+    const redisStatus = (redis as unknown as { status?: string }).status;
+    if ((redisStatus === undefined || redisStatus === 'ready') && typeof redis.set === 'function') {
+      try {
+        const redisRes = await redis.set(`webhook:pagbank:${refHash}`, '1', 'EX', 60 * 60 * 24 * 30, 'NX');
+        if (redisRes !== 'OK' && redisStatus === 'ready') {
+          recordProcessedWebhookRef(referenceId);
+          return false;
+        }
+      } catch (err: unknown) {
+        logNonFatalError('Server.claimWebhookIdempotency.redis', err);
+      }
+    }
+
+    const projectId = getFirestoreProjectId();
+    if (projectId) {
+      try {
+        const client = await firestoreAuth.getClient();
+        const accessToken = (await client.getAccessToken())?.token;
+        if (accessToken) {
+          const createUrl = `${getFirestoreDocumentsBaseUrl(projectId)}/processed_webhooks?documentId=${encodeURIComponent(refHash)}`;
+          const res = await fetchWithTimeout(
+            createUrl,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                fields: {
+                  referenceIdHash: { stringValue: refHash },
+                  processedAt: { timestampValue: new Date().toISOString() },
+                },
+              }),
+            },
+            6000
+          );
+          if (res.status === 409) {
+            recordProcessedWebhookRef(referenceId);
+            return false;
+          }
+        }
+      } catch (err: unknown) {
+        logNonFatalError('Server.claimWebhookIdempotency.firestore', err);
+      }
+    }
+
+    recordProcessedWebhookRef(referenceId);
+    return true;
   };
 
   // Checkout-First Anônimo pela Landing Page (sem uid prévio)
@@ -2416,7 +2586,7 @@ REGRAS OBRIGATÓRIAS:
     });
 
     if (result.mode === 'pagbank_card' && result.activated && result.activationToken) {
-      recordProcessedWebhookRef(result.referenceId);
+      await claimWebhookIdempotency(result.referenceId);
       if (customerEmail) {
         const frontendUrl = (process.env.FRONTEND_URL || process.env.APP_URL || 'https://opensketch-e7eb1.web.app').replace(/\/+$/, '');
         const activationUrl = `${frontendUrl}/criar-conta?token=${encodeURIComponent(
@@ -2435,7 +2605,7 @@ REGRAS OBRIGATÓRIAS:
     return reply.send(result);
   });
 
-  app.get('/api/payments/activation-status', async (req, reply) => {
+  app.get('/api/payments/activation-status', { schema: { querystring: activationStatusQuerySchema } }, async (req, reply) => {
     const allowed = await enforceRateLimit('activation_status', req.ip || 'anon', 20, 60);
     if (!allowed) {
       return reply.status(429).send({
@@ -2478,8 +2648,6 @@ REGRAS OBRIGATÓRIAS:
       status: record.status,
       activationToken: record.activationToken,
       maskedEmail: maskEmail(record.email),
-
-
       plan: record.plan,
     });
   });
@@ -2497,27 +2665,62 @@ REGRAS OBRIGATÓRIAS:
     const token = typeof body.token === 'string' ? body.token.trim() : '';
     const ref = typeof body.ref === 'string' ? body.ref.trim() : '';
 
-    const record = await pagBankService.getPaidActivation({ token, ref });
-    if (!record || record.status !== 'pending_signup') {
+    if (!token && !ref) {
       return reply.status(400).send({
-        error: 'INVALID_OR_USED_ACTIVATION',
-        message: 'Token de ativação inválido ou já utilizado.',
+        error: 'MISSING_TOKEN_OR_REF',
+        message: 'Informe o token de ativação ou referência do pedido.',
       });
     }
 
-    const targetUid = user.userId;
-    await pagBankService.getOrInitUserPlan(targetUid, {
-      email: user.email || record.email,
-      emailVerified: user.emailVerified === true,
-      name: record.name || (typeof body.name === 'string' ? body.name.slice(0, 120) : undefined),
-    });
-    const updatedPlan = await pagBankService.updateUserPlan(targetUid, record.plan, 'active');
-    await pagBankService.completePaidActivation(record.activationToken, targetUid);
+    const lockKey = token || ref;
+    if (activatingKeys.has(lockKey)) {
+      return reply.status(409).send({
+        error: 'ACTIVATION_IN_PROGRESS',
+        message: 'Ativação já está sendo processada. Aguarde alguns segundos.',
+      });
+    }
+    activatingKeys.add(lockKey);
 
-    return reply.send({
-      activated: true,
-      userPlan: toUserPlanDTO(updatedPlan),
-    });
+    try {
+      const record = await pagBankService.getPaidActivation({ token, ref });
+      if (!record || record.status !== 'pending_signup' || record.completedUid) {
+        return reply.status(400).send({
+          error: 'INVALID_OR_USED_ACTIVATION',
+          message: 'Token de ativação inválido ou já utilizado.',
+        });
+      }
+
+      const refLockKey = record.referenceId || record.tokenDocId || record.activationToken;
+      if (refLockKey !== lockKey && activatingKeys.has(refLockKey)) {
+        return reply.status(409).send({
+          error: 'ACTIVATION_IN_PROGRESS',
+          message: 'Ativação já está sendo processada. Aguarde alguns segundos.',
+        });
+      }
+      activatingKeys.add(refLockKey);
+
+      try {
+        const targetUid = user.userId;
+        await pagBankService.getOrInitUserPlan(targetUid, {
+          email: user.email || record.email,
+          emailVerified: user.emailVerified === true,
+          name: record.name || (typeof body.name === 'string' ? body.name.slice(0, 120) : undefined),
+        });
+        const updatedPlan = await pagBankService.updateUserPlan(targetUid, record.plan, 'active');
+        await pagBankService.completePaidActivation(record.tokenDocId || record.activationToken, targetUid);
+
+        return reply.send({
+          activated: true,
+          userPlan: toUserPlanDTO(updatedPlan),
+        });
+      } finally {
+        if (refLockKey !== lockKey) {
+          activatingKeys.delete(refLockKey);
+        }
+      }
+    } finally {
+      activatingKeys.delete(lockKey);
+    }
   });
 
   app.post('/api/payments/create-checkout', { schema: { body: checkoutBodySchema }, preHandler: [requireAuth] }, async (req, reply) => {
@@ -2575,7 +2778,7 @@ REGRAS OBRIGATÓRIAS:
 
     if (result.mode === 'pagbank_card' && result.activated && result.userPlan) {
       const activatedUserPlan = result.userPlan;
-      recordProcessedWebhookRef(result.referenceId);
+      await claimWebhookIdempotency(result.referenceId);
       if (user.email) {
         void sendPaymentConfirmedEmail({
           to: user.email,
@@ -2611,11 +2814,19 @@ REGRAS OBRIGATÓRIAS:
   });
 
   app.post('/api/webhooks/pagbank', async (req, reply) => {
+    const webhookAllowed = await enforceRateLimit('pagbank_webhook', req.ip || 'pagbank', 120, 60);
+    if (!webhookAllowed) {
+      return reply.status(429).send({
+        error: 'RATE_LIMIT_EXCEEDED',
+        message: 'Limite de chamadas ao webhook excedido.',
+      });
+    }
+
     const rawBodyBuf = (req as RawBodyFastifyRequest).rawBody;
     const rawBody = Buffer.isBuffer(rawBodyBuf) ? rawBodyBuf.toString('utf8') : '';
     const sig = req.headers['x-authenticity-token'] || req.headers['x-pagbank-signature'];
 
-    if (!pagBankService.verifyWebhookSignature(rawBody, sig)) {
+    if (!rawBody || !pagBankService.verifyWebhookSignature(rawBody, sig)) {
       return reply.status(401).send({
         error: 'INVALID_WEBHOOK_SIGNATURE',
         message: 'Assinatura de webhook PagBank inválida.',
@@ -2625,19 +2836,29 @@ REGRAS OBRIGATÓRIAS:
     const payload = (req.body as {
       reference_id?: string;
       status?: string;
-      charges?: Array<{ status?: string }>;
+      charges?: Array<{ status?: string; amount?: { value?: number } }>;
       customer?: { email?: string; name?: string };
     }) || {};
-    const referenceId = String(payload?.reference_id || '');
+    const referenceId = String(payload?.reference_id || '').trim();
     const charges = Array.isArray(payload?.charges) ? payload.charges : [];
     const chargeStatus = String(
       charges[0]?.status || payload?.status || ''
     ).toUpperCase();
 
     const [uidOrAnon, rawPlan] = referenceId.split(':');
+    const isValidOwner = uidOrAnon === 'anon' || /^[A-Za-z0-9_.-]{1,128}$/.test(uidOrAnon || '');
     const isConfirmed = chargeStatus === 'PAID' || chargeStatus === 'AUTHORIZED' || chargeStatus === 'AVAILABLE';
 
-    if (uidOrAnon && isConfirmed && (rawPlan === 'essential_monthly' || rawPlan === 'pro_lifetime')) {
+    if (isValidOwner && isConfirmed && (rawPlan === 'essential_monthly' || rawPlan === 'pro_lifetime')) {
+      const expectedCents = PAGBANK_PLAN_CATALOG[rawPlan].amountCents;
+      const reportedAmountValue = charges[0]?.amount?.value;
+      if (typeof reportedAmountValue === 'number' && Number.isFinite(reportedAmountValue) && reportedAmountValue < expectedCents) {
+        return reply.status(400).send({
+          error: 'PAYMENT_AMOUNT_MISMATCH',
+          message: 'Valor pago inferior ao preço oficial do plano no servidor.',
+        });
+      }
+
       if (uidOrAnon === 'anon') {
         const customerEmail = String(payload?.customer?.email || '').trim().toLowerCase();
         const customerName = typeof payload?.customer?.name === 'string' ? payload.customer.name.trim() : '';
@@ -2647,16 +2868,19 @@ REGRAS OBRIGATÓRIAS:
             message: 'E-mail do comprador não informado no payload do PagBank.',
           });
         }
+        const claimed = await claimWebhookIdempotency(referenceId);
+        if (!claimed) {
+          return reply.send({ received: true, idempotent: true });
+        }
         const activation = await pagBankService.createPaidActivation({
           referenceId,
           email: customerEmail,
           name: customerName,
           plan: rawPlan,
         });
-        if (activation.alreadyExisted || processedWebhookRefs.has(referenceId)) {
+        if (activation.alreadyExisted) {
           return reply.send({ received: true, idempotent: true });
         }
-        recordProcessedWebhookRef(referenceId);
         const frontendUrl = (process.env.FRONTEND_URL || process.env.APP_URL || 'https://opensketch-e7eb1.web.app').replace(/\/+$/, '');
         const activationUrl = `${frontendUrl}/criar-conta?token=${encodeURIComponent(
           activation.activationToken
@@ -2673,10 +2897,10 @@ REGRAS OBRIGATÓRIAS:
         return reply.send({ received: true });
       }
 
-      if (processedWebhookRefs.has(referenceId)) {
+      const claimed = await claimWebhookIdempotency(referenceId);
+      if (!claimed) {
         return reply.send({ received: true, idempotent: true });
       }
-      recordProcessedWebhookRef(referenceId);
 
       const updated = await pagBankService.updateUserPlan(uidOrAnon, rawPlan, 'active');
       const targetEmail = updated.email || (typeof payload?.customer?.email === 'string' ? payload.customer.email : '');

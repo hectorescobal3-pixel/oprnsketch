@@ -41,13 +41,13 @@ export interface AiQuotaSnapshot {
 
 export function normalizePlanTier(raw?: string | null): PlanTier {
   const val = String(raw || '').trim().toLowerCase();
-  if (val === 'free' || val === 'gratuito') {
-    return 'free';
+  if (val === 'pro_lifetime' || val === 'vitalicio') {
+    return 'pro_lifetime';
   }
   if (val === 'essential_monthly' || val === 'essencial') {
     return 'essential_monthly';
   }
-  return 'pro_lifetime';
+  return 'free';
 }
 
 export function getCurrentMonthKey(now = new Date()): string {
@@ -82,9 +82,25 @@ export function extractValidByokKey(rawHeader?: string | string[] | null): strin
  */
 export class AiQuotaGuard {
   private readonly memoryUsage = new Map<string, { count: number; resetMonth: string; plan: PlanTier }>();
+  private readonly MAX_MEMORY_USAGE_KEYS = 5000;
   private readonly googleAuth = createFirestoreGoogleAuth();
 
   constructor(private readonly redis: Redis) {}
+
+  private isRedisReady(): boolean {
+    const status = (this.redis as unknown as { status?: string }).status;
+    return status === undefined || status === 'ready';
+  }
+
+  private setBoundedMemoryUsage(uid: string, entry: { count: number; resetMonth: string; plan: PlanTier }): void {
+    if (this.memoryUsage.size >= this.MAX_MEMORY_USAGE_KEYS && !this.memoryUsage.has(uid)) {
+      const oldestKey = this.memoryUsage.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.memoryUsage.delete(oldestKey);
+      }
+    }
+    this.memoryUsage.set(uid, entry);
+  }
 
   private async getFirestoreUsage(uid: string): Promise<{ count: number; resetMonth: string } | null> {
     const projectId = getFirestoreProjectId();
@@ -182,7 +198,7 @@ export class AiQuotaGuard {
     // 2. Fallback Redis
     const redisKey = `ai_usage:${uid}:${currentMonth}`;
     const redisClient = this.redis as unknown as RedisQuotaClient;
-    if (typeof redisClient.get === 'function') {
+    if (this.isRedisReady() && typeof redisClient.get === 'function') {
       try {
         const raw = await redisClient.get(redisKey);
         if (raw !== null) {
@@ -242,7 +258,7 @@ export class AiQuotaGuard {
     const redisKey = `ai_usage:${uid}:${currentMonth}`;
 
     const redisClient = this.redis as unknown as RedisQuotaClient;
-    if (typeof redisClient.incr === 'function') {
+    if (this.isRedisReady() && typeof redisClient.incr === 'function') {
       try {
         const incremented = await redisClient.incr(redisKey);
         if (incremented === 1 && typeof redisClient.expire === 'function') {
@@ -271,7 +287,7 @@ export class AiQuotaGuard {
       }
     }
 
-    this.memoryUsage.set(uid, { count: nextCount, resetMonth: currentMonth, plan });
+    this.setBoundedMemoryUsage(uid, { count: nextCount, resetMonth: currentMonth, plan });
     await this.persistFirestoreUsage(uid, nextCount, currentMonth, plan);
 
     return {
@@ -292,7 +308,7 @@ export class AiQuotaGuard {
     this.memoryUsage.delete(uid);
     const redisKey = `ai_usage:${uid}:${getCurrentMonthKey()}`;
     const redisClient = this.redis as unknown as RedisQuotaClient;
-    if (typeof redisClient.del === 'function') {
+    if (this.isRedisReady() && typeof redisClient.del === 'function') {
       try {
         await redisClient.del(redisKey);
       } catch (err: unknown) {

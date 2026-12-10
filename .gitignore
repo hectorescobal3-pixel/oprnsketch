@@ -14,7 +14,9 @@ node_modules/
 *.p12
 *.pfx
 service-account.json
+service-account*.json
 serviceAccountKey.json
+google-service-account*.json
 *firebase-adminsdk*.json
 
 # Production builds
@@ -28,6 +30,7 @@ yarn-debug.log*
 yarn-error.log*
 *.log
 .system_generated/
+.vitest-cache/
 test-screenshots/*.png
 !test-screenshots/.gitkeep
 frontend/test-screenshots/

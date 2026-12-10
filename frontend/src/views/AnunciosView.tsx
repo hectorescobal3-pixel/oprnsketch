@@ -62,7 +62,21 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
 
   useEffect(() => {
     setAds(AppStorage.getAds(scope));
+    const onCloudSynced = () => setAds(AppStorage.getAds(scope));
+    window.addEventListener('opensketch:cloud-synced', onCloudSynced);
+    return () => window.removeEventListener('opensketch:cloud-synced', onCloudSynced);
   }, [scope]);
+
+  useEffect(() => {
+    if (!isModalOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isSaving) {
+        setIsModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isModalOpen, isSaving]);
 
   const handleOpenCreateModal = () => {
     setEditingAd(null);
@@ -172,6 +186,9 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
       {/* Toast de Feedback Imediato */}
       {notification && (
         <div
+          role="status"
+          aria-live="polite"
+          className="responsive-toast"
           style={{
             position: 'fixed',
             top: '24px',
@@ -218,6 +235,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
         </div>
 
         <button
+          type="button"
           onClick={handleOpenCreateModal}
           style={{
             padding: '12px 22px',
@@ -249,6 +267,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
           { id: '16:9', label: '💻 Vídeos (Deitado)' },
         ].map((tab) => (
           <button
+            type="button"
             key={tab.id}
             onClick={() => setActiveFormatFilter(tab.id as 'TODOS' | AdItem['format'])}
             style={{
@@ -271,7 +290,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
       </div>
 
       {/* Grid de Cards de Anúncios */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '20px' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: '20px' }}>
         {filteredAds.length === 0 ? (
           <div
             style={{
@@ -388,6 +407,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
                 }}
               >
                 <button
+                  type="button"
                   onClick={() => handleOpenEditModal(ad)}
                   style={{
                     padding: '8px 16px',
@@ -402,6 +422,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
                   Editar Ideia
                 </button>
                 <button
+                  type="button"
                   onClick={() => handleDeleteAd(ad.id, ad.title)}
                   style={{
                     padding: '8px 14px',
@@ -424,6 +445,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
       {/* ================= MODAL TOTALMENTE CORRIGIDO E FUNCIONAL ================= */}
       {isModalOpen && (
         <div
+          onClick={() => !isSaving && setIsModalOpen(false)}
           style={{
             position: 'fixed',
             inset: 0,
@@ -439,6 +461,10 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
         >
           <div
             className="responsive-modal-card"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="anuncio-modal-title"
+            onClick={(e) => e.stopPropagation()}
             style={{
               backgroundColor: '#1C1E22',
               border: '1px solid #3D5A73',
@@ -453,13 +479,25 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px' }}>
-              <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 600, color: '#D9DEE4' }}>
+              <h2 id="anuncio-modal-title" style={{ margin: 0, fontSize: '20px', fontWeight: 600, color: '#D9DEE4' }}>
                 {editingAd ? 'Editar Anúncio' : 'Nova Ideia de Anúncio'}
               </h2>
               <button
                 type="button"
+                aria-label="Fechar modal"
                 onClick={() => setIsModalOpen(false)}
-                style={{ background: 'none', border: 'none', color: '#8A96A3', fontSize: '20px', cursor: 'pointer' }}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: '#8A96A3',
+                  fontSize: '20px',
+                  cursor: 'pointer',
+                  minWidth: '44px',
+                  minHeight: '44px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
               >
                 ✕
               </button>
@@ -618,7 +656,6 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
                 <button
                   type="submit"
                   disabled={isSaving || isCompressingImage}
-                  onClick={(e) => handleSubmitAd(e)}
                   style={{
                     padding: '12px 24px',
                     minHeight: '44px',

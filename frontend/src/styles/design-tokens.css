@@ -81,7 +81,50 @@ button, input[type="button"], input[type="submit"], select {
   touch-action: manipulation;
 }
 
+/* App Shell Fullscreen Viewport Safe Height */
+.app-shell-root {
+  height: 100vh;
+  height: 100dvh;
+}
+
+/* Responsive Toast (nunca corta ou vaza da viewport no mobile) */
+.responsive-toast {
+  max-width: calc(100vw - 32px) !important;
+  box-sizing: border-box !important;
+  word-break: break-word;
+}
+
+/* Grids adaptáveis que nunca estouram em 320px-420px */
+.responsive-two-col-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.prospeccao-geo-row {
+  display: flex;
+  gap: 12px;
+  align-items: flex-end;
+}
+
+.prospeccao-state-col {
+  width: 42%;
+  min-width: 140px;
+}
+
+.prospeccao-phrases-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+}
+
 /* Responsividade Mobile & Tablet */
+@media (max-width: 960px) {
+  .prospeccao-phrases-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
 @media (max-width: 768px) {
   /* Telas de Autenticação (Login & Cadastro) em Coluna Única */
   .auth-screen-container {
@@ -116,11 +159,80 @@ button, input[type="button"], input[type="submit"], select {
     padding: 20px 16px !important;
   }
 
+  /* Header principal compacto */
+  .header-nav-bar {
+    padding: 0 14px !important;
+  }
+
+  .header-user-identity {
+    max-width: 120px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .prospeccao-geo-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .prospeccao-state-col {
+    width: 100% !important;
+  }
+
+  .prospeccao-phrases-grid {
+    grid-template-columns: 1fr;
+  }
+
   /* Tabela com Rolagem Touch Suave */
   .table-responsive-wrapper {
     width: 100% !important;
     overflow-x: auto !important;
     -webkit-overflow-scrolling: touch;
+  }
+}
+
+@media (max-width: 480px) {
+  .responsive-two-col-grid {
+    grid-template-columns: 1fr !important;
+  }
+
+  .header-user-identity {
+    display: none !important;
+  }
+
+  .responsive-toast {
+    left: 16px !important;
+    right: 16px !important;
+    bottom: 16px !important;
+    top: auto !important;
+  }
+}
+
+@media (max-width: 420px) {
+  .responsive-view-container {
+    padding: 16px 12px !important;
+  }
+
+  .responsive-modal-card {
+    padding: 18px 14px !important;
+  }
+
+  .header-nav-bar {
+    padding: 0 10px !important;
+  }
+
+  .header-logo-img {
+    height: 26px !important;
+  }
+
+  .header-env-badge {
+    padding: 4px 8px !important;
+    font-size: 11px !important;
+    max-width: 125px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 }
 

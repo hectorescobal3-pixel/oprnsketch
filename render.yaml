@@ -32,7 +32,19 @@ services:
         sync: false
       - key: SESSION_SECRET
         generateValue: true
+      - key: ENCRYPTION_KEY
+        sync: false
+      - key: OWNER_MASTER_EMAIL
+        value: escorpsystems@gmail.com
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
       - key: GEMINI_API_KEY
+        sync: false
+      - key: GOOGLE_PLACES_API_KEY
         sync: false
       - key: GOOGLE_SERVICE_ACCOUNT_JSON
         sync: false

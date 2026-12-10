@@ -166,6 +166,15 @@ export const checkoutBodySchema = {
   },
 } as const;
 
+export const activationStatusQuerySchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    token: { type: 'string', maxLength: 256 },
+    ref: { type: 'string', maxLength: 256 },
+  },
+} as const;
+
 export const completeActivationBodySchema = {
   type: 'object',
   additionalProperties: false,

@@ -84,7 +84,22 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
 
   useEffect(() => {
     setDocuments(AppStorage.getDocuments(context.type));
+    const onCloudSynced = () => setDocuments(AppStorage.getDocuments(context.type));
+    window.addEventListener('opensketch:cloud-synced', onCloudSynced);
+    return () => window.removeEventListener('opensketch:cloud-synced', onCloudSynced);
   }, [context.type]);
+
+  useEffect(() => {
+    if (!docToRename && !previewDoc) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (previewDoc) setPreviewDoc(null);
+        else if (docToRename) setDocToRename(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [docToRename, previewDoc]);
 
   const formatFileSize = (bytes: number): string => {
     if (bytes < 1024) return `${bytes} B`;
@@ -337,6 +352,9 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
       {/* Toast Feedback */}
       {toastMessage && (
         <div
+          role="status"
+          aria-live="polite"
+          className="responsive-toast"
           style={{
             position: 'fixed',
             bottom: '28px',
@@ -348,7 +366,7 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
             color: '#D9DEE4',
             fontSize: '14px',
             boxShadow: '0 8px 24px rgba(0,0,0,0.6)',
-            zIndex: 1100,
+            zIndex: 3000,
             display: 'flex',
             alignItems: 'center',
             gap: '10px',
@@ -365,6 +383,8 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: '16px',
           marginBottom: '24px',
           borderBottom: '1px solid #1C1E22',
           paddingBottom: '20px',
@@ -406,6 +426,7 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
             onChange={handleFilesUpload}
           />
           <button
+            type="button"
             onClick={() => {
               if (isFreeReadOnly) {
                 onRequestUpgrade?.('essential_monthly', 'Adicionar Arquivos na Biblioteca');
@@ -439,6 +460,7 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
       {/* Category Filter Chips (Exclusively 3 Groups + All) */}
       <div style={{ display: 'flex', gap: '10px', marginBottom: '20px', flexWrap: 'wrap' }}>
         <button
+          type="button"
           onClick={() => setSelectedCategory('ALL')}
           style={{
             padding: '8px 16px',
@@ -462,6 +484,7 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
         </button>
 
         <button
+          type="button"
           onClick={() => setSelectedCategory('IMAGE')}
           style={{
             padding: '8px 16px',
@@ -485,6 +508,7 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
         </button>
 
         <button
+          type="button"
           onClick={() => setSelectedCategory('VIDEO')}
           style={{
             padding: '8px 16px',
@@ -508,6 +532,7 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
         </button>
 
         <button
+          type="button"
           onClick={() => setSelectedCategory('PDF')}
           style={{
             padding: '8px 16px',
@@ -536,6 +561,7 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
         style={{
           display: 'flex',
           alignItems: 'center',
+          flexWrap: 'wrap',
           gap: '12px',
           backgroundColor: '#1C1E22',
           border: '1px solid #272C34',
@@ -551,7 +577,8 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
           value={searchTerm}
           onChange={(e) => setSearchTerm(e.target.value)}
           style={{
-            flex: 1,
+            flex: '1 1 160px',
+            minWidth: 0,
             backgroundColor: 'transparent',
             border: 'none',
             color: '#D9DEE4',
@@ -561,6 +588,7 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
         />
         {searchTerm && (
           <button
+            type="button"
             onClick={() => setSearchTerm('')}
             style={{
               background: 'none',
@@ -717,7 +745,6 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
                         onClick={(e) => handleToggleAiAccess(doc, e)}
                         title="Clique para alternar permissão de consulta pela IA"
                         style={{
-                          background: 'none',
                           border: 'none',
                           cursor: 'pointer',
                           display: 'flex',
@@ -746,7 +773,7 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
                             e.stopPropagation();
                             openDedicatedViewer(doc);
                           }}
-                          title="Abrir e visualizar em nova aba"
+                          title="Abrir e visualizar arquivo"
                           style={{
                             padding: '6px 10px',
                             backgroundColor: '#3D5A73',
@@ -764,6 +791,7 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
                         {/* Baixar */}
                         <button
                           type="button"
+                          aria-label={`Baixar ${doc.fileName}`}
                           onClick={(e) => handleDownload(doc, e)}
                           title="Fazer download deste arquivo"
                           style={{
@@ -791,6 +819,7 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
                             handleOpenRename(doc, e);
                           }}
                           title="Renomear este arquivo"
+                          aria-label={`Renomear ${doc.fileName}`}
                           style={{
                             padding: '6px 8px',
                             backgroundColor: '#121417',
@@ -809,6 +838,7 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
                           type="button"
                           onClick={(e) => handleDelete(doc, e)}
                           title="Excluir arquivo da biblioteca"
+                          aria-label={`Excluir ${doc.fileName}`}
                           style={{
                             padding: '6px 8px',
                             backgroundColor: '#1E1417',
@@ -852,7 +882,7 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
           </div>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: '12px', marginBottom: '18px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 250px), 1fr))', gap: '12px', marginBottom: '18px' }}>
           {READY_PLAYBOOKS.map((pb) => (
             <div
               key={pb.id}
@@ -871,9 +901,13 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
               <p style={{ margin: 0, fontSize: '12px', color: '#CBD5E1', lineHeight: 1.5, flex: 1 }}>{pb.text}</p>
               <button
                 type="button"
-                onClick={() => {
-                  navigator.clipboard?.writeText(pb.text);
-                  showToast('✓ Script copiado para a área de transferência!');
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard?.writeText(pb.text);
+                    showToast('✓ Script copiado para a área de transferência!');
+                  } catch {
+                    showToast('Não foi possível copiar automaticamente. Selecione o texto manualmente.');
+                  }
                 }}
                 style={{
                   alignSelf: 'flex-start',
@@ -900,7 +934,8 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
             onChange={(e) => setPlaybookTopic(e.target.value)}
             placeholder="Descreva o cenário (ex: proposta para clínica odontológica que pediu prazo maior)"
             style={{
-              flex: '1 1 260px',
+              flex: '1 1 220px',
+              minWidth: 0,
               padding: '10px 12px',
               borderRadius: '8px',
               border: '1px solid #272C34',
@@ -951,14 +986,23 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
       {/* ================= MODAL DE RENOMEAR ARQUIVO ================= */}
       {docToRename && (
         <div style={modalBackdropStyle} onClick={() => setDocToRename(null)}>
-          <div style={modalBoxStyle} onClick={(e) => e.stopPropagation()}>
+          <div
+            className="responsive-modal-card"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="rename-doc-title"
+            style={modalBoxStyle}
+            onClick={(e) => e.stopPropagation()}
+          >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
-              <h2 style={{ margin: 0, fontSize: '18px', fontWeight: 600, color: '#D9DEE4' }}>
+              <h2 id="rename-doc-title" style={{ margin: 0, fontSize: '18px', fontWeight: 600, color: '#D9DEE4' }}>
                 Renomear Arquivo
               </h2>
               <button
+                type="button"
+                aria-label="Fechar modal"
                 onClick={() => setDocToRename(null)}
-                style={{ background: 'none', border: 'none', color: '#8A96A3', fontSize: '20px', cursor: 'pointer' }}
+                style={{ background: 'none', border: 'none', color: '#8A96A3', fontSize: '20px', cursor: 'pointer', minWidth: '40px', minHeight: '40px' }}
               >
                 ✕
               </button>
@@ -1001,10 +1045,14 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
       {/* ================= MODAL REACT NATIVO E SEGURO PARA PREVIEW DE MÍDIA ================= */}
       {previewDoc && (
         <div
-          style={{ ...modalBackdropStyle, padding: '24px' }}
+          style={{ ...modalBackdropStyle, padding: '16px' }}
           onClick={() => setPreviewDoc(null)}
         >
           <div
+            className="responsive-modal-card"
+            role="dialog"
+            aria-modal="true"
+            aria-label={sanitizePlainText(previewDoc.fileName)}
             onClick={(e) => e.stopPropagation()}
             style={{
               backgroundColor: '#1C1E22',
@@ -1026,11 +1074,12 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
+                flexWrap: 'wrap',
                 gap: '12px',
                 backgroundColor: '#16191E',
               }}
             >
-              <div style={{ minWidth: 0 }}>
+              <div style={{ minWidth: 0, flex: '1 1 200px' }}>
                 <div style={{ fontSize: '16px', fontWeight: 600, color: '#D9DEE4', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {getCategoryIcon(previewDoc.category)} {sanitizePlainText(previewDoc.fileName)}
                 </div>
@@ -1050,6 +1099,7 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
                 )}
                 <button
                   type="button"
+                  aria-label="Fechar visualização"
                   onClick={() => setPreviewDoc(null)}
                   style={{ background: 'none', border: 'none', color: '#8A96A3', fontSize: '20px', cursor: 'pointer', padding: '4px 8px' }}
                 >
@@ -1119,7 +1169,9 @@ const modalBackdropStyle: React.CSSProperties = {
   display: 'flex',
   alignItems: 'center',
   justifyContent: 'center',
-  zIndex: 1000,
+  padding: '16px',
+  boxSizing: 'border-box',
+  zIndex: 2000,
 };
 
 const modalBoxStyle: React.CSSProperties = {
@@ -1129,6 +1181,9 @@ const modalBoxStyle: React.CSSProperties = {
   padding: '28px',
   maxWidth: '440px',
   width: '100%',
+  maxHeight: '90vh',
+  overflowY: 'auto',
+  boxSizing: 'border-box',
   boxShadow: '0 8px 32px rgba(0,0,0,0.6)',
 };
 

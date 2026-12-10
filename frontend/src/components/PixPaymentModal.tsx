@@ -159,6 +159,7 @@ export const PixPaymentModal: React.FC<PixPaymentModalProps> = ({
     if (!isOpen || !data?.referenceId || confirmed) return;
 
     let cancelled = false;
+    let confirmRedirectTimer: number | null = null;
     const checkStatus = async () => {
       try {
         if (isAnonymous) {
@@ -166,7 +167,7 @@ export const PixPaymentModal: React.FC<PixPaymentModalProps> = ({
           if (!cancelled && res.valid && res.activationToken) {
             setConfirmed(true);
             setStatusText('Pagamento confirmado! Liberando criação da sua conta...');
-            setTimeout(() => {
+            confirmRedirectTimer = window.setTimeout(() => {
               onActivationConfirmed?.(res.activationToken!, res.email);
             }, 900);
           }
@@ -180,7 +181,7 @@ export const PixPaymentModal: React.FC<PixPaymentModalProps> = ({
           ) {
             setConfirmed(true);
             setStatusText('Pagamento confirmado! Seus módulos foram liberados.');
-            setTimeout(() => {
+            confirmRedirectTimer = window.setTimeout(() => {
               void onManualRefresh?.();
             }, 900);
           }
@@ -208,6 +209,9 @@ export const PixPaymentModal: React.FC<PixPaymentModalProps> = ({
     return () => {
       cancelled = true;
       clearInterval(poll);
+      if (confirmRedirectTimer !== null) {
+        window.clearTimeout(confirmRedirectTimer);
+      }
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       }
@@ -216,6 +220,17 @@ export const PixPaymentModal: React.FC<PixPaymentModalProps> = ({
       }
     };
   }, [isOpen, data?.referenceId, data?.plan, isAnonymous, confirmed, onActivationConfirmed, onManualRefresh]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
 
   if (!isOpen || !data) return null;
 
@@ -321,6 +336,10 @@ export const PixPaymentModal: React.FC<PixPaymentModalProps> = ({
       onClick={onClose}
     >
       <div
+        className="responsive-modal-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="pix-modal-title"
         onClick={(e) => e.stopPropagation()}
         style={{
           backgroundColor: '#11151C',
@@ -363,7 +382,7 @@ export const PixPaymentModal: React.FC<PixPaymentModalProps> = ({
             >
               Pagamento PIX • PagBank
             </div>
-            <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 700, color: '#F8FAFC' }}>
+            <h2 id="pix-modal-title" style={{ margin: 0, fontSize: '20px', fontWeight: 700, color: '#F8FAFC' }}>
               {planTitle}
             </h2>
             <div style={{ marginTop: '4px', fontSize: '14px', color: '#94A3B8' }}>
@@ -439,7 +458,7 @@ export const PixPaymentModal: React.FC<PixPaymentModalProps> = ({
               <img
                 src={data.pixQrCodeUrl}
                 alt="QR Code PIX PagBank"
-                style={{ width: '196px', height: '196px', display: 'block' }}
+                style={{ width: '196px', maxWidth: '100%', height: 'auto', display: 'block' }}
               />
             </div>
             <span style={{ marginTop: '8px', fontSize: '12px', color: '#94A3B8' }}>

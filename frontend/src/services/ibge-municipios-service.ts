@@ -70,7 +70,6 @@ export async function getMunicipalitiesByState(uf: string): Promise<string[]> {
     clearTimeout(timeout);
 
     if (!res.ok) {
-      municipiosCache.set(cleanUf, fallbackList);
       return fallbackList;
     }
 
@@ -84,7 +83,6 @@ export async function getMunicipalitiesByState(uf: string): Promise<string[]> {
     clearTimeout(timeout);
   }
 
-  municipiosCache.set(cleanUf, fallbackList);
   return fallbackList;
 }
 

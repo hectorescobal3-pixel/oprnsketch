@@ -89,12 +89,35 @@ function buildSafeCloudPayload(uid: string, env: ActiveWorkspace): WorkspaceClou
     }));
   }
 
+  if (serializedSize() > MAX_FIRESTORE_PAYLOAD_BYTES && base.perfil) {
+    base.perfil = {
+      ...base.perfil,
+      coverImage:
+        typeof base.perfil.coverImage === 'string' && base.perfil.coverImage.length > 150_000
+          ? null
+          : base.perfil.coverImage,
+      coverUrl:
+        typeof base.perfil.coverUrl === 'string' && base.perfil.coverUrl.length > 150_000
+          ? null
+          : base.perfil.coverUrl,
+      profilePhoto:
+        typeof base.perfil.profilePhoto === 'string' && base.perfil.profilePhoto.length > 150_000
+          ? null
+          : base.perfil.profilePhoto,
+      avatarUrl:
+        typeof base.perfil.avatarUrl === 'string' && base.perfil.avatarUrl.length > 150_000
+          ? null
+          : base.perfil.avatarUrl,
+    };
+  }
+
   return base;
 }
 
 class CloudSyncManager {
   private pushTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private lastSyncedAtMs = new Map<string, number>();
+  private inFlightPulls = new Map<string, Promise<boolean>>();
   private activeUid: string | null = null;
   private unsubscribers: Array<() => void> = [];
 
@@ -280,34 +303,47 @@ class CloudSyncManager {
     const db = getFirebaseFirestoreDb();
     if (!db) return false;
 
-    try {
-      const ref = doc(db, 'users', uid, 'workspaces', env);
-      const snap = await getDoc(ref);
-      if (!snap.exists()) return false;
-      const data = snap.data() as WorkspaceCloudPayload;
-      const syncKey = `${uid}:${env}`;
-      const remoteMs = Number(data.updatedAtMs || 0);
-      const lastMs = this.lastSyncedAtMs.get(syncKey) || 0;
-      if (data.updatedByDevice === DEVICE_ID) {
-        if (remoteMs > lastMs) this.lastSyncedAtMs.set(syncKey, remoteMs);
-        return false;
-      }
-      if (remoteMs > 0 && remoteMs <= lastMs) {
-        return false;
-      }
-      this.lastSyncedAtMs.set(syncKey, remoteMs || Date.now());
-      AppStorage.hydrateWorkspaceFromCloud(uid, env, data);
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(
-          new CustomEvent('opensketch:cloud-synced', {
-            detail: { uid, env, source: 'pull', updatedAtMs: data.updatedAtMs || Date.now() },
-          })
-        );
-      }
-      return true;
-    } catch {
-      return false;
+    const syncKey = `${uid}:${env}`;
+    const existingPull = this.inFlightPulls.get(syncKey);
+    if (existingPull) {
+      return existingPull;
     }
+
+    const pullPromise = (async (): Promise<boolean> => {
+      try {
+        const ref = doc(db, 'users', uid, 'workspaces', env);
+        const snap = await getDoc(ref);
+        if (!snap.exists()) return false;
+        const data = snap.data() as WorkspaceCloudPayload;
+        const remoteMs = Number(data.updatedAtMs || 0);
+        const lastMs = this.lastSyncedAtMs.get(syncKey) || 0;
+        if (data.updatedByDevice === DEVICE_ID) {
+          if (remoteMs > lastMs) this.lastSyncedAtMs.set(syncKey, remoteMs);
+          return false;
+        }
+        if (remoteMs > 0 && remoteMs <= lastMs) {
+          return false;
+        }
+        this.lastSyncedAtMs.set(syncKey, remoteMs || Date.now());
+        AppStorage.hydrateWorkspaceFromCloud(uid, env, data);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('opensketch:cloud-synced', {
+              detail: { uid, env, source: 'pull', updatedAtMs: data.updatedAtMs || Date.now() },
+            })
+          );
+        }
+        return true;
+      } catch (err: unknown) {
+        logClientWarning('CloudSyncService.pullWorkspaceFromCloud', err);
+        return false;
+      } finally {
+        this.inFlightPulls.delete(syncKey);
+      }
+    })();
+
+    this.inFlightPulls.set(syncKey, pullPromise);
+    return pullPromise;
   }
 
   public async pullAllWorkspaces(uid: string): Promise<void> {
@@ -416,13 +452,18 @@ class CloudSyncManager {
   public stopRealtimeSync(): void {
     this.activeUid = null;
     this.lastSyncedAtMs.clear();
+    this.inFlightPulls.clear();
+    for (const timer of this.pushTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.pushTimers.clear();
     while (this.unsubscribers.length > 0) {
       const fn = this.unsubscribers.pop();
       try {
         fn?.();
       } catch (err: unknown) {
-      logClientWarning('CloudSyncService.op_14184', err);
-    }
+        logClientWarning('CloudSyncService.op_14184', err);
+      }
     }
   }
 }

@@ -7,7 +7,7 @@ import { CloudSyncService } from '../services/cloud-sync-service';
 interface OnboardingScreenProps {
   context: WorkspaceContext;
   userEmail: string;
-  onComplete: () => void;
+  onComplete: () => void | Promise<void>;
   onBackToEnvironmentSelection?: () => void;
 }
 
@@ -202,6 +202,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
   const [areaInput, setAreaInput] = useState('');
   const [isInputFocused, setIsInputFocused] = useState(false);
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const professionInputRef = useRef<HTMLInputElement>(null);
   const areaInputRef = useRef<HTMLInputElement>(null);
@@ -250,18 +251,24 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
 
   const handleFinish = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    if (isSubmitting) return;
     const finalProfession = (selectedProfession || professionInput).trim();
     const finalArea = areaInput.trim() || availableAreas[0] || 'Geral';
     if (!finalProfession || !finalArea) return;
 
-    AppStorage.completeOnboarding(context.type, finalProfession, finalArea);
+    setIsSubmitting(true);
+    try {
+      AppStorage.completeOnboarding(context.type, finalProfession, finalArea);
 
-    const authUid = getFirebaseAuthClient()?.currentUser?.uid;
-    if (authUid) {
-      CloudSyncService.schedulePush(authUid, normalizeWorkspaceEnv(context.type), true);
+      const authUid = getFirebaseAuthClient()?.currentUser?.uid;
+      if (authUid) {
+        CloudSyncService.schedulePush(authUid, normalizeWorkspaceEnv(context.type), true);
+      }
+
+      await onComplete();
+    } finally {
+      setIsSubmitting(false);
     }
-
-    onComplete();
   };
 
   const canContinueStep1 = Boolean((professionInput || selectedProfession).trim());
@@ -320,8 +327,8 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
           </span>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-          <span style={{ fontSize: '12.5px', color: '#8A96A3' }}>{userEmail}</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+          <span style={{ fontSize: '12.5px', color: '#8A96A3', wordBreak: 'break-all' }}>{userEmail}</span>
           {onBackToEnvironmentSelection && (
             <button
               type="button"
@@ -456,6 +463,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                     padding: '8px',
                   }}
                   title="Limpar busca"
+                  aria-label="Limpar busca"
                 >
                   ✕
                 </button>
@@ -499,12 +507,15 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                   const isSelected = normalizeText(item.title) === normalizeText(professionInput);
                   const isHovered = hoveredIndex === idx;
                   return (
-                    <div
+                    <button
+                      type="button"
                       key={item.title}
                       onClick={() => handleSelectProfession(item.title)}
                       onMouseEnter={() => setHoveredIndex(idx)}
                       onMouseLeave={() => setHoveredIndex(null)}
                       style={{
+                        width: '100%',
+                        textAlign: 'left',
                         padding: '10px 14px',
                         borderRadius: '8px',
                         backgroundColor: isSelected ? badgeBg : isHovered ? '#1F242C' : 'transparent',
@@ -516,9 +527,9 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                         gap: '12px',
                       }}
                     >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                        <span style={{ fontSize: '18px' }}>{item.icon}</span>
-                        <div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+                        <span style={{ fontSize: '18px', flexShrink: 0 }}>{item.icon}</span>
+                        <div style={{ minWidth: 0 }}>
                           <div style={{ fontSize: '14px', fontWeight: 600, color: '#D9DEE4' }}>
                             {item.title}
                           </div>
@@ -530,7 +541,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                       <span style={{ fontSize: '12px', color: isSelected ? badgeText : accentColor, fontWeight: 600, flexShrink: 0 }}>
                         {isSelected ? '✓ Selecionada' : 'Selecionar'}
                       </span>
-                    </div>
+                    </button>
                   );
                 })
               )}
@@ -678,6 +689,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                     padding: '8px',
                   }}
                   title="Limpar área"
+                  aria-label="Limpar área"
                 >
                   ✕
                 </button>
@@ -737,7 +749,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
 
             <button
               type="submit"
-              disabled={!canFinishStep2}
+              disabled={!canFinishStep2 || isSubmitting}
               style={{
                 width: '100%',
                 minHeight: '52px',
@@ -748,15 +760,16 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                 borderRadius: '12px',
                 fontSize: '16px',
                 fontWeight: 600,
-                cursor: canFinishStep2 ? 'pointer' : 'not-allowed',
+                cursor: isSubmitting ? 'wait' : canFinishStep2 ? 'pointer' : 'not-allowed',
+                opacity: isSubmitting ? 0.75 : 1,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
                 gap: '10px',
               }}
             >
-              <span>Concluir e Acessar {environmentLabel}</span>
-              <span>→</span>
+              <span>{isSubmitting ? 'Salvando configuração...' : `Concluir e Acessar ${environmentLabel}`}</span>
+              {!isSubmitting && <span>→</span>}
             </button>
           </form>
         )}

@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   postgres:
     image: postgres:16-alpine
@@ -13,6 +11,8 @@ services:
       - "5432:5432"
     volumes:
       - ./database/migrations/001_initial_schema_and_rls.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
+      - ./database/migrations/003_clients_ads_prospecting_chat_tables.sql:/docker-entrypoint-initdb.d/003_clients_ads.sql:ro
+      - ./database/migrations/004_schema_hardening.sql:/docker-entrypoint-initdb.d/004_hardening.sql:ro
       - opensketch_pgdata:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d opensketch"]

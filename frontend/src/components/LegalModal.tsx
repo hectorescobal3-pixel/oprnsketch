@@ -140,6 +140,17 @@ export const LegalModal: React.FC<LegalModalProps> = ({
     setActiveTab(initialTab);
   }, [initialTab, isOpen]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const cardBg = isLight ? '#FFFFFF' : '#1C1E22';
@@ -164,6 +175,9 @@ export const LegalModal: React.FC<LegalModalProps> = ({
     >
       <div
         className="responsive-modal-card"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Documentos Legais e Privacidade"
         onClick={(e) => e.stopPropagation()}
         style={{
           backgroundColor: cardBg,

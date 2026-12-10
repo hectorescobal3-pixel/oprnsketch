@@ -267,57 +267,103 @@ export const ProspeccaoView: React.FC = () => {
     const abortTimer = setTimeout(() => controller.abort(), 9000);
 
     try {
-      const apiBase = getApiBaseUrl();
-      const idToken = await getCurrentFirebaseIdToken();
-      const res = await fetch(`${apiBase}/api/ai/prospection`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
-        },
-        credentials: 'include',
-        signal: controller.signal,
-        body: JSON.stringify({
-          profession: selectedProfession,
-          state: targetState,
-          city: targetCity,
-        }),
-      });
-      clearTimeout(abortTimer);
+      try {
+        const apiBase = getApiBaseUrl();
+        const idToken = await getCurrentFirebaseIdToken();
+        const res = await fetch(`${apiBase}/api/ai/prospection`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+          },
+          credentials: 'include',
+          signal: controller.signal,
+          body: JSON.stringify({
+            profession: selectedProfession,
+            state: targetState,
+            city: targetCity,
+          }),
+        });
+        clearTimeout(abortTimer);
 
-      const contentType = res.headers.get('content-type') || '';
-      if (res.ok && contentType.includes('application/json')) {
-        const data = await res.json();
-        if (Array.isArray(data?.opportunities)) {
-          const opps: PlaceOpportunity[] = (data.opportunities as Array<Partial<PlaceOpportunity> & { category?: string; address?: string; phone?: string; latitude?: number; longitude?: number }>).map((raw, idx) => {
-            const lat = typeof raw.coordinates?.lat === 'number' ? raw.coordinates.lat : (typeof raw.latitude === 'number' ? raw.latitude : -14.235);
-            const lng = typeof raw.coordinates?.lng === 'number' ? raw.coordinates.lng : (typeof raw.longitude === 'number' ? raw.longitude : -51.925);
-            return {
-              id: raw.id || `opp-${idx}`,
-              name: raw.name || 'Empresa mapeada',
-              cnpj: raw.cnpj || '00.000.000/0001-00',
-              profession: raw.profession || selectedProfession,
-              area: raw.area || raw.category || 'Geral',
-              state: raw.state || targetState,
-              city: raw.city || targetCity || 'Brasil',
-              formattedAddress: raw.formattedAddress || raw.address || `${raw.city || targetCity} - ${raw.state || targetState}`,
-              coordinates: {
-                lat,
-                lng,
-                x: Number(((lng + 180) * (100 / 360)).toFixed(2)),
-                y: Number(((90 - lat) * (100 / 180)).toFixed(2)),
-              },
-              rating: typeof raw.rating === 'number' ? raw.rating : 4.8,
-              userRatingsTotal: typeof raw.userRatingsTotal === 'number' ? raw.userRatingsTotal : 30,
-              phoneNumber: raw.phoneNumber || raw.phone || 'Sem telefone público',
-              website: raw.website || '',
-              email: raw.email || '',
-              fitScore: typeof raw.fitScore === 'number' ? raw.fitScore : 92,
-              estimatedVolume: raw.estimatedVolume || 'R$ 30.000 / mês',
-              notes: raw.notes || 'Oportunidade B2B mapeada.',
-            };
-          });
-          const mappedLeads: B2BLead[] = opps.map((opp, idx) => ({
+        const contentType = res.headers.get('content-type') || '';
+        if (res.ok && contentType.includes('application/json')) {
+          const data = await res.json();
+          if (Array.isArray(data?.opportunities)) {
+            const opps: PlaceOpportunity[] = (data.opportunities as Array<Partial<PlaceOpportunity> & { category?: string; address?: string; phone?: string; latitude?: number; longitude?: number }>).map((raw, idx) => {
+              const lat = typeof raw.coordinates?.lat === 'number' ? raw.coordinates.lat : (typeof raw.latitude === 'number' ? raw.latitude : -14.235);
+              const lng = typeof raw.coordinates?.lng === 'number' ? raw.coordinates.lng : (typeof raw.longitude === 'number' ? raw.longitude : -51.925);
+              return {
+                id: raw.id || `opp-${idx}`,
+                name: raw.name || 'Empresa mapeada',
+                cnpj: raw.cnpj || '00.000.000/0001-00',
+                profession: raw.profession || selectedProfession,
+                area: raw.area || raw.category || 'Geral',
+                state: raw.state || targetState,
+                city: raw.city || targetCity || 'Brasil',
+                formattedAddress: raw.formattedAddress || raw.address || `${raw.city || targetCity} - ${raw.state || targetState}`,
+                coordinates: {
+                  lat,
+                  lng,
+                  x: Number(((lng + 180) * (100 / 360)).toFixed(2)),
+                  y: Number(((90 - lat) * (100 / 180)).toFixed(2)),
+                },
+                rating: typeof raw.rating === 'number' ? raw.rating : 4.8,
+                userRatingsTotal: typeof raw.userRatingsTotal === 'number' ? raw.userRatingsTotal : 30,
+                phoneNumber: raw.phoneNumber || raw.phone || 'Sem telefone público',
+                website: raw.website || '',
+                email: raw.email || '',
+                fitScore: typeof raw.fitScore === 'number' ? raw.fitScore : 92,
+                estimatedVolume: raw.estimatedVolume || 'R$ 30.000 / mês',
+                notes: raw.notes || 'Oportunidade B2B mapeada.',
+              };
+            });
+            const mappedLeads: B2BLead[] = opps.map((opp, idx) => ({
+              id: opp.id,
+              companyName: opp.name,
+              cnpj: opp.cnpj,
+              segment: opp.profession,
+              fitScore: opp.fitScore,
+              estimatedVolume: opp.estimatedVolume,
+              region: `${opp.city} - ${opp.state}`,
+              status: 'NOVO',
+              contactPerson: data.opportunities[idx]?.contactPerson || 'Responsável Comercial',
+              contactPhone: opp.phoneNumber,
+              contactEmail: opp.email,
+              notes: [opp.notes],
+              lastInteraction: new Date().toLocaleDateString('pt-BR'),
+            }));
+            setOpportunities(opps);
+            setSearchedLeads(mappedLeads);
+            if (opps.length > 0) {
+              const cachePayload = { ts: Date.now(), opps, leads: mappedLeads };
+              b2bMemCacheRef.current.set(cacheKey, cachePayload);
+              try {
+                localStorage.setItem(cacheKey, JSON.stringify(cachePayload));
+              } catch (err: unknown) {
+                logClientWarning('ProspeccaoView.action', err);
+              }
+            }
+            handleGeneratePhrases(undefined, undefined, targetCity, targetState);
+            return;
+          }
+        }
+      } catch (err: unknown) {
+        clearTimeout(abortTimer);
+        logClientWarning('ProspeccaoView.backendProspectionFallback', err);
+      }
+
+      const fallbackResults = await PlacesProspectingService.searchPlaces({
+        profession: selectedProfession,
+        state: targetState,
+        city: targetCity,
+        query: targetCity,
+        skipBackend: true,
+      });
+      setOpportunities(fallbackResults);
+      if (targetCity || targetState !== 'TODOS') {
+        setSearchedLeads(
+          fallbackResults.map((opp) => ({
             id: opp.id,
             companyName: opp.name,
             cnpj: opp.cnpj,
@@ -326,59 +372,17 @@ export const ProspeccaoView: React.FC = () => {
             estimatedVolume: opp.estimatedVolume,
             region: `${opp.city} - ${opp.state}`,
             status: 'NOVO',
-            contactPerson: data.opportunities[idx]?.contactPerson || 'Responsável Comercial',
+            contactPerson: 'Responsável Comercial',
             contactPhone: opp.phoneNumber,
             contactEmail: opp.email,
             notes: [opp.notes],
             lastInteraction: new Date().toLocaleDateString('pt-BR'),
-          }));
-          setOpportunities(opps);
-          setSearchedLeads(mappedLeads);
-          if (opps.length > 0) {
-            const cachePayload = { ts: Date.now(), opps, leads: mappedLeads };
-            b2bMemCacheRef.current.set(cacheKey, cachePayload);
-            try {
-              localStorage.setItem(cacheKey, JSON.stringify(cachePayload));
-            } catch (err: unknown) {
-      logClientWarning('ProspeccaoView.action', err);
-    }
-          }
-          handleGeneratePhrases(undefined, undefined, targetCity, targetState);
-          return;
-        }
+          }))
+        );
+        handleGeneratePhrases(undefined, undefined, targetCity, targetState);
       }
-    } catch {
-      clearTimeout(abortTimer);
     } finally {
       setIsSearchingB2B(false);
-    }
-
-    const fallbackResults = await PlacesProspectingService.searchPlaces({
-      profession: selectedProfession,
-      state: targetState,
-      city: targetCity,
-      query: targetCity,
-    });
-    setOpportunities(fallbackResults);
-    if (targetCity || targetState !== 'TODOS') {
-      setSearchedLeads(
-        fallbackResults.map((opp) => ({
-          id: opp.id,
-          companyName: opp.name,
-          cnpj: opp.cnpj,
-          segment: opp.profession,
-          fitScore: opp.fitScore,
-          estimatedVolume: opp.estimatedVolume,
-          region: `${opp.city} - ${opp.state}`,
-          status: 'NOVO',
-          contactPerson: 'Responsável Comercial',
-          contactPhone: opp.phoneNumber,
-          contactEmail: opp.email,
-          notes: [opp.notes],
-          lastInteraction: new Date().toLocaleDateString('pt-BR'),
-        }))
-      );
-      handleGeneratePhrases(undefined, undefined, targetCity, targetState);
     }
   };
 
@@ -534,11 +538,15 @@ export const ProspeccaoView: React.FC = () => {
   };
 
   // Copiar frase para o clipboard
-  const handleCopyPhrase = (id: string, text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedId(id);
-    showToast('✓ Frase copiada para a área de transferência!');
-    setTimeout(() => setCopiedId(null), 2500);
+  const handleCopyPhrase = async (id: string, text: string) => {
+    try {
+      await navigator.clipboard?.writeText(text);
+      setCopiedId(id);
+      showToast('✓ Frase copiada para a área de transferência!');
+      setTimeout(() => setCopiedId(null), 2500);
+    } catch {
+      showToast('Não foi possível copiar automaticamente. Selecione o texto manualmente.');
+    }
   };
 
   return (
@@ -555,6 +563,9 @@ export const ProspeccaoView: React.FC = () => {
       {/* Toast de Notificação */}
       {feedbackToast && (
         <div
+          role="status"
+          aria-live="polite"
+          className="responsive-toast"
           style={{
             position: 'fixed',
             bottom: '24px',
@@ -628,7 +639,7 @@ export const ProspeccaoView: React.FC = () => {
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))',
           gap: '20px',
           marginBottom: '28px',
         }}
@@ -638,9 +649,13 @@ export const ProspeccaoView: React.FC = () => {
           <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: '#8A96A3', marginBottom: '8px' }}>
             1. PÚBLICO-ALVO / PROFISSÃO
           </label>
-          <div
+          <button
+            type="button"
+            aria-expanded={isProfDropdownOpen}
+            aria-haspopup="listbox"
             onClick={() => setIsProfDropdownOpen((prev) => !prev)}
             style={{
+              width: '100%',
               padding: '14px 18px',
               backgroundColor: '#1C1E22',
               border: isProfDropdownOpen ? '2px solid #3D5A73' : '1px solid #2C4257',
@@ -651,11 +666,12 @@ export const ProspeccaoView: React.FC = () => {
               cursor: 'pointer',
               userSelect: 'none',
               transition: 'all 0.15s ease',
+              textAlign: 'left',
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <span style={{ fontSize: '18px' }}>💼</span>
-              <span style={{ fontSize: '15px', fontWeight: 600, color: '#FFFFFF' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+              <span style={{ fontSize: '18px', flexShrink: 0 }}>💼</span>
+              <span style={{ fontSize: '15px', fontWeight: 600, color: '#FFFFFF', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {selectedProfession}
               </span>
             </div>
@@ -663,13 +679,14 @@ export const ProspeccaoView: React.FC = () => {
               style={{
                 fontSize: '11px',
                 color: '#8A96A3',
+                flexShrink: 0,
                 transform: isProfDropdownOpen ? 'rotate(180deg)' : 'rotate(0deg)',
                 transition: 'transform 0.2s ease',
               }}
             >
               ▼
             </span>
-          </div>
+          </button>
 
           {/* Dropdown Flutuante em Pílula */}
           {isProfDropdownOpen && (
@@ -765,15 +782,19 @@ export const ProspeccaoView: React.FC = () => {
         </div>
 
         {/* Barra 2: Segmentação Geográfica (Estado & Cidade / Busca Textual) */}
-        <div style={{ display: 'flex', gap: '12px' }}>
+        <div className="prospeccao-geo-row">
           {/* Seletor Estado (UF) */}
-          <div ref={stateDropdownRef} style={{ position: 'relative', width: '42%' }}>
+          <div ref={stateDropdownRef} className="prospeccao-state-col" style={{ position: 'relative' }}>
             <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: '#8A96A3', marginBottom: '8px' }}>
               2. ESTADO (UF)
             </label>
-            <div
+            <button
+              type="button"
+              aria-expanded={isStateDropdownOpen}
+              aria-haspopup="listbox"
               onClick={() => setIsStateDropdownOpen((prev) => !prev)}
               style={{
+                width: '100%',
                 padding: '14px 18px',
                 backgroundColor: '#1C1E22',
                 border: isStateDropdownOpen ? '2px solid #3D5A73' : '1px solid #2C4257',
@@ -802,7 +823,7 @@ export const ProspeccaoView: React.FC = () => {
               >
                 ▼
               </span>
-            </div>
+            </button>
 
             {/* Dropdown Estados */}
             {isStateDropdownOpen && (
@@ -866,8 +887,8 @@ export const ProspeccaoView: React.FC = () => {
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
               <div
                 style={{
-                  flex: 1,
-                  minWidth: '200px',
+                  flex: '1 1 200px',
+                  minWidth: 0,
                   display: 'flex',
                   alignItems: 'center',
                   backgroundColor: '#1C1E22',
@@ -877,7 +898,7 @@ export const ProspeccaoView: React.FC = () => {
                   height: '50px',
                 }}
               >
-                <span style={{ color: '#8A96A3', marginRight: '10px' }}>🔍</span>
+                <span style={{ color: '#8A96A3', marginRight: '10px', flexShrink: 0 }}>🔍</span>
                 <input
                   type="text"
                   placeholder={
@@ -899,6 +920,7 @@ export const ProspeccaoView: React.FC = () => {
                   }}
                   style={{
                     flex: 1,
+                    minWidth: 0,
                     backgroundColor: 'transparent',
                     border: 'none',
                     color: '#FFFFFF',
@@ -909,6 +931,7 @@ export const ProspeccaoView: React.FC = () => {
                 {cityOrSearchInput && (
                   <button
                     type="button"
+                    aria-label="Limpar cidade"
                     onClick={() => {
                       setCityOrSearchInput('');
                       setSearchedLeads([]);
@@ -963,7 +986,8 @@ export const ProspeccaoView: React.FC = () => {
                       position: 'absolute',
                       top: '80px',
                       left: 0,
-                      right: '170px',
+                      right: 0,
+                      maxWidth: '420px',
                       backgroundColor: '#1C1E22',
                       border: '1px solid #3D5A73',
                       borderRadius: '10px',
@@ -1009,7 +1033,7 @@ export const ProspeccaoView: React.FC = () => {
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: selectedOpp ? 'repeat(auto-fit, minmax(320px, 1fr))' : '1fr',
+          gridTemplateColumns: selectedOpp ? 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))' : '1fr',
           gap: '24px',
           marginBottom: '36px',
           transition: 'all 0.25s ease',
@@ -1165,6 +1189,8 @@ export const ProspeccaoView: React.FC = () => {
                 </span>
               </div>
               <button
+                type="button"
+                aria-label="Fechar detalhes da oportunidade"
                 onClick={() => setSelectedOpp(null)}
                 style={{
                   backgroundColor: 'transparent',
@@ -1343,32 +1369,36 @@ export const ProspeccaoView: React.FC = () => {
           style={{
             display: 'flex',
             alignItems: 'center',
+            flexWrap: 'wrap',
             backgroundColor: '#121417',
             border: '1px solid #3D5A73',
             borderRadius: '12px',
-            padding: '8px 16px',
-            gap: '12px',
+            padding: '10px 14px',
+            gap: '10px',
             marginBottom: '24px',
           }}
         >
-          <span style={{ fontSize: '18px', color: '#8A96A3' }}>💬</span>
-          <input
-            type="text"
-            placeholder="Ex: Abordagem que chame atenção de um restaurante... ou redução de custos"
-            value={aiPrompt}
-            onChange={(e) => setAiPrompt(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') handleGeneratePhrases();
-            }}
-            style={{
-              flex: 1,
-              backgroundColor: 'transparent',
-              border: 'none',
-              color: '#FFFFFF',
-              fontSize: '15px',
-              outline: 'none',
-            }}
-          />
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: '1 1 220px', minWidth: 0 }}>
+            <span style={{ fontSize: '18px', color: '#8A96A3', flexShrink: 0 }}>💬</span>
+            <input
+              type="text"
+              placeholder="Ex: Abordagem que chame atenção de um restaurante... ou redução de custos"
+              value={aiPrompt}
+              onChange={(e) => setAiPrompt(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') handleGeneratePhrases();
+              }}
+              style={{
+                flex: 1,
+                minWidth: 0,
+                backgroundColor: 'transparent',
+                border: 'none',
+                color: '#FFFFFF',
+                fontSize: '15px',
+                outline: 'none',
+              }}
+            />
+          </div>
 
           {/* Botão Escurecido com Alto Contraste Nítido 50+ */}
           <button
@@ -1404,10 +1434,8 @@ export const ProspeccaoView: React.FC = () => {
 
         {/* Lista de Frases Geradas Prontas com Botão Copiar */}
         <div
+          className="prospeccao-phrases-grid"
           style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(3, 1fr)',
-            gap: '16px',
             position: 'relative',
             opacity: isGeneratingPhrases ? 0.45 : 1,
             transition: 'opacity 0.2s ease',

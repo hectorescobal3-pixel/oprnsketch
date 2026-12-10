@@ -5,6 +5,7 @@ import { SESSION_COOKIE_NAME } from './cookie-manager';
 import { hashTokenSha256 } from './crypto-utils';
 import { fetchWithTimeout } from './fetch-with-timeout';
 import { getFirestoreProjectId } from './firestore-rest-client';
+import { logNonFatalError } from './safe-log';
 
 export function getMasterOwnerEmail(): string {
   return String(process.env.OWNER_MASTER_EMAIL || 'escorpsystems@gmail.com')
@@ -44,6 +45,7 @@ export type AuthenticatedFastifyRequest = FastifyRequest & {
 
 export class AuthGuard {
   private readonly googleClient: OAuth2Client;
+  private firebaseCertsCache: { certs: Record<string, string>; expiresAt: number } | null = null;
 
   constructor(
     private readonly redis: Redis,
@@ -85,15 +87,29 @@ export class AuthGuard {
     if (!projectId) {
       throw new Error('FIREBASE_PROJECT_ID_NOT_CONFIGURED');
     }
-    const certsRes = await fetchWithTimeout(
-      'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com',
-      {},
-      8000
-    );
-    if (!certsRes.ok) {
-      throw new Error('FIREBASE_CERTS_UNAVAILABLE');
+
+    let certs: Record<string, string>;
+    if (this.firebaseCertsCache && Date.now() < this.firebaseCertsCache.expiresAt) {
+      certs = this.firebaseCertsCache.certs;
+    } else {
+      const certsRes = await fetchWithTimeout(
+        'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com',
+        {},
+        8000
+      );
+      if (!certsRes.ok) {
+        throw new Error('FIREBASE_CERTS_UNAVAILABLE');
+      }
+      certs = (await certsRes.json()) as Record<string, string>;
+      const cacheControl = certsRes.headers.get('cache-control') || '';
+      const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+      const maxAgeSec = maxAgeMatch ? Math.min(Math.max(Number(maxAgeMatch[1]), 60), 3600) : 300;
+      this.firebaseCertsCache = {
+        certs,
+        expiresAt: Date.now() + maxAgeSec * 1000,
+      };
     }
-    const certs = (await certsRes.json()) as Record<string, string>;
+
     const loginTicket = await this.googleClient.verifySignedJwtWithCertsAsync(
       idToken,
       certs,
@@ -133,17 +149,39 @@ export class AuthGuard {
 
     // Check Redis session state using SHA-256 digest of the session token
     const sessionKey = `sess:${hashTokenSha256(unsigned.value)}`;
-    const sessionRaw = await this.redis.get(sessionKey);
+    let sessionRaw: string | null = null;
+    const redisStatus = (this.redis as unknown as { status?: string }).status;
+    if (typeof this.redis.get === 'function' && (redisStatus === undefined || redisStatus === 'ready')) {
+      try {
+        sessionRaw = await this.redis.get(sessionKey);
+      } catch (err: unknown) {
+        logNonFatalError('AuthGuard.authenticate.redisGet', err);
+        sessionRaw = null;
+      }
+    }
 
     if (!sessionRaw) {
       reply.status(401).send({ error: 'SESSION_EXPIRED', message: 'Session does not exist or expired.' });
       return;
     }
 
-    const sessionData: AuthenticatedUserSession = JSON.parse(sessionRaw);
+    let sessionData: AuthenticatedUserSession;
+    try {
+      sessionData = JSON.parse(sessionRaw) as AuthenticatedUserSession;
+    } catch {
+      reply.status(401).send({ error: 'SESSION_EXPIRED', message: 'Session does not exist or expired.' });
+      return;
+    }
+    if (!sessionData || typeof sessionData !== 'object' || !sessionData.userId) {
+      reply.status(401).send({ error: 'SESSION_EXPIRED', message: 'Session does not exist or expired.' });
+      return;
+    }
 
     // Context resolution from request headers (client passes X-Workspace-Context: "personal" | orgUuid)
-    const clientScopeHeader = request.headers['x-workspace-context'] as string | undefined;
+    const rawScopeHeader = request.headers['x-workspace-context'];
+    const clientScopeHeader = Array.isArray(rawScopeHeader)
+      ? rawScopeHeader[0]
+      : rawScopeHeader;
     if (clientScopeHeader && clientScopeHeader !== 'personal') {
       const normalizedHeader = String(clientScopeHeader).trim();
       const allowedList = Array.isArray(sessionData.allowedOrgIds)
@@ -174,6 +212,13 @@ export class AuthGuard {
    * Revokes session immediately in Redis (O(1)).
    */
   public async revokeSession(sessionId: string): Promise<void> {
-    await this.redis.del(`sess:${hashTokenSha256(sessionId)}`);
+    const redisStatus = (this.redis as unknown as { status?: string }).status;
+    if (typeof this.redis.del === 'function' && (redisStatus === undefined || redisStatus === 'ready')) {
+      try {
+        await this.redis.del(`sess:${hashTokenSha256(sessionId)}`);
+      } catch (err: unknown) {
+        logNonFatalError('AuthGuard.revokeSession.redisDel', err);
+      }
+    }
   }
 }

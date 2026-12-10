@@ -26,13 +26,30 @@ export const MetasObjetivosView: React.FC<MetasObjetivosViewProps> = ({ context 
   const { toastMessage, showToast } = useToast(3000);
 
   useEffect(() => {
-    const loaded = AppStorage.getMetas(context.type);
-    setMetas(loaded);
-    setFormProgress(loaded.realizadoTotal);
-    setFormTitle(loaded.goalTitle || 'Meta Geral de Atividades');
-    setFormCycle(loaded.cycleName || 'Ciclo Q4 2026');
-    setFormDeadline(loaded.deadline || '31/12/2026');
+    const loadMetas = () => {
+      const loaded = AppStorage.getMetas(context.type);
+      setMetas(loaded);
+      setFormProgress(loaded.realizadoTotal);
+      setFormTitle(loaded.goalTitle || 'Meta Geral de Atividades');
+      setFormCycle(loaded.cycleName || 'Ciclo Q4 2026');
+      setFormDeadline(loaded.deadline || '31/12/2026');
+    };
+    loadMetas();
+    const onCloudSynced = () => loadMetas();
+    window.addEventListener('opensketch:cloud-synced', onCloudSynced);
+    return () => window.removeEventListener('opensketch:cloud-synced', onCloudSynced);
   }, [context.type]);
+
+  useEffect(() => {
+    if (!isModalOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isModalOpen]);
 
   if (!metas) return null;
 
@@ -112,6 +129,9 @@ export const MetasObjetivosView: React.FC<MetasObjetivosViewProps> = ({ context 
       {/* Toast Notification */}
       {toastMessage && (
         <div
+          role="status"
+          aria-live="polite"
+          className="responsive-toast"
           style={{
             position: 'fixed',
             bottom: '28px',
@@ -123,7 +143,7 @@ export const MetasObjetivosView: React.FC<MetasObjetivosViewProps> = ({ context 
             color: '#D9DEE4',
             fontSize: '14px',
             boxShadow: '0 8px 24px rgba(0,0,0,0.6)',
-            zIndex: 1100,
+            zIndex: 3000,
             display: 'flex',
             alignItems: 'center',
             gap: '10px',
@@ -175,6 +195,7 @@ export const MetasObjetivosView: React.FC<MetasObjetivosViewProps> = ({ context 
         <div>
           {progressPercent === 0 ? (
             <button
+              type="button"
               onClick={handleOpenModal}
               title="Iniciar acompanhamento de progresso"
               style={{
@@ -196,6 +217,7 @@ export const MetasObjetivosView: React.FC<MetasObjetivosViewProps> = ({ context 
             </button>
           ) : (
             <button
+              type="button"
               onClick={handleOpenModal}
               title="Ajustar ou atualizar o progresso do trabalho"
               style={{
@@ -238,7 +260,7 @@ export const MetasObjetivosView: React.FC<MetasObjetivosViewProps> = ({ context 
           position: 'relative',
         }}
       >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: '16px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', flexWrap: 'wrap', gap: '12px', marginBottom: '16px' }}>
           <div>
             <span style={{ fontSize: '12px', color: '#8A96A3', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
               Objetivo Ativo ({context.type === 'CORPORATE' ? 'Minha Empresa' : 'Meu Trabalho'})
@@ -331,7 +353,7 @@ export const MetasObjetivosView: React.FC<MetasObjetivosViewProps> = ({ context 
           </div>
         </div>
 
-        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', color: '#8A96A3' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', fontSize: '13px', color: '#8A96A3' }}>
           <span>
             {progressPercent === 0
               ? 'Nenhuma etapa lançada ainda. Clique em "+ Lançar Progresso" acima para começar.'
@@ -344,7 +366,7 @@ export const MetasObjetivosView: React.FC<MetasObjetivosViewProps> = ({ context 
       </div>
 
       {/* Distribution Section: Real SVG Donut Chart + Interactive Category Tooltips */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '24px' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: '24px' }}>
         {/* Donut Chart Card */}
         <div
           style={{
@@ -358,7 +380,7 @@ export const MetasObjetivosView: React.FC<MetasObjetivosViewProps> = ({ context 
             position: 'relative',
           }}
         >
-          <div style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
+          <div style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '16px' }}>
             <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 600, color: '#D9DEE4' }}>
               Divisão de Etapas do Trabalho
             </h3>
@@ -383,6 +405,7 @@ export const MetasObjetivosView: React.FC<MetasObjetivosViewProps> = ({ context 
                     }}
                     onMouseEnter={() => setHoveredSliceIndex(slice.index)}
                     onMouseLeave={() => setHoveredSliceIndex(null)}
+                    onClick={() => setHoveredSliceIndex((prev) => (prev === slice.index ? null : slice.index))}
                   />
                 );
               })}
@@ -493,6 +516,7 @@ export const MetasObjetivosView: React.FC<MetasObjetivosViewProps> = ({ context 
                 key={idx}
                 onMouseEnter={() => setHoveredSliceIndex(idx)}
                 onMouseLeave={() => setHoveredSliceIndex(null)}
+                onClick={() => setHoveredSliceIndex((prev) => (prev === idx ? null : idx))}
                 style={{
                   display: 'flex',
                   flexDirection: 'column',
@@ -551,12 +575,21 @@ export const MetasObjetivosView: React.FC<MetasObjetivosViewProps> = ({ context 
       {/* ================= MODAL ÚNICO E DINÂMICO (LANÇAR OU AJUSTAR) ================= */}
       {isModalOpen && (
         <div style={modalBackdropStyle} onClick={() => setIsModalOpen(false)}>
-          <div style={modalBoxStyle} onClick={(e) => e.stopPropagation()}>
+          <div
+            className="responsive-modal-card"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="metas-modal-title"
+            style={modalBoxStyle}
+            onClick={(e) => e.stopPropagation()}
+          >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
-              <h2 style={{ margin: 0, fontSize: '18px', fontWeight: 600, color: '#D9DEE4' }}>
+              <h2 id="metas-modal-title" style={{ margin: 0, fontSize: '18px', fontWeight: 600, color: '#D9DEE4' }}>
                 {progressPercent === 0 ? 'Lançar Progresso do Trabalho' : 'Ajustar Progresso do Trabalho'}
               </h2>
               <button
+                type="button"
+                aria-label="Fechar modal"
                 onClick={() => setIsModalOpen(false)}
                 style={{
                   background: 'none',
@@ -564,6 +597,8 @@ export const MetasObjetivosView: React.FC<MetasObjetivosViewProps> = ({ context 
                   color: '#8A96A3',
                   fontSize: '20px',
                   cursor: 'pointer',
+                  minWidth: '40px',
+                  minHeight: '40px',
                 }}
               >
                 ✕
@@ -668,6 +703,8 @@ export const MetasObjetivosView: React.FC<MetasObjetivosViewProps> = ({ context 
                   display: 'flex',
                   justifyContent: 'space-between',
                   alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: '10px',
                   marginTop: '24px',
                   paddingTop: '16px',
                   borderTop: '1px solid #272C34',
@@ -723,7 +760,9 @@ const modalBackdropStyle: React.CSSProperties = {
   display: 'flex',
   alignItems: 'center',
   justifyContent: 'center',
-  zIndex: 1000,
+  padding: '16px',
+  boxSizing: 'border-box',
+  zIndex: 2000,
 };
 
 const modalBoxStyle: React.CSSProperties = {
@@ -733,6 +772,9 @@ const modalBoxStyle: React.CSSProperties = {
   padding: '28px',
   maxWidth: '480px',
   width: '100%',
+  maxHeight: '90vh',
+  overflowY: 'auto',
+  boxSizing: 'border-box',
   boxShadow: '0 8px 32px rgba(0,0,0,0.6)',
 };
 

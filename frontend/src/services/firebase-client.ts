@@ -171,7 +171,7 @@ export async function registerWithEmailFirebase(
     await updateProfile(cred.user, { displayName: name.trim() });
   }
   sendEmailVerification(cred.user).catch((err: unknown) => logClientWarning('firebase.sendEmailVerification', err));
-  const idToken = await cred.user.getIdToken();
+  const idToken = await cred.user.getIdToken(true);
   lastIdToken = idToken;
   return {
     uid: cred.user.uid,

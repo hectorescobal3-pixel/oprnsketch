@@ -363,6 +363,7 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
 
   return (
     <div
+      className="responsive-view-container"
       style={{
         flex: 1,
         padding: '24px',
@@ -404,7 +405,7 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
       </div>
 
       {/* Grid Principal: Calculadora + Resultados */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(310px, 1fr))', gap: '18px' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '18px' }}>
         {isPersonalEnv ? (
           <>
             {/* Parâmetros: Meu Trabalho */}
@@ -412,7 +413,7 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
               <h2 style={{ margin: '0 0 16px 0', fontSize: '16px', fontWeight: 700 }}>
                 Parâmetros da Negociação & Comissão
               </h2>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+              <div className="responsive-two-col-grid">
                 <label style={{ fontSize: '12px', color: '#94A3B8', display: 'flex', flexDirection: 'column', gap: '5px' }}>
                   Valor da Venda / Tabela (R$)
                   <input
@@ -471,7 +472,7 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
               <h2 style={{ margin: '0 0 16px 0', fontSize: '16px', fontWeight: 700 }}>
                 Diagnóstico de Fechamento & Comissão
               </h2>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '14px' }}>
+              <div className="responsive-two-col-grid" style={{ marginBottom: '14px' }}>
                 <div style={{ backgroundColor: '#121417', border: '1px solid #272C34', borderRadius: '10px', padding: '12px' }}>
                   <div style={{ fontSize: '11px', color: '#94A3B8' }}>Preço Mínimo de Fechamento Autorizado (R$)</div>
                   <div style={{ fontSize: '20px', fontWeight: 800, color: '#F8FAFC', marginTop: '4px' }}>
@@ -591,7 +592,7 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
               <h2 style={{ margin: '0 0 16px 0', fontSize: '16px', fontWeight: 700 }}>
                 Calculadora Comercial & Margem
               </h2>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 180px), 1fr))', gap: '12px' }}>
                 <label style={{ fontSize: '12px', color: '#94A3B8', display: 'flex', flexDirection: 'column', gap: '5px' }}>
                   Preço de Venda (R$)
                   <input
@@ -706,7 +707,7 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
                   </div>
                 </div>
 
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                <div className="responsive-two-col-grid">
                   <div style={{ backgroundColor: '#121417', border: '1px solid #272C34', borderRadius: '10px', padding: '14px' }}>
                     <div style={{ fontSize: '12px', color: '#94A3B8' }}>Comissão por Venda (R$)</div>
                     <div style={{ fontSize: '20px', fontWeight: 800, color: '#93C5FD', marginTop: '4px' }}>
@@ -749,7 +750,7 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
       </div>
 
       {/* Simulador de Meta (Meu Trabalho) + Consultoria Mike • Finanças */}
-      <div style={{ display: 'grid', gridTemplateColumns: isPersonalEnv ? 'repeat(auto-fit, minmax(310px, 1fr))' : '1fr', gap: '18px' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: isPersonalEnv ? 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))' : '1fr', gap: '18px' }}>
         {isPersonalEnv && (
           <div style={cardStyle}>
             <h2 style={{ margin: '0 0 12px 0', fontSize: '16px', fontWeight: 700 }}>
@@ -794,6 +795,12 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
               type="text"
               value={aiQuestion}
               onChange={(e) => setAiQuestion(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !isLoadingAi) {
+                  e.preventDefault();
+                  void handleAskMike(aiQuestion.trim() || undefined);
+                }
+              }}
               placeholder="Ex: Tenho planos de R$ 39,99 e R$ 119,99, quanto dar de comissão?"
               style={{ ...inputStyle, width: '100%' }}
             />

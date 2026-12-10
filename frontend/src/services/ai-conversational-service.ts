@@ -435,47 +435,54 @@ ${leadsSummary}
     const now = new Date();
     const fallbackMonth = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
 
-    try {
-      const idToken = await getCurrentFirebaseIdToken();
-      const res = await fetch(`${getApiBaseUrl()}/api/ai/quota`, {
-        method: 'GET',
-        headers: {
-          ...this.getAiSecurityHeaders(),
-          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
-        },
-        credentials: 'include',
-      });
-      if (res.ok) {
-        const data = (await res.json()) as {
-          plan: 'free' | 'essential_monthly' | 'pro_lifetime';
-          used: number;
-          limit: number;
-          remaining: number;
-          resetMonth: string;
-          byokActive: boolean;
-          isOwner?: boolean;
-          role?: string;
-        };
-        if (data?.isOwner === true || data?.role === 'owner') {
-          applyAuthenticatedPlanState({
-            plan: 'pro_lifetime',
-            isOwner: true,
-            role: 'owner',
-            lifetimeAccess: true,
-            unlimitedQuota: true,
-          });
+    if (typeof window !== 'undefined' || getApiBaseUrl()) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 10000);
+      try {
+        const idToken = await getCurrentFirebaseIdToken();
+        const res = await fetch(`${getApiBaseUrl()}/api/ai/quota`, {
+          method: 'GET',
+          headers: {
+            ...this.getAiSecurityHeaders(),
+            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+          },
+          credentials: 'include',
+          signal: controller.signal,
+        });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            plan: 'free' | 'essential_monthly' | 'pro_lifetime';
+            used: number;
+            limit: number;
+            remaining: number;
+            resetMonth: string;
+            byokActive: boolean;
+            isOwner?: boolean;
+            role?: string;
+          };
+          if (data?.isOwner === true || data?.role === 'owner') {
+            applyAuthenticatedPlanState({
+              plan: 'pro_lifetime',
+              isOwner: true,
+              role: 'owner',
+              lifetimeAccess: true,
+              unlimitedQuota: true,
+            });
+          }
+          if (typeof data?.remaining === 'number' && typeof data?.limit === 'number') {
+            try {
+              localStorage.setItem('opensketch_ai_quota_snapshot', JSON.stringify(data));
+            } catch (err: unknown) {
+              logClientWarning('aiConversational.op_17519', err);
+            }
+            return data;
+          }
         }
-        if (typeof data?.remaining === 'number' && typeof data?.limit === 'number') {
-          try {
-            localStorage.setItem('opensketch_ai_quota_snapshot', JSON.stringify(data));
-          } catch (err: unknown) {
-      logClientWarning('aiConversational.op_17519', err);
-    }
-          return data;
-        }
+      } catch (err: unknown) {
+        logClientWarning('aiConversational.fallback_17531', err);
+      } finally {
+        clearTimeout(timeoutId);
       }
-    } catch (err: unknown) {
-      logClientWarning('aiConversational.fallback_17531', err);
     }
 
     try {
@@ -503,10 +510,14 @@ ${leadsSummary}
   public static async callBackendAiProxy(
     query: string,
     snapshot: WorkspaceContextSnapshot,
-    history: ChatHistoryMessage[] = [],
+    _history: ChatHistoryMessage[] = [],
     customFetch?: typeof fetch,
     attachment?: ChatAttachment
   ): Promise<AiChatResponse | null> {
+    if (!customFetch && typeof window === 'undefined' && !getApiBaseUrl()) {
+      return null;
+    }
+
     const fetchImpl = customFetch || (typeof window !== 'undefined' ? window.fetch.bind(window) : fetch);
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 24000);
@@ -525,7 +536,6 @@ ${leadsSummary}
         body: JSON.stringify({
           prompt: query.slice(0, 1500),
           workspaceSnapshot: snapshot,
-          history: history.slice(-4),
           attachment: attachment
             ? {
                 fileName: attachment.fileName,
@@ -537,9 +547,25 @@ ${leadsSummary}
         signal: controller.signal,
       });
 
-      clearTimeout(timeout);
-
       if (!response.ok) {
+        if (response.status === 400 || response.status === 403) {
+          try {
+            const errPayload = (await response.json()) as { error?: string; message?: string };
+            const explicitErrors = new Set([
+              'PROMPT_SECURITY_VIOLATION',
+              'INVALID_ATTACHMENT',
+              'ATTACHMENT_TOO_LARGE',
+              'MAGIC_BYTES_MISMATCH',
+              'PLAN_ENVIRONMENT_FORBIDDEN',
+              'FORBIDDEN_BYOK_ACCESS',
+            ]);
+            if (errPayload?.error && explicitErrors.has(errPayload.error) && errPayload.message) {
+              return { text: String(errPayload.message) };
+            }
+          } catch (parseErr: unknown) {
+            logClientWarning('aiConversational.callBackendAiProxyErrorParse', parseErr);
+          }
+        }
         return null;
       }
 
@@ -577,9 +603,11 @@ ${leadsSummary}
         };
       }
       return null;
-    } catch {
-      clearTimeout(timeout);
+    } catch (err: unknown) {
+      logClientWarning('aiConversational.callBackendAiProxy', err);
       return null;
+    } finally {
+      clearTimeout(timeout);
     }
   }
 
@@ -1326,33 +1354,42 @@ Como podemos ajudar você agora?`,
       text: string;
     }>
   > {
-    try {
+    if (typeof window !== 'undefined' || getApiBaseUrl()) {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 10000);
-      const idToken = await getCurrentFirebaseIdToken();
-      const response = await fetch(`${getApiBaseUrl()}/api/prospecting/generate-phrases`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...this.getAiSecurityHeaders(),
-          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
-        },
-        credentials: 'include',
-        body: JSON.stringify(params),
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
+      try {
+        const idToken = await getCurrentFirebaseIdToken();
+        const response = await fetch(`${getApiBaseUrl()}/api/prospecting/generate-phrases`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...this.getAiSecurityHeaders(),
+            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+          },
+          credentials: 'include',
+          body: JSON.stringify({
+            profession: params.profession,
+            state: params.state,
+            city: params.city,
+            customPrompt: params.customPrompt,
+            targetCompany: params.targetCompany,
+          }),
+          signal: controller.signal,
+        });
 
-      if (response.ok) {
-        const data = (await response.json()) as {
-          phrases?: Array<{ id: string; title: string; channel: string; text: string }>;
-        };
-        if (Array.isArray(data?.phrases) && data.phrases.length > 0) {
-          return data.phrases;
+        if (response.ok) {
+          const data = (await response.json()) as {
+            phrases?: Array<{ id: string; title: string; channel: string; text: string }>;
+          };
+          if (Array.isArray(data?.phrases) && data.phrases.length > 0) {
+            return data.phrases;
+          }
         }
+      } catch (err: unknown) {
+        logClientWarning('aiConversational.fallback_54497', err);
+      } finally {
+        clearTimeout(timeoutId);
       }
-    } catch (err: unknown) {
-      logClientWarning('aiConversational.fallback_54497', err);
     }
 
     // 1. Normalização rigorosa de Localidade: nunca exibe "TODOS" ou "- TODOS"
@@ -1434,34 +1471,6 @@ Como podemos ajudar você agora?`,
       .replace(/profissionais\s+e\s+empresas\s+de\s+empresas?/gi, 'empresas e parceiros')
       .replace(/\s+/g, ' ')
       .trim();
-
-    // 4. Roteamento Seguro via Backend (/api/prospecting/generate-phrases)
-    try {
-      const fetchImpl = typeof window !== 'undefined' ? window.fetch.bind(window) : fetch;
-      const idToken = await getCurrentFirebaseIdToken();
-      const res = await fetchImpl(`${getApiBaseUrl()}/api/prospecting/generate-phrases`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
-        },
-        credentials: 'include',
-        body: JSON.stringify({
-          customPrompt: customText,
-          profession: cleanSector,
-          targetCompany: params.targetCompany,
-        }),
-      });
-
-      if (res.ok) {
-        const data = (await res.json()) as { phrases?: Array<{ id: string; title: string; channel: string; text: string }>; error?: string };
-        if (data && data.phrases && Array.isArray(data.phrases) && data.phrases.length === 3) {
-          return data.phrases;
-        }
-      }
-    } catch (err: unknown) {
-      logClientWarning('aiConversational.fallback_61660', err);
-    }
 
     // 5. Motor Cognitivo Dinâmico Inteligente (Fallback em português impecável, adaptado ao pedido real)
     let phrase1 = '';

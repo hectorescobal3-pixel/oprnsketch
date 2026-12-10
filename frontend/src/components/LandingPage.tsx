@@ -306,6 +306,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             grid-template-columns: 1fr;
           }
         }
+        @media (max-width: 420px) {
+          .lp-container {
+            padding: 0 16px;
+          }
+        }
       `}</style>
 
       {/* ================= CABEÇALHO FIXO ================= */}
@@ -1193,7 +1198,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 <div
                   style={{
                     display: 'grid',
-                    gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))',
                     gap: '20px',
                     alignItems: 'center',
                   }}
@@ -1305,7 +1310,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 <div
                   style={{
                     display: 'grid',
-                    gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))',
                     gap: '28px',
                     alignItems: 'start',
                   }}
@@ -1413,7 +1418,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 <div
                   style={{
                     display: 'grid',
-                    gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))',
                     gap: '22px',
                   }}
                 >
@@ -1753,7 +1758,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 <div style={{ fontSize: '12px', fontWeight: 700, color: '#4A7296', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: '16px' }}>
                   Leitura Completa Disponível Agora
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '20px' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '20px' }}>
                   {[
                     {
                       id: 'A' as const,
@@ -2281,6 +2286,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 <div style={{ display: 'flex', justifyContent: 'center', flexWrap: 'wrap', gap: '14px', marginBottom: '22px' }}>
                   <button
                     type="button"
+                    disabled={checkoutLoadingPlan !== null}
                     onClick={() => handlePlanClick('vitalicio')}
                     style={{
                       padding: '14px 26px',
@@ -2290,14 +2296,16 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       color: '#C2410C',
                       fontSize: '15px',
                       fontWeight: 800,
-                      cursor: 'pointer',
+                      cursor: checkoutLoadingPlan ? 'wait' : 'pointer',
+                      opacity: checkoutLoadingPlan && checkoutLoadingPlan !== 'vitalicio' ? 0.7 : 1,
                       boxShadow: '0 10px 24px rgba(0, 0, 0, 0.22)',
                     }}
                   >
-                    Garantir Acesso Vitalício →
+                    {checkoutLoadingPlan === 'vitalicio' ? 'Abrindo Checkout PagBank...' : 'Garantir Acesso Vitalício →'}
                   </button>
                   <button
                     type="button"
+                    disabled={checkoutLoadingPlan !== null}
                     onClick={() => handlePlanClick('essencial')}
                     style={{
                       padding: '14px 24px',
@@ -2307,10 +2315,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       color: '#FFFFFF',
                       fontSize: '15px',
                       fontWeight: 700,
-                      cursor: 'pointer',
+                      cursor: checkoutLoadingPlan ? 'wait' : 'pointer',
+                      opacity: checkoutLoadingPlan && checkoutLoadingPlan !== 'essencial' ? 0.7 : 1,
                     }}
                   >
-                    Começar no Plano Mensal
+                    {checkoutLoadingPlan === 'essencial' ? 'Abrindo Checkout PagBank...' : 'Começar no Plano Mensal'}
                   </button>
                 </div>
 
@@ -2347,7 +2356,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 190px), 1fr))',
               gap: '32px',
               paddingBottom: '36px',
               borderBottom: '1px solid #161D27',

@@ -66,6 +66,9 @@ function getSectorSearchSpec(profFilter: string): { selectors: string[]; terms: 
   if (p.includes('aliment') || p.includes('gastronom')) {
     return { selectors: ['["amenity"="restaurant"]["name"]', '["shop"="bakery"]["name"]'], terms: ['restaurante', 'padaria'] };
   }
+  if (p.includes('mecan') || p.includes('oficina') || p.includes('auto')) {
+    return { selectors: ['["shop"="car_repair"]["name"]'], terms: ['oficina mecânica', 'autopeças'] };
+  }
   return { selectors: ['["office"]["name"]', '["shop"]["name"]'], terms: ['empresa', 'escritório'] };
 }
 
@@ -92,6 +95,7 @@ export interface PlacesSearchFilter {
   profession?: string;
   state?: string;
   city?: string;
+  skipBackend?: boolean;
 }
 
 export class PlacesProspectingService {
@@ -142,7 +146,7 @@ export class PlacesProspectingService {
 
   /**
    * Busca oportunidades com suporte a pesquisa textual inteligente e filtros combinados.
-   * Roteia via Back-end seguro (/api/prospecting/search), com catálogo local resiliente como fallback garantido.
+   * Roteia via Back-end seguro (/api/ai/prospection), com fallback OpenStreetMap client-side garantido.
    */
   public static async searchPlaces(filter: PlacesSearchFilter): Promise<PlaceOpportunity[]> {
     const apiBase = getApiBaseUrl();
@@ -150,53 +154,60 @@ export class PlacesProspectingService {
     const uf = (filter.state || 'TODOS').toUpperCase();
     const cityInput = (filter.city || filter.query || '').trim();
 
-    try {
-      const idToken = await getCurrentFirebaseIdToken();
-      const response = await fetch(`${apiBase}/api/ai/prospection`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
-        },
-        credentials: 'include',
-        body: JSON.stringify({ profession: prof, state: uf, city: cityInput }),
-      });
-      const ct = response.headers.get('content-type') || '';
-      if (response.ok && ct.includes('application/json')) {
-        const data = await response.json();
-        if (Array.isArray(data?.opportunities)) {
-          return (data.opportunities as Array<Partial<PlaceOpportunity> & { category?: string; address?: string; phone?: string; latitude?: number; longitude?: number }>).map((raw, idx) => {
-            const lat = typeof raw.latitude === 'number' ? raw.latitude : (typeof raw.coordinates?.lat === 'number' ? raw.coordinates.lat : -14.235);
-            const lng = typeof raw.longitude === 'number' ? raw.longitude : (typeof raw.coordinates?.lng === 'number' ? raw.coordinates.lng : -51.925);
-            return {
-              id: raw.id || `place-opp-${idx}`,
-              name: raw.name || 'Empresa mapeada',
-              cnpj: raw.cnpj || '',
-              profession: raw.profession || prof,
-              area: raw.area || raw.category || 'Comércio',
-              state: raw.state || uf,
-              city: raw.city || cityInput || 'Brasil',
-              formattedAddress: raw.address || `${raw.city || ''} - ${raw.state || ''}`,
-              coordinates: {
-                lat,
-                lng,
-                x: Number(((lng + 180) * (100 / 360)).toFixed(2)),
-                y: Number(((90 - lat) * (100 / 180)).toFixed(2)),
-              },
-              rating: typeof raw.rating === 'number' ? raw.rating : 4.7,
-              userRatingsTotal: typeof raw.userRatingsTotal === 'number' ? raw.userRatingsTotal : 1,
-              phoneNumber: raw.phoneNumber || raw.phone || 'Sem telefone público',
-              website: raw.website || '',
-              email: raw.email || '',
-              fitScore: typeof raw.fitScore === 'number' ? raw.fitScore : 88,
-              estimatedVolume: raw.estimatedVolume || 'Dados reais OpenStreetMap',
-              notes: raw.notes || 'Estabelecimento mapeado nos 3 polos.',
-            };
-          });
+    if (!filter.skipBackend) {
+      const backendController = new AbortController();
+      const backendTimeout = setTimeout(() => backendController.abort(), 9000);
+      try {
+        const idToken = await getCurrentFirebaseIdToken();
+        const response = await fetch(`${apiBase}/api/ai/prospection`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+          },
+          credentials: 'include',
+          signal: backendController.signal,
+          body: JSON.stringify({ profession: prof, state: uf, city: cityInput }),
+        });
+        const ct = response.headers.get('content-type') || '';
+        if (response.ok && ct.includes('application/json')) {
+          const data = await response.json();
+          if (Array.isArray(data?.opportunities)) {
+            return (data.opportunities as Array<Partial<PlaceOpportunity> & { category?: string; address?: string; phone?: string; latitude?: number; longitude?: number }>).map((raw, idx) => {
+              const lat = typeof raw.latitude === 'number' ? raw.latitude : (typeof raw.coordinates?.lat === 'number' ? raw.coordinates.lat : -14.235);
+              const lng = typeof raw.longitude === 'number' ? raw.longitude : (typeof raw.coordinates?.lng === 'number' ? raw.coordinates.lng : -51.925);
+              return {
+                id: raw.id || `place-opp-${idx}`,
+                name: raw.name || 'Empresa mapeada',
+                cnpj: raw.cnpj || '',
+                profession: raw.profession || prof,
+                area: raw.area || raw.category || 'Comércio',
+                state: raw.state || uf,
+                city: raw.city || cityInput || 'Brasil',
+                formattedAddress: raw.formattedAddress || raw.address || `${raw.city || ''} - ${raw.state || ''}`,
+                coordinates: {
+                  lat,
+                  lng,
+                  x: Number(((lng + 180) * (100 / 360)).toFixed(2)),
+                  y: Number(((90 - lat) * (100 / 180)).toFixed(2)),
+                },
+                rating: typeof raw.rating === 'number' ? raw.rating : 4.7,
+                userRatingsTotal: typeof raw.userRatingsTotal === 'number' ? raw.userRatingsTotal : 1,
+                phoneNumber: raw.phoneNumber || raw.phone || 'Sem telefone público',
+                website: raw.website || '',
+                email: raw.email || '',
+                fitScore: typeof raw.fitScore === 'number' ? raw.fitScore : 88,
+                estimatedVolume: raw.estimatedVolume || 'Dados reais OpenStreetMap',
+                notes: raw.notes || 'Estabelecimento mapeado nos 3 polos.',
+              };
+            });
+          }
         }
+      } catch (err: unknown) {
+        logClientWarning('placesProspecting.backendFallback', err);
+      } finally {
+        clearTimeout(backendTimeout);
       }
-    } catch (err: unknown) {
-      logClientWarning('placesProspecting.backendFallback', err);
     }
 
     // Fallback direto client-side nos 3 Polos Empresariais/Industriais (Overpass + Nominatim)
@@ -206,11 +217,14 @@ export class PlacesProspectingService {
     let centerLng = ufMeta.lng;
 
     if (cityInput) {
+      const geoController = new AbortController();
+      const geoTimeout = setTimeout(() => geoController.abort(), 5000);
       try {
         const geoRes = await fetch(
           `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(
             uf === 'TODOS' ? `${targetCity}, Brazil` : `${targetCity}, ${uf}, Brazil`
-          )}&format=json&limit=1`
+          )}&format=json&limit=1`,
+          { signal: geoController.signal }
         );
         if (geoRes.ok) {
           const geoItems = (await geoRes.json()) as Array<{ lat?: string | number; lon?: string | number; display_name?: string }>;
@@ -220,8 +234,10 @@ export class PlacesProspectingService {
           }
         }
       } catch (err: unknown) {
-      logClientWarning('placesProspecting.osm_9753', err);
-    }
+        logClientWarning('placesProspecting.osm_9753', err);
+      } finally {
+        clearTimeout(geoTimeout);
+      }
     }
 
     const spec = getSectorSearchSpec(prof);
@@ -236,11 +252,14 @@ export class PlacesProspectingService {
 
     const seen = new Set<string>();
     const results: PlaceOpportunity[] = [];
+    const ovController = new AbortController();
+    const ovTimeout = setTimeout(() => ovController.abort(), 7000);
     try {
       const ovRes = await fetch('https://overpass-api.de/api/interpreter', {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: `data=${encodeURIComponent(query)}`,
+        signal: ovController.signal,
       });
       if (ovRes.ok) {
         const ovJson = (await ovRes.json()) as { elements?: Array<{ id?: number | string; lat?: number; lon?: number; center?: { lat?: number; lon?: number }; tags?: Record<string, string> }> };
@@ -248,8 +267,8 @@ export class PlacesProspectingService {
           const name = String(el?.tags?.name || '').trim();
           if (!name || seen.has(name.toLowerCase())) continue;
           seen.add(name.toLowerCase());
-          const lat = Number(el.lat) || centerLat;
-          const lng = Number(el.lon) || centerLng;
+          const lat = Number(el.lat ?? el.center?.lat) || centerLat;
+          const lng = Number(el.lon ?? el.center?.lon) || centerLng;
           const poleLabel = classifyPole(lat, lng, centerLat, centerLng);
           results.push({
             id: `osm-${el.id}`,
@@ -280,6 +299,8 @@ export class PlacesProspectingService {
       }
     } catch (err: unknown) {
       logClientWarning('placesProspecting.osm_12295', err);
+    } finally {
+      clearTimeout(ovTimeout);
     }
 
     return results;

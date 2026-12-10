@@ -9,6 +9,7 @@ import {
   sendOverdue7DaysEmail,
   sendRenewalReminder3DaysEmail,
 } from './email-service';
+import { logNonFatalError } from './safe-log';
 
 const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -16,8 +17,12 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const googleAuth = createFirestoreGoogleAuth();
 
 let jobStarted = false;
+let jobTimer: ReturnType<typeof setInterval> | null = null;
+let isChecking = false;
 
 function getAppBaseUrl(): string {
+  const configuredFrontend = (process.env.FRONTEND_URL || process.env.APP_URL || '').trim();
+  if (configuredFrontend) return configuredFrontend;
   const origins = (process.env.ALLOWED_ORIGINS || process.env.ALLOWED_ORIGIN || '').split(',')[0]?.trim();
   return origins || 'https://opensketch-e7eb1.web.app';
 }
@@ -35,7 +40,7 @@ async function patchUserReminderFlag(
     `updateMask.fieldPaths=${field}`
   );
 
-  await fetchWithTimeout(
+  const res = await fetchWithTimeout(
     url,
     {
       method: 'PATCH',
@@ -51,12 +56,17 @@ async function patchUserReminderFlag(
     },
     8000
   );
+  if (!res.ok) {
+    throw new Error(`Firestore PATCH failed with HTTP ${res.status} for ${field}`);
+  }
 }
 
 export async function runBillingReminderCheck(): Promise<void> {
+  if (isChecking) return;
   const projectId = getFirestoreProjectId();
   if (!projectId) return;
 
+  isChecking = true;
   try {
     const client = await googleAuth.getClient();
     const token = (await client.getAccessToken())?.token;
@@ -135,25 +145,31 @@ export async function runBillingReminderCheck(): Promise<void> {
       const daysOverdue = (nowMs - dueMs) / DAY_MS;
 
       if (msUntilDue >= 0 && daysUntilDue <= 3 && reminder3DaysSentFor !== nextBillingDate) {
-        await sendRenewalReminder3DaysEmail({
+        const emailResult = await sendRenewalReminder3DaysEmail({
           to: email,
           name,
           dueDate: nextBillingDate,
           checkoutUrl,
         });
-        await patchUserReminderFlag(projectId, token, uid, 'reminder3DaysSentFor', nextBillingDate);
+        if (emailResult.delivered) {
+          await patchUserReminderFlag(projectId, token, uid, 'reminder3DaysSentFor', nextBillingDate);
+        }
       } else if (daysOverdue >= 7 && overdue7DaysSentFor !== nextBillingDate) {
-        await sendOverdue7DaysEmail({
+        const emailResult = await sendOverdue7DaysEmail({
           to: email,
           name,
           dueDate: nextBillingDate,
           checkoutUrl,
         });
-        await patchUserReminderFlag(projectId, token, uid, 'overdue7DaysSentFor', nextBillingDate);
+        if (emailResult.delivered) {
+          await patchUserReminderFlag(projectId, token, uid, 'overdue7DaysSentFor', nextBillingDate);
+        }
       }
     }
-  } catch (err) {
-    console.warn('[BillingReminderJob] Erro na verificação periódica:', (err as Error)?.message || err);
+  } catch (err: unknown) {
+    logNonFatalError('BillingReminderJob.runBillingReminderCheck', err);
+  } finally {
+    isChecking = false;
   }
 }
 
@@ -162,8 +178,16 @@ export function startBillingReminderJob(): void {
   jobStarted = true;
 
   void runBillingReminderCheck();
-  const timer = setInterval(() => {
+  jobTimer = setInterval(() => {
     void runBillingReminderCheck();
   }, SIX_HOURS_MS);
-  timer.unref();
+  jobTimer.unref();
+}
+
+export function stopBillingReminderJob(): void {
+  if (jobTimer) {
+    clearInterval(jobTimer);
+    jobTimer = null;
+  }
+  jobStarted = false;
 }

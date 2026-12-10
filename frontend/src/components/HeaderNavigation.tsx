@@ -65,6 +65,7 @@ export const HeaderNavigation: React.FC<HeaderNavigationProps> = ({
 
   return (
     <header
+      className="header-nav-bar"
       style={{
         height: '60px',
         backgroundColor: '#121417',
@@ -78,10 +79,11 @@ export const HeaderNavigation: React.FC<HeaderNavigationProps> = ({
         top: 0,
         zIndex: 50,
         boxSizing: 'border-box',
+        gap: '8px',
       }}
     >
       {/* 1. Posicionamento Fixo e Obrigatório da Logo - Clicável para retornar ao "Início" */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
         {onToggleMobileMenu && (
           <button
             type="button"
@@ -105,19 +107,22 @@ export const HeaderNavigation: React.FC<HeaderNavigationProps> = ({
             ☰
           </button>
         )}
-        <div
+        <button
+          type="button"
           onClick={onNavigateHome}
           title="Clique para ir para o Início"
-          role="button"
-          tabIndex={0}
+          aria-label="Ir para o Início"
           style={{
             display: 'flex',
             alignItems: 'center',
+            background: 'none',
+            border: 'none',
             cursor: 'pointer',
-            padding: '4px 8px',
+            padding: '4px 6px',
             borderRadius: '8px',
             transition: 'background-color 0.2s ease, transform 0.15s ease',
             userSelect: 'none',
+            flexShrink: 0,
           }}
           onMouseEnter={(e) => {
             e.currentTarget.style.backgroundColor = '#1C1E22';
@@ -127,34 +132,34 @@ export const HeaderNavigation: React.FC<HeaderNavigationProps> = ({
             e.currentTarget.style.backgroundColor = 'transparent';
             e.currentTarget.style.transform = 'scale(1)';
           }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              onNavigateHome?.();
-            }
-          }}
         >
           <img
             src="/assets/opensketch-logo.svg"
             alt="opensketch"
+            className="header-logo-img"
             style={{
               height: '32px',
               width: 'auto',
               display: 'block',
             }}
           />
-        </div>
+        </button>
 
         {/* Separator */}
-        <div style={{ width: '1px', height: '22px', backgroundColor: '#272C34' }} />
+        <div style={{ width: '1px', height: '22px', backgroundColor: '#272C34', flexShrink: 0 }} />
 
         {/* Dynamic Context Badge & Quick Environment Switcher */}
-        <div ref={menuRef} style={{ position: 'relative' }}>
-          <div
+        <div ref={menuRef} style={{ position: 'relative', minWidth: 0 }}>
+          <button
+            type="button"
+            aria-expanded={isMenuOpen}
+            aria-haspopup="menu"
             onClick={() => setIsMenuOpen((prev) => !prev)}
+            className="header-env-badge"
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: '8px',
+              gap: '6px',
               backgroundColor: isCorporate ? '#1C1E22' : '#16191E',
               border: `1px solid ${isCorporate ? '#3D5A73' : '#272C34'}`,
               padding: '5px 12px',
@@ -165,6 +170,7 @@ export const HeaderNavigation: React.FC<HeaderNavigationProps> = ({
               cursor: 'pointer',
               userSelect: 'none',
               transition: 'all 0.15s ease',
+              maxWidth: '100%',
             }}
             onMouseEnter={(e) => {
               e.currentTarget.style.borderColor = isCorporate ? '#60A5FA' : '#34D399';
@@ -174,23 +180,25 @@ export const HeaderNavigation: React.FC<HeaderNavigationProps> = ({
             }}
             title="Clique para alternar o ambiente de trabalho"
           >
-            <span>{isCorporate ? '🏢' : '👤'}</span>
-            <span>
+            <span style={{ flexShrink: 0 }}>{isCorporate ? '🏢' : '👤'}</span>
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {isCorporate
                 ? `${currentContext.organizationName || 'Minha Empresa'}`
                 : 'Meu Trabalho'}
             </span>
-            <span style={{ fontSize: '10px', color: '#8A96A3', transform: isMenuOpen ? 'rotate(180deg)' : 'none', transition: 'transform 0.15s' }}>▼</span>
-          </div>
+            <span style={{ fontSize: '10px', color: '#8A96A3', flexShrink: 0, transform: isMenuOpen ? 'rotate(180deg)' : 'none', transition: 'transform 0.15s' }}>▼</span>
+          </button>
 
           {/* Dropdown Menu Flutuante */}
           {isMenuOpen && (
             <div
+              role="menu"
               style={{
                 position: 'absolute',
                 top: 'calc(100% + 8px)',
                 left: 0,
                 width: '240px',
+                maxWidth: 'calc(100vw - 24px)',
                 backgroundColor: '#1C1E22',
                 border: '1px solid #334155',
                 borderRadius: '10px',
@@ -296,13 +304,14 @@ export const HeaderNavigation: React.FC<HeaderNavigationProps> = ({
       </div>
 
       {/* 2. Right Side: Clean User Info & Logout (Switcher movido exclusivamente para Configurações) */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexShrink: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-          <span style={{ fontSize: '13px', color: '#D9DEE4', fontWeight: 500 }}>
+          <span className="header-user-identity" style={{ fontSize: '13px', color: '#D9DEE4', fontWeight: 500 }}>
             {formatUserIdentity(displayName, userEmail)}
           </span>
           {onLogout && (
             <button
+              type="button"
               onClick={onLogout}
               title="Encerrar Sessão"
               style={{

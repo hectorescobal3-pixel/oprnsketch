@@ -21,6 +21,7 @@ export const EnvironmentSelectionScreen: React.FC<EnvironmentSelectionScreenProp
   const isCorporateLocked = !isOwner && userPlan !== 'pro_lifetime';
   return (
     <div
+      className="responsive-view-container"
       style={{
         display: 'flex',
         flexDirection: 'column',
@@ -28,24 +29,36 @@ export const EnvironmentSelectionScreen: React.FC<EnvironmentSelectionScreenProp
         backgroundColor: '#121417',
         color: '#D9DEE4',
         alignItems: 'center',
-        justifyContent: 'center',
-        padding: '32px',
+        justifyContent: 'space-between',
+        padding: '28px 24px 40px',
         boxSizing: 'border-box',
         position: 'relative',
       }}
     >
-      {/* Top Header Logo */}
-      <div style={{ position: 'absolute', top: '32px', left: '40px' }}>
+      {/* Top Header Bar (In-flow para nunca sobrepor no mobile) */}
+      <div
+        style={{
+          width: '100%',
+          maxWidth: '780px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: '12px',
+          marginBottom: '28px',
+        }}
+      >
         <img
           src="/assets/opensketch-logo.svg"
           alt="opensketch"
-          style={{ height: '32px', width: 'auto' }}
+          style={{ height: '30px', width: 'auto' }}
         />
+        <span style={{ fontSize: '13px', color: '#8A96A3', wordBreak: 'break-all' }}>
+          {userEmail}
+        </span>
       </div>
 
-      <div style={{ position: 'absolute', top: '36px', right: '40px', fontSize: '13px', color: '#8A96A3' }}>
-        {userEmail}
-      </div>
+      <div style={{ width: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', margin: 'auto 0' }}>
 
       {/* Title & Headline */}
       <div style={{ textAlign: 'center', marginBottom: '48px', maxWidth: '580px' }}>
@@ -84,7 +97,7 @@ export const EnvironmentSelectionScreen: React.FC<EnvironmentSelectionScreenProp
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 360px))',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 360px))',
           justifyContent: 'center',
           gap: '24px',
           maxWidth: '780px',
@@ -322,6 +335,8 @@ export const EnvironmentSelectionScreen: React.FC<EnvironmentSelectionScreenProp
           </button>
         </div>
       </div>
+      </div>
+      <div style={{ height: '16px' }} />
     </div>
   );
 };

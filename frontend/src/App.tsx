@@ -27,6 +27,7 @@ import {
   initDefaultFreeUserPlan,
   isMasterOwnerEmail,
   subscribeUserPlanRealtime,
+  terminateCurrentUserAccount,
   validatePaidActivation,
 } from './services/user-plan-service';
 import {
@@ -120,25 +121,6 @@ export const App: React.FC = () => {
     document.documentElement.setAttribute('data-theme', theme);
     document.body.setAttribute('data-theme', theme);
   }, [theme]);
-
-  // 0. Public Legal Routes (/privacidade e /termos — acessíveis sem login para validação OAuth)
-  if (typeof window !== 'undefined') {
-    const currentPath = window.location.pathname.toLowerCase();
-    if (currentPath === '/privacidade' || currentPath === '/privacidade/') {
-      return (
-        <React.Suspense fallback={<ModuleLoadingFallback />}>
-          <PublicLegalPage initialTab="privacidade" />
-        </React.Suspense>
-      );
-    }
-    if (currentPath === '/termos' || currentPath === '/termos/') {
-      return (
-        <React.Suspense fallback={<ModuleLoadingFallback />}>
-          <PublicLegalPage initialTab="termos" />
-        </React.Suspense>
-      );
-    }
-  }
 
   // 1. Initial Splash Screen State
   const [isInitializing, setIsInitializing] = useState<boolean>(true);
@@ -441,6 +423,17 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    if (!anonCheckoutForm.isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && landingCheckoutLoading === null) {
+        setAnonCheckoutForm((prev) => ({ ...prev, isOpen: false }));
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [anonCheckoutForm.isOpen, landingCheckoutLoading]);
+
+  useEffect(() => {
     if (typeof document === 'undefined' || currentUser) return;
     const seoByRoute: Record<string, { title: string; description: string; canonical: string }> = {
       '/': {
@@ -502,6 +495,11 @@ export const App: React.FC = () => {
         return;
       }
       AppStorage.setActiveUserUid(fbUser.uid);
+      const isActivatingPaid =
+        typeof window !== 'undefined' &&
+        (window.location.pathname.includes('/criar-conta') || window.location.pathname.includes('/ativar-conta')) &&
+        (window.location.search.includes('token=') || window.location.search.includes('ref='));
+      if (isActivatingPaid) return;
       const wsStatus = await CloudSyncService.fetchWorkspacesStatus(fbUser.uid);
       const isMasterFbUser = isMasterOwnerEmail(fbUser.email);
       if (isMasterFbUser) {
@@ -560,11 +558,6 @@ export const App: React.FC = () => {
       if (cachedForUid && cachedForUid !== 'free') {
         setUserPlan(cachedForUid);
       }
-      const isActivatingPaid =
-        typeof window !== 'undefined' &&
-        (window.location.pathname.includes('/criar-conta') || window.location.pathname.includes('/ativar-conta')) &&
-        (window.location.search.includes('token=') || window.location.search.includes('ref='));
-      if (isActivatingPaid) return;
       if (isMasterFbUser) {
         try {
           localStorage.removeItem('opensketch_user_plan');
@@ -942,11 +935,19 @@ export const App: React.FC = () => {
   };
 
   const handleTerminateFullAccount = () => {
+    const uidToTerminate = currentUser?.uid || getFirebaseAuthClient()?.currentUser?.uid || null;
+    CloudSyncService.stopRealtimeSync();
+    void terminateCurrentUserAccount(uidToTerminate);
     AppStorage.clearAllUserData();
+    clearCachedOwnerState();
+    clearCachedPlanForUid(uidToTerminate);
+    setIsOwner(false);
+    setUserPlan('free');
     saveUserSession(null);
     setIsEnvironmentSelected(false);
     setIsOnboardingActive(false);
     setActiveModule('inicio');
+    setChatResetKey((k) => k + 1);
     navigatePublic('/');
   };
 
@@ -1016,7 +1017,7 @@ export const App: React.FC = () => {
         return;
       }
 
-      const ext = data.extracted as Record<string, any>;
+      const ext = data.extracted as Record<string, unknown>;
       const parseBrlNumber = (val: unknown): number => {
         if (typeof val === 'number') return Number.isFinite(val) && val >= 0 ? val : 0;
         if (typeof val !== 'string') return 0;
@@ -1349,6 +1350,34 @@ export const App: React.FC = () => {
     }
   };
 
+  const renderFloatingToast = () =>
+    notification ? (
+      <div
+        role="status"
+        aria-live="polite"
+        className="responsive-toast"
+        style={{
+          position: 'fixed',
+          bottom: '24px',
+          right: '24px',
+          backgroundColor: '#1C1E22',
+          border: '1px solid #3D5A73',
+          boxShadow: '0 4px 20px rgba(0,0,0,0.6)',
+          color: '#D9DEE4',
+          padding: '12px 20px',
+          borderRadius: '8px',
+          fontSize: '13px',
+          zIndex: 9999,
+          display: 'flex',
+          alignItems: 'center',
+          gap: '8px',
+        }}
+      >
+        <span aria-hidden="true">⚡</span>
+        <span>{notification}</span>
+      </div>
+    ) : null;
+
   // 0. Public Legal Routes (/privacidade e /termos — acessíveis sem login para validação OAuth)
   if (typeof window !== 'undefined') {
     const currentPath = window.location.pathname.toLowerCase();
@@ -1399,62 +1428,68 @@ export const App: React.FC = () => {
       const activationRef = searchParams?.get('ref');
       const prefilledEmail = searchParams?.get('email');
       return (
-        <React.Suspense fallback={<ModuleLoadingFallback />}>
-          <RegisterScreen
-          activationToken={activationToken}
-          activationRef={activationRef}
-          prefilledEmail={prefilledEmail}
-          onRegisterSuccess={(user) => {
-            saveUserSession(user);
-            handleSelectEnvironment({ type: 'PERSONAL' });
-            if (typeof window !== 'undefined') {
-              window.history.pushState({}, '', '/');
-              const pending = localStorage.getItem('opensketch_pending_checkout_plan');
-              if (pending === 'essential_monthly' || pending === 'pro_lifetime') {
-                localStorage.removeItem('opensketch_pending_checkout_plan');
-                openUpgradeModal(pending, null);
+        <>
+          <React.Suspense fallback={<ModuleLoadingFallback />}>
+            <RegisterScreen
+            activationToken={activationToken}
+            activationRef={activationRef}
+            prefilledEmail={prefilledEmail}
+            onRegisterSuccess={(user) => {
+              saveUserSession(user);
+              handleSelectEnvironment({ type: 'PERSONAL' });
+              if (typeof window !== 'undefined') {
+                window.history.pushState({}, '', '/');
+                const pending = localStorage.getItem('opensketch_pending_checkout_plan');
+                if (pending === 'essential_monthly' || pending === 'pro_lifetime') {
+                  localStorage.removeItem('opensketch_pending_checkout_plan');
+                  openUpgradeModal(pending, null);
+                }
               }
-            }
-          }}
-          onNavigateLogin={() => navigatePublic('/entrar')}
-          onNavigateHome={() => navigatePublic('/')}
-        />
-        </React.Suspense>
+            }}
+            onNavigateLogin={() => navigatePublic('/entrar')}
+            onNavigateHome={() => navigatePublic('/')}
+          />
+          </React.Suspense>
+          {renderFloatingToast()}
+        </>
       );
     }
 
     if (publicRoute === '/entrar') {
       return (
-        <React.Suspense fallback={<ModuleLoadingFallback />}>
-          <AuthScreen
-          onLoginSuccess={(user) => {
-            saveUserSession(user);
-            if (isMasterOwnerEmail(user.email)) {
-              AppStorage.seedMasterAccountDefaults(user.uid);
-              setIsOwner(true);
-              setUserPlan('pro_lifetime');
-              setIsOnboardingActive(false);
-              saveWorkspaceContext({
-                type: 'CORPORATE',
-                organizationName: 'ESCORP I.D.S.',
-                role: 'ADMIN',
-              });
-            } else {
-              handleSelectEnvironment({ type: 'PERSONAL' });
-            }
-            if (typeof window !== 'undefined') {
-              window.history.pushState({}, '', '/');
-              const pending = localStorage.getItem('opensketch_pending_checkout_plan');
-              if (pending === 'essential_monthly' || pending === 'pro_lifetime') {
-                localStorage.removeItem('opensketch_pending_checkout_plan');
-                openUpgradeModal(pending, null);
+        <>
+          <React.Suspense fallback={<ModuleLoadingFallback />}>
+            <AuthScreen
+            onLoginSuccess={(user) => {
+              saveUserSession(user);
+              if (isMasterOwnerEmail(user.email)) {
+                AppStorage.seedMasterAccountDefaults(user.uid);
+                setIsOwner(true);
+                setUserPlan('pro_lifetime');
+                setIsOnboardingActive(false);
+                saveWorkspaceContext({
+                  type: 'CORPORATE',
+                  organizationName: 'ESCORP I.D.S.',
+                  role: 'ADMIN',
+                });
+              } else {
+                handleSelectEnvironment({ type: 'PERSONAL' });
               }
-            }
-          }}
-          onNavigateHome={() => navigatePublic('/')}
-          onNavigateRegister={() => navigatePublic('/cadastro')}
-        />
-        </React.Suspense>
+              if (typeof window !== 'undefined') {
+                window.history.pushState({}, '', '/');
+                const pending = localStorage.getItem('opensketch_pending_checkout_plan');
+                if (pending === 'essential_monthly' || pending === 'pro_lifetime') {
+                  localStorage.removeItem('opensketch_pending_checkout_plan');
+                  openUpgradeModal(pending, null);
+                }
+              }
+            }}
+            onNavigateHome={() => navigatePublic('/')}
+            onNavigateRegister={() => navigatePublic('/cadastro')}
+          />
+          </React.Suspense>
+          {renderFloatingToast()}
+        </>
       );
     }
 
@@ -1490,6 +1525,10 @@ export const App: React.FC = () => {
             }}
           >
             <form
+              className="responsive-modal-card"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="anon-checkout-title"
               onSubmit={handleAnonPrePixSubmit}
               onClick={(e) => e.stopPropagation()}
               style={{
@@ -1498,6 +1537,8 @@ export const App: React.FC = () => {
                 borderRadius: '18px',
                 maxWidth: '440px',
                 width: '100%',
+                maxHeight: '92vh',
+                overflowY: 'auto',
                 padding: '26px',
                 boxShadow: '0 24px 64px rgba(0, 0, 0, 0.8)',
                 color: '#F8FAFC',
@@ -1523,7 +1564,7 @@ export const App: React.FC = () => {
                   >
                     Checkout Seguro PagBank • PIX
                   </div>
-                  <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 700, color: '#F8FAFC' }}>
+                  <h2 id="anon-checkout-title" style={{ margin: 0, fontSize: '20px', fontWeight: 700, color: '#F8FAFC' }}>
                     {anonCheckoutForm.plan === 'pro_lifetime'
                       ? 'Plano Completo Vitalício (R$ 119,99)'
                       : 'Plano Essencial Mensal (R$ 39,99/mês)'}
@@ -1655,6 +1696,7 @@ export const App: React.FC = () => {
                   fontSize: '14px',
                   fontWeight: 700,
                   cursor: landingCheckoutLoading ? 'wait' : 'pointer',
+                  opacity: landingCheckoutLoading ? 0.72 : 1,
                 }}
               >
                 {landingCheckoutLoading ? 'Gerando QR Code PIX PagBank...' : 'Gerar QR Code PIX agora'}
@@ -1662,6 +1704,7 @@ export const App: React.FC = () => {
             </form>
           </div>
         )}
+        {renderFloatingToast()}
         {Boolean(landingPixData) && (
           <React.Suspense fallback={null}>
             <PixPaymentModal
@@ -1707,28 +1750,31 @@ export const App: React.FC = () => {
   const isCurrentWorkspaceClosed = CloudSyncService.isWorkspaceClosed(onboardingUid, context.type);
   if (isOnboardingActive && ((!isOwner && !isMasterOwnerEmail(currentUser?.email)) || isCurrentWorkspaceClosed)) {
     return (
-      <React.Suspense fallback={<ModuleLoadingFallback />}>
-        <OnboardingScreen
-        context={context}
-        userEmail={currentUser.email}
-        onComplete={async () => {
-          await CloudSyncService.updateWorkspaceStatus(onboardingUid, context.type, 'active');
-          void CloudSyncService.pushCurrentWorkspaceNow(context.type);
-          setIsOnboardingActive(false);
-          setIsEnvironmentSelected(true);
-          setActiveModule('inicio');
-          showToast(
-            `✓ Perfil configurado com sucesso! Bem-vindo ao ${
-              context.type === 'CORPORATE' ? 'Minha Empresa' : 'Meu Trabalho'
-            }.`
-          );
-        }}
-        onBackToEnvironmentSelection={() => {
-          setIsOnboardingActive(false);
-          setIsEnvironmentSelected(false);
-        }}
-      />
-      </React.Suspense>
+      <>
+        <React.Suspense fallback={<ModuleLoadingFallback />}>
+          <OnboardingScreen
+          context={context}
+          userEmail={currentUser.email}
+          onComplete={async () => {
+            await CloudSyncService.updateWorkspaceStatus(onboardingUid, context.type, 'active');
+            void CloudSyncService.pushCurrentWorkspaceNow(context.type);
+            setIsOnboardingActive(false);
+            setIsEnvironmentSelected(true);
+            setActiveModule('inicio');
+            showToast(
+              `✓ Perfil configurado com sucesso! Bem-vindo ao ${
+                context.type === 'CORPORATE' ? 'Minha Empresa' : 'Meu Trabalho'
+              }.`
+            );
+          }}
+          onBackToEnvironmentSelection={() => {
+            setIsOnboardingActive(false);
+            setIsEnvironmentSelected(false);
+          }}
+        />
+        </React.Suspense>
+        {renderFloatingToast()}
+      </>
     );
   }
 
@@ -1764,16 +1810,17 @@ export const App: React.FC = () => {
             />
           </React.Suspense>
         )}
+        {renderFloatingToast()}
       </>
     );
   }
 
   return (
     <div
+      className="app-shell-root"
       style={{
         display: 'flex',
         flexDirection: 'column',
-        height: '100vh',
         backgroundColor: theme === 'light' ? '#F3F4F6' : '#121417',
         color: theme === 'light' ? '#111827' : '#D9DEE4',
         overflow: 'hidden',
@@ -1829,29 +1876,7 @@ export const App: React.FC = () => {
       )}
 
       {/* Floating Notification Toast */}
-      {notification && (
-        <div
-          style={{
-            position: 'fixed',
-            bottom: '24px',
-            right: '24px',
-            backgroundColor: '#1C1E22',
-            border: '1px solid #3D5A73',
-            boxShadow: '0 4px 20px rgba(0,0,0,0.6)',
-            color: '#D9DEE4',
-            padding: '12px 20px',
-            borderRadius: '8px',
-            fontSize: '13px',
-            zIndex: 1000,
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-          }}
-        >
-          <span>⚡</span>
-          <span>{notification}</span>
-        </div>
-      )}
+      {renderFloatingToast()}
 
       {/* ================= 3. SPLIT-VIEW FULLSCREEN WHEN A DOCUMENT IS BEING REVIEWED ================= */}
       {activeDocumentUrl && activeExtraction ? (
@@ -1879,7 +1904,8 @@ export const App: React.FC = () => {
                       top: '60px',
                       left: 0,
                       bottom: 0,
-                      width: '280px',
+                      width: '260px',
+                      maxWidth: '85vw',
                       zIndex: 300,
                       boxShadow: '4px 0 24px rgba(0,0,0,0.8)',
                     }
@@ -1924,7 +1950,13 @@ export const App: React.FC = () => {
           {/* Column 2: Expansive Right Dynamic Work Area (100% on Mobile) */}
           <main
             data-sync-version={cloudSyncVersion}
-            style={{ flex: 1, display: 'flex', overflow: 'hidden', backgroundColor: '#121417', width: '100%' }}
+            style={{
+              flex: 1,
+              display: 'flex',
+              overflow: 'hidden',
+              backgroundColor: theme === 'light' ? '#F3F4F6' : '#121417',
+              width: '100%',
+            }}
           >
             <React.Suspense fallback={<ModuleLoadingFallback />}>
               {renderActiveModuleView()}

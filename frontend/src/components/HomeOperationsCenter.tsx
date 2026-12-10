@@ -187,8 +187,7 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
       },
     };
 
-    const updated = [...messages, userMsg, aiMsg];
-    persistMessages(updated);
+    setMessages((prev) => [...prev, userMsg, aiMsg]);
   };
 
   const handleSendMessage = async (textToSend?: string) => {
@@ -526,7 +525,7 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))',
                 gap: '12px',
                 width: '100%',
                 maxWidth: '640px',
@@ -534,6 +533,7 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
               }}
             >
               <button
+                type="button"
                 onClick={() => handleSendMessage('Como posso melhorar minhas metas e vender mais?')}
                 style={friendlyPillStyle}
               >
@@ -542,6 +542,7 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
               </button>
 
               <button
+                type="button"
                 onClick={() => handleSendMessage('O que devo priorizar hoje no meu trabalho?')}
                 style={friendlyPillStyle}
               >
@@ -550,6 +551,7 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
               </button>
 
               <button
+                type="button"
                 onClick={() => handleSendMessage('Me traga as informações sobre os clientes cadastrados')}
                 style={friendlyPillStyle}
               >
@@ -558,6 +560,7 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
               </button>
 
               <button
+                type="button"
                 onClick={() => handleSendMessage('Resuma meus clientes, metas e anúncios')}
                 style={friendlyPillStyle}
               >
@@ -637,6 +640,7 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
                   {msg.toolAction && (
                     <div style={{ marginTop: '14px', paddingTop: '12px', borderTop: '1px solid #272C34' }}>
                       <button
+                        type="button"
                         onClick={msg.toolAction.action}
                         style={{
                           padding: '10px 18px',
@@ -750,7 +754,7 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
-                    maxWidth: '280px',
+                    maxWidth: 'min(280px, 55vw)',
                   }}
                 >
                   {pendingAttachment.fileName}
@@ -867,6 +871,7 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
                   bottom: 'calc(100% + 10px)',
                   left: 0,
                   width: '210px',
+                  maxWidth: 'calc(100vw - 48px)',
                   backgroundColor: '#1C1E22',
                   border: '1px solid #3D5A73',
                   borderRadius: '10px',
@@ -937,6 +942,7 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
             }}
             style={{
               flex: 1,
+              minWidth: 0,
               backgroundColor: 'transparent',
               border: 'none',
               color: '#D9DEE4',
@@ -947,11 +953,14 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
 
           {/* Send Button */}
           <button
+            type="button"
+            aria-label="Enviar mensagem"
             onClick={() => handleSendMessage()}
             disabled={(!promptQuery.trim() && !pendingAttachment) || isThinking}
             style={{
               width: '38px',
               height: '38px',
+              flexShrink: 0,
               borderRadius: '50%',
               backgroundColor: promptQuery.trim() || pendingAttachment ? '#3D5A73' : '#24282E',
               color: promptQuery.trim() || pendingAttachment ? '#FFFFFF' : '#5C6670',

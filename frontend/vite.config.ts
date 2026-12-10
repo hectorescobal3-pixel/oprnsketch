@@ -16,8 +16,8 @@ function devFastRefreshCspPlugin(): Plugin {
           "script-src 'self' 'unsafe-inline' blob:"
         )
         .replace(
-          'https://assets.pagseguro.com.br;"',
-          'https://assets.pagseguro.com.br http://localhost:3001 http://127.0.0.1:3001 ws://localhost:*;"'
+          "connect-src 'self'",
+          "connect-src 'self' http://localhost:3001 http://127.0.0.1:3001 ws://localhost:*"
         );
     },
   };

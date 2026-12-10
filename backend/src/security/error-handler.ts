@@ -5,6 +5,7 @@
 
 import { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
 import { SecretsVault } from './secrets-vault';
+import { logNonFatalError } from './safe-log';
 
 export interface SafeErrorResponse {
   error: string;
@@ -28,11 +29,25 @@ export function handleServerError(
   const isProduction = process.env.NODE_ENV === 'production';
   const errObj: ErrorLike =
     error && typeof error === 'object' ? (error as ErrorLike) : {};
-  const statusCode = errObj.statusCode || errObj.status || 500;
 
   // Log internal details securely on the server
   const errorName = errObj.name || 'InternalServerError';
   const rawMessage = errObj.message || 'An unexpected error occurred.';
+
+  let statusCode = errObj.statusCode || errObj.status || 500;
+  if (statusCode === 500) {
+    if (
+      errorName === 'InputSanitizationError' ||
+      errorName === 'ZodError' ||
+      errorName === 'PromptInjectionViolationError'
+    ) {
+      statusCode = 400;
+    } else if (errorName === 'UnauthorizedError') {
+      statusCode = 401;
+    } else if (errorName === 'IdorViolationError') {
+      statusCode = 403;
+    }
+  }
 
   // Determine safe user-facing message
   let safeTitle = 'INTERNAL_SERVER_ERROR';
@@ -56,6 +71,10 @@ export function handleServerError(
   } else if (statusCode === 404) {
     safeTitle = 'RESOURCE_NOT_FOUND';
     safeMessage = 'O recurso solicitado não foi encontrado.';
+  }
+
+  if (statusCode >= 500) {
+    logNonFatalError('Server.errorHandler', rawMessage);
   }
 
   // Redact any potential internal paths or tokens from the output

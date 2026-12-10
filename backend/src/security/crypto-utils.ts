@@ -40,7 +40,7 @@ export function decryptSensitiveField(payload: string): string {
   if (!payload.startsWith('enc:v1:')) return payload;
   try {
     const parts = payload.split(':');
-    if (parts.length !== 5) return payload;
+    if (parts.length !== 5) return '';
     const [, , ivB64, tagB64, dataB64] = parts;
     const key = getEncryptionKey();
     const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(ivB64, 'base64'));
