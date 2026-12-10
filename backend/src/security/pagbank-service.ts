@@ -62,11 +62,18 @@ interface PagBankChargeResponse {
   links?: PagBankLink[];
 }
 
+interface PagBankErrorMessage {
+  code?: string;
+  description?: string;
+  parameter_name?: string;
+}
+
 interface PagBankOrderResponse {
   id?: string;
   charges?: PagBankChargeResponse[];
   qr_codes?: PagBankPixQrCodeData[];
   links?: PagBankLink[];
+  error_messages?: PagBankErrorMessage[];
 }
 
 export type SubscriptionPlan = 'free' | 'essential_monthly' | 'pro_lifetime';
@@ -689,8 +696,28 @@ export class PagBankBillingService {
             pixExpiresAt,
           };
         } else {
-          const safeErrText = SecretsVault.redactSensitiveData(rawResText).slice(0, 300);
-          console.warn(`[PagBank] Orders API returned ${res.status}: ${safeErrText}`);
+          const errPayload = (
+            parsedResBody && typeof parsedResBody === 'object' ? parsedResBody : {}
+          ) as { error_messages?: PagBankErrorMessage[] };
+          const errorMessages = Array.isArray(errPayload.error_messages) ? errPayload.error_messages : [];
+          console.error(
+            JSON.stringify({
+              tag: 'PAGBANK_ORDERS_ERROR',
+              timestamp: new Date().toISOString(),
+              endpoint: ordersEndpoint,
+              status: res.status,
+              referenceId,
+              paymentMethod,
+              taxIdDigitsLength: rawTaxDigits.length,
+              error_messages: SecretsVault.redactSensitiveData(errorMessages),
+              responseBody: SecretsVault.redactSensitiveData(parsedResBody ?? rawResText),
+            })
+          );
+          const hasTaxIdError = errorMessages.some(
+            (em) =>
+              String(em?.parameter_name || '').toLowerCase() === 'customer.tax_id' ||
+              String(em?.description || '').toLowerCase().includes('tax_id')
+          );
           return {
             mode: 'pagbank_api_error' as const,
             checkoutId,
@@ -698,7 +725,9 @@ export class PagBankBillingService {
             plan: planSpec.id,
             amountCents: planSpec.amountCents,
             checkoutUrl: null,
-            message: `PagBank API retornou ${res.status}. Verifique os dados do pedido ou tente novamente.`,
+            message: hasTaxIdError
+              ? 'CPF ou CNPJ inválido para o PagBank. Verifique os dígitos informados e tente novamente.'
+              : `PagBank API retornou ${res.status}. Verifique os dados do pedido ou tente novamente.`,
           };
         }
       } catch (err: unknown) {
