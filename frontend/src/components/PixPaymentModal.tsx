@@ -31,6 +31,83 @@ function normalizePixEmv(raw: string | null | undefined): string {
   return String(raw || '').replace(/[\r\n\t]+/g, '').trim();
 }
 
+function trySyncDomCopy(text: string): boolean {
+  if (typeof document === 'undefined' || !document.body) return false;
+
+  // Tentativa A: textarea temporário na viewport (sem readonly e sem top: -9999px)
+  let helperTextarea: HTMLTextAreaElement | null = null;
+  try {
+    helperTextarea = document.createElement('textarea');
+    helperTextarea.value = text;
+    helperTextarea.readOnly = false;
+    helperTextarea.style.position = 'fixed';
+    helperTextarea.style.top = '0';
+    helperTextarea.style.left = '0';
+    helperTextarea.style.width = '1px';
+    helperTextarea.style.height = '1px';
+    helperTextarea.style.opacity = '0';
+    helperTextarea.style.pointerEvents = 'none';
+    helperTextarea.style.fontSize = '16px';
+    helperTextarea.style.border = '0';
+    helperTextarea.style.padding = '0';
+    document.body.appendChild(helperTextarea);
+    helperTextarea.focus({ preventScroll: true });
+    helperTextarea.select();
+    helperTextarea.setSelectionRange(0, text.length);
+
+    if (document.execCommand('copy')) {
+      return true;
+    }
+  } catch (err: unknown) {
+    logClientWarning('PixPaymentModal.syncTextareaCopy', err);
+  } finally {
+    if (helperTextarea && helperTextarea.parentNode) {
+      helperTextarea.parentNode.removeChild(helperTextarea);
+    }
+  }
+
+  // Tentativa B: fallback Range + window.getSelection() compatível com iOS Safari / WebView
+  let helperSpan: HTMLSpanElement | null = null;
+  const selection = typeof window !== 'undefined' ? window.getSelection() : null;
+  try {
+    helperSpan = document.createElement('span');
+    helperSpan.textContent = text;
+    helperSpan.style.position = 'fixed';
+    helperSpan.style.top = '0';
+    helperSpan.style.left = '0';
+    helperSpan.style.opacity = '0';
+    helperSpan.style.pointerEvents = 'none';
+    helperSpan.style.fontSize = '16px';
+    const selectableStyle = helperSpan.style as CSSStyleDeclaration & { webkitUserSelect?: string };
+    selectableStyle.userSelect = 'text';
+    selectableStyle.webkitUserSelect = 'text';
+    document.body.appendChild(helperSpan);
+
+    const range = document.createRange();
+    range.selectNodeContents(helperSpan);
+    if (selection) {
+      selection.removeAllRanges();
+      selection.addRange(range);
+      if (document.execCommand('copy')) {
+        return true;
+      }
+    }
+  } catch (err: unknown) {
+    logClientWarning('PixPaymentModal.syncRangeCopy', err);
+  } finally {
+    try {
+      selection?.removeAllRanges();
+    } catch (err: unknown) {
+      logClientWarning('PixPaymentModal.clearSelection', err);
+    }
+    if (helperSpan && helperSpan.parentNode) {
+      helperSpan.parentNode.removeChild(helperSpan);
+    }
+  }
+
+  return false;
+}
+
 function formatRemainingTime(expiresAt: string | null): string {
   if (!expiresAt) return '30:00';
   const diffMs = new Date(expiresAt).getTime() - Date.now();
@@ -146,42 +223,28 @@ export const PixPaymentModal: React.FC<PixPaymentModalProps> = ({
       }, 3000);
     };
 
-    try {
-      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(cleanPixCode);
+    const clipboardPromise =
+      typeof navigator !== 'undefined' && navigator.clipboard?.writeText
+        ? navigator.clipboard.writeText(cleanPixCode)
+        : null;
+
+    if (clipboardPromise) {
+      // Executa o fallback síncrono dentro do mesmo gesto de toque antes do await
+      const syncCopied = trySyncDomCopy(cleanPixCode);
+      try {
+        await clipboardPromise;
         markCopied();
         return;
+      } catch (err: unknown) {
+        logClientWarning('PixPaymentModal.clipboardWriteText', err);
+        if (syncCopied) {
+          markCopied();
+          return;
+        }
       }
-    } catch (err: unknown) {
-      logClientWarning('PixPaymentModal.clipboardWriteText', err);
-    }
-
-    let helperTextarea: HTMLTextAreaElement | null = null;
-    try {
-      helperTextarea = document.createElement('textarea');
-      helperTextarea.value = cleanPixCode;
-      helperTextarea.setAttribute('readonly', '');
-      helperTextarea.style.position = 'fixed';
-      helperTextarea.style.top = '-9999px';
-      helperTextarea.style.left = '-9999px';
-      helperTextarea.style.opacity = '0';
-      helperTextarea.style.fontSize = '16px';
-      document.body.appendChild(helperTextarea);
-      helperTextarea.focus();
-      helperTextarea.select();
-      helperTextarea.setSelectionRange(0, cleanPixCode.length);
-
-      const ok = document.execCommand('copy');
-      if (ok) {
-        markCopied();
-        return;
-      }
-    } catch (err: unknown) {
-      logClientWarning('PixPaymentModal.copyFallback', err);
-    } finally {
-      if (helperTextarea && helperTextarea.parentNode) {
-        helperTextarea.parentNode.removeChild(helperTextarea);
-      }
+    } else if (trySyncDomCopy(cleanPixCode)) {
+      markCopied();
+      return;
     }
 
     setCopied(false);
