@@ -58,6 +58,7 @@ interface PagBankChargeResponse {
   id?: string;
   status?: string;
   payment_method?: PagBankChargePaymentMethod;
+  qr_code?: PagBankPixQrCodeData;
   links?: PagBankLink[];
 }
 
@@ -491,6 +492,28 @@ export class PagBankBillingService {
           ];
         }
 
+        const debugLogsFlag = String(process.env.PAGBANK_DEBUG_LOGS || '').trim().toLowerCase();
+        const pagbankEnvRaw = String(process.env.PAGBANK_ENV || '').trim().toLowerCase();
+        const enablePagBankDebugLogs =
+          debugLogsFlag === 'true' || (debugLogsFlag !== 'false' && pagbankEnvRaw === 'production');
+
+        if (enablePagBankDebugLogs) {
+          console.log(
+            JSON.stringify({
+              tag: 'PAGBANK_ORDERS_REQUEST',
+              timestamp: new Date().toISOString(),
+              method: 'POST',
+              endpoint: ordersEndpoint,
+              headers: {
+                Authorization: 'Bearer [REDACTED]',
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+              },
+              requestBody: SecretsVault.redactSensitiveData(orderBody),
+            })
+          );
+        }
+
         const res = await fetchWithTimeout(
           ordersEndpoint,
           {
@@ -505,8 +528,41 @@ export class PagBankBillingService {
           12000
         );
 
+        let rawResText = '';
+        let parsedResBody: unknown = null;
+        if (typeof res.text === 'function') {
+          rawResText = await res.text().catch(() => '');
+          if (rawResText) {
+            try {
+              parsedResBody = JSON.parse(rawResText);
+            } catch {
+              parsedResBody = rawResText;
+            }
+          }
+        } else if (typeof res.json === 'function') {
+          parsedResBody = await res.json().catch(() => null);
+          rawResText = parsedResBody ? JSON.stringify(parsedResBody) : '';
+        }
+
+        if (enablePagBankDebugLogs) {
+          console.log(
+            JSON.stringify({
+              tag: 'PAGBANK_ORDERS_RESPONSE',
+              timestamp: new Date().toISOString(),
+              method: 'POST',
+              endpoint: ordersEndpoint,
+              status: res.status,
+              ok: res.ok,
+              requestBody: SecretsVault.redactSensitiveData(orderBody),
+              responseBody: SecretsVault.redactSensitiveData(parsedResBody),
+            })
+          );
+        }
+
         if (res.ok) {
-          const data = (await res.json()) as PagBankOrderResponse;
+          const data = (
+            parsedResBody && typeof parsedResBody === 'object' ? parsedResBody : {}
+          ) as PagBankOrderResponse;
           if (paymentMethod === 'CREDIT_CARD') {
             const charge = Array.isArray(data?.charges) ? data.charges[0] : null;
             const chargeStatusRaw = typeof charge?.status === 'string' ? charge.status : null;
@@ -556,6 +612,8 @@ export class PagBankBillingService {
           const rootQrCode = Array.isArray(data?.qr_codes) ? data.qr_codes[0] : null;
 
           const copyPasteCandidates = [
+            firstCharge?.qr_code?.text,
+            firstCharge?.qr_code?.emv,
             pixData?.emv,
             pixData?.text,
             pixData?.qr_code?.emv,
@@ -569,6 +627,7 @@ export class PagBankBillingService {
             copyPasteCandidates.find((v): v is string => typeof v === 'string' && v.trim().length > 0) || null;
 
           const allLinks: PagBankLink[] = [
+            ...(Array.isArray(firstCharge?.qr_code?.links) ? firstCharge.qr_code.links : []),
             ...(Array.isArray(pixData?.links) ? pixData.links : []),
             ...(Array.isArray(pixData?.qr_code?.links) ? pixData.qr_code.links : []),
             ...(Array.isArray(pm?.links) ? pm.links : []),
@@ -582,6 +641,7 @@ export class PagBankBillingService {
             allLinks.find((l) => String(l?.rel || '').toUpperCase().startsWith('QRCODE') && Boolean(l?.href))?.href ||
             null;
           const pixExpiresAt =
+            firstCharge?.qr_code?.expiration_date ||
             pixData?.expiration_date ||
             pixData?.qr_code?.expiration_date ||
             pm?.expiration_date ||
@@ -602,8 +662,7 @@ export class PagBankBillingService {
             pixExpiresAt,
           };
         } else {
-          const errText = await res.text().catch(() => '');
-          const safeErrText = SecretsVault.redactSensitiveData(errText).slice(0, 300);
+          const safeErrText = SecretsVault.redactSensitiveData(rawResText).slice(0, 300);
           console.warn(`[PagBank] Orders API returned ${res.status}: ${safeErrText}`);
           return {
             mode: 'pagbank_api_error' as const,
