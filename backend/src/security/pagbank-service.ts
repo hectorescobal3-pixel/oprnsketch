@@ -566,6 +566,18 @@ export class PagBankBillingService {
         message: 'Plano selecionado inválido. Escolha Essencial Mensal ou Completo Vitalício.',
       };
     }
+    const paymentMethod = params.paymentMethod === 'CREDIT_CARD' ? 'CREDIT_CARD' : 'PIX';
+    if (planSpec.id === 'essential_monthly' && paymentMethod === 'CREDIT_CARD') {
+      return {
+        mode: 'pagbank_api_error' as const,
+        checkoutId,
+        referenceId: '',
+        plan: planSpec.id,
+        amountCents: planSpec.amountCents,
+        checkoutUrl: null,
+        message: 'O Plano Essencial Mensal opera exclusivamente via PIX avulso de 30 dias.',
+      };
+    }
     const isAnonymous = !params.uid || params.uid === 'anon' || params.uid === 'guest';
     const refOwner = isAnonymous ? 'anon' : params.uid;
     const referenceId = `${refOwner}:${planSpec.id}:${checkoutId}`;
@@ -580,7 +592,6 @@ export class PagBankBillingService {
     const ordersEndpoint = isSandbox
       ? 'https://sandbox.api.pagseguro.com/orders'
       : 'https://api.pagseguro.com/orders';
-    const paymentMethod = params.paymentMethod === 'CREDIT_CARD' ? 'CREDIT_CARD' : 'PIX';
 
     const frontendBase = (
       process.env.FRONTEND_URL ||

@@ -18,19 +18,15 @@ export interface PaymentConfirmedEmailParams {
   nextBillingDate?: string | null;
 }
 
-export interface RenewalReminder3DaysEmailParams {
+export interface RenewalReminderEmailParams {
   to: string;
   name?: string;
   dueDate: string;
   checkoutUrl?: string | null;
 }
 
-export interface Overdue7DaysEmailParams {
-  to: string;
-  name?: string;
-  dueDate: string;
-  checkoutUrl?: string | null;
-}
+export type RenewalReminder3DaysEmailParams = RenewalReminderEmailParams;
+export type Overdue7DaysEmailParams = RenewalReminderEmailParams;
 
 export interface CheckoutActivationEmailParams {
   to: string;
@@ -151,22 +147,30 @@ export async function sendPaymentConfirmedEmail(
   const formattedNextBilling = formatDisplayDate(params.nextBillingDate);
 
   const subject = params.isLifetime
-    ? 'Acesso liberado — Seu Plano Vitalício no opensketch já está ativo'
-    : 'Acesso liberado — Seu Plano Mensal no opensketch já está ativo';
+    ? 'Pagamento confirmado e acesso liberado — Plano Completo Vitalício no opensketch'
+    : 'Pagamento confirmado e acesso liberado — Plano Essencial Mensal (30 dias) no opensketch';
+
+  const unlockedToolsText = params.isLifetime
+    ? 'Ferramentas liberadas: 100% do ambiente Meu Trabalho, ambiente Minha Empresa & Gestão B2B, Centro de Inteligência Financeira & Margem, Prospecção & Mercado B2B, Biblioteca & Playbooks e até 150 consultas de IA/mês.'
+    : 'Ferramentas liberadas: 100% do ambiente Meu Trabalho, Prospecção & Mercado B2B (leads + IA), Biblioteca & Playbooks Comerciais e até 100 consultas de IA/mês.';
+
+  const unlockedToolsHtml = params.isLifetime
+    ? '<p><strong>Ferramentas liberadas:</strong> 100% do ambiente Meu Trabalho, Minha Empresa &amp; Gestão B2B, Centro de Inteligência Financeira &amp; Margem, Prospecção &amp; Mercado B2B, Biblioteca &amp; Playbooks e até 150 consultas de IA/mês.</p>'
+    : '<p><strong>Ferramentas liberadas:</strong> 100% do ambiente Meu Trabalho, Prospecção &amp; Mercado B2B (leads + IA), Biblioteca &amp; Playbooks Comerciais e até 100 consultas de IA/mês.</p>';
 
   const planDetailsText = params.isLifetime
-    ? 'Seu pagamento único foi confirmado e o seu Plano Vitalício já está ativo, sem mensalidades e sem data de vencimento. Você tem acesso permanente ao opensketch, incluindo todas as futuras atualizações e melhorias da plataforma.'
-    : `Sua assinatura do Plano Mensal já está ativa e válida por 30 dias.${
+    ? `Seu pagamento único foi confirmado e o seu Plano Completo Vitalício já está ativo, sem mensalidades e sem data de vencimento.\n\n${unlockedToolsText}`
+    : `Seu pagamento via PIX foi confirmado e o seu Plano Essencial Mensal já está ativo e válido por 30 dias.${
         formattedNextBilling ? ` A próxima renovação está prevista para ${formattedNextBilling}.` : ''
-      } Para sua tranquilidade, enviaremos um lembrete por e-mail 3 dias antes do vencimento.`;
+      } Para sua tranquilidade, enviaremos lembretes automáticos por e-mail 7 dias antes, 3 dias antes, no dia do vencimento e 3 dias após caso não haja renovação.\n\n${unlockedToolsText}`;
 
   const planDetailsHtml = params.isLifetime
-    ? '<p>Seu pagamento único foi confirmado e o seu <strong>Plano Vitalício</strong> já está ativo, sem mensalidades e sem data de vencimento. Você tem acesso permanente ao opensketch, incluindo todas as futuras atualizações e melhorias da plataforma.</p>'
-    : `<p>Sua assinatura do <strong>Plano Mensal</strong> já está ativa e válida por 30 dias.${
+    ? `<p>Seu pagamento único foi confirmado e o seu <strong>Plano Completo Vitalício</strong> já está ativo, sem mensalidades e sem data de vencimento.</p>${unlockedToolsHtml}`
+    : `<p>Seu pagamento via PIX foi confirmado e o seu <strong>Plano Essencial Mensal</strong> já está ativo e válido por 30 dias.${
         formattedNextBilling
           ? ` A próxima renovação está prevista para <strong>${escapeHtml(formattedNextBilling)}</strong>.`
           : ''
-      } Para sua tranquilidade, enviaremos um lembrete por e-mail 3 dias antes do vencimento.</p>`;
+      } Para sua tranquilidade, enviaremos lembretes automáticos por e-mail 7 dias antes, 3 dias antes, no dia do vencimento e 3 dias após caso não haja renovação.</p>${unlockedToolsHtml}`;
 
   const accessText = `Entre na plataforma usando a mesma conta utilizada na compra: ${appUrl}`;
   const closingText = 'Obrigado pela escolha. A ESCORP I.D.S. agradece a sua confiança.';
@@ -183,8 +187,28 @@ export async function sendPaymentConfirmedEmail(
   });
 }
 
+export async function sendRenewalReminder7DaysEmail(
+  params: RenewalReminderEmailParams
+): Promise<{ delivered: boolean; dryRun: boolean }> {
+  const cleanName = params.name?.trim() || '';
+  const greeting = cleanName ? `Olá, ${cleanName}` : 'Olá';
+  const formattedDue = formatDisplayDate(params.dueDate);
+  const appUrl = toSafeHttpUrl(process.env.APP_URL) || 'https://opensketch-e7eb1.web.app';
+  const renewUrl = toSafeHttpUrl(params.checkoutUrl) || `${appUrl.replace(/\/$/, '')}/planos`;
+
+  const escapedRenewUrl = escapeHtml(renewUrl);
+  const escapedAppUrl = escapeHtml(appUrl);
+
+  return dispatchEmail({
+    to: params.to,
+    subject: `opensketch • Seu Plano Mensal vence em 7 dias (${formattedDue})`,
+    text: `${greeting},\n\nSeu Plano Essencial Mensal (PIX avulso de 30 dias) vence em ${formattedDue} (daqui a 7 dias). Você pode renovar antecipadamente via PIX a qualquer momento para manter suas ferramentas liberadas sem interrupção.\n\nRenovar por +30 dias via PIX: ${renewUrl}\nEntrar na plataforma: ${appUrl}\n\nEquipe opensketch • ESCORP I.D.S.`,
+    html: `<p>${escapeHtml(greeting)},</p><p>Seu <strong>Plano Essencial Mensal</strong> (PIX avulso de 30 dias) vence em <strong>${escapeHtml(formattedDue)}</strong> (daqui a 7 dias).</p><p>Renove antecipadamente via PIX para manter o Prospecção &amp; Mercado B2B, Biblioteca &amp; Playbooks e suas consultas de IA ativos sem interrupção.</p><p><a href="${escapedRenewUrl}" style="display:inline-block;padding:12px 20px;background-color:#2C4863;color:#FFFFFF;text-decoration:none;border-radius:8px;font-weight:700;">Renovar via PIX agora</a></p><p style="font-size:13px;color:#475569;">Ou acesse a plataforma: <a href="${escapedAppUrl}" style="color:#2C4863;">${escapedAppUrl}</a></p><p>Equipe opensketch • ESCORP I.D.S.</p>`,
+  });
+}
+
 export async function sendRenewalReminder3DaysEmail(
-  params: RenewalReminder3DaysEmailParams
+  params: RenewalReminderEmailParams
 ): Promise<{ delivered: boolean; dryRun: boolean }> {
   const cleanName = params.name?.trim() || '';
   const greeting = cleanName ? `Olá, ${cleanName}` : 'Olá';
@@ -198,13 +222,33 @@ export async function sendRenewalReminder3DaysEmail(
   return dispatchEmail({
     to: params.to,
     subject: `Fique atento ao prazo da renovação da sua conta no opensketch (${formattedDue})`,
-    text: `${greeting},\n\nFique atento ao prazo da renovação da sua conta no opensketch.\nSeu Plano Essencial Mensal vence em ${formattedDue} (daqui a 3 dias). Renove para manter todos os recursos ativos sem interrupção.\n\nAcesse para renovar: ${renewUrl}\nEntrar na plataforma: ${appUrl}\n\nEquipe opensketch • ESCORP I.D.S.`,
-    html: `<p>${escapeHtml(greeting)},</p><p><strong>Fique atento ao prazo da renovação da sua conta no opensketch.</strong></p><p>Seu <strong>Plano Essencial Mensal</strong> vence em <strong>${escapeHtml(formattedDue)}</strong> (daqui a 3 dias). Renove para manter todos os recursos Pro ativos sem interrupção.</p><p><a href="${escapedRenewUrl}" style="display:inline-block;padding:12px 20px;background-color:#2C4863;color:#FFFFFF;text-decoration:none;border-radius:8px;font-weight:700;">Renovar assinatura agora</a></p><p style="font-size:13px;color:#475569;">Ou acesse a plataforma: <a href="${escapedAppUrl}" style="color:#2C4863;">${escapedAppUrl}</a></p><p>Equipe opensketch • ESCORP I.D.S.</p>`,
+    text: `${greeting},\n\nFique atento ao prazo da renovação da sua conta no opensketch.\nSeu Plano Essencial Mensal vence em ${formattedDue} (daqui a 3 dias). Renove via PIX para manter todos os recursos ativos sem interrupção.\n\nAcesse para renovar: ${renewUrl}\nEntrar na plataforma: ${appUrl}\n\nEquipe opensketch • ESCORP I.D.S.`,
+    html: `<p>${escapeHtml(greeting)},</p><p><strong>Fique atento ao prazo da renovação da sua conta no opensketch.</strong></p><p>Seu <strong>Plano Essencial Mensal</strong> vence em <strong>${escapeHtml(formattedDue)}</strong> (daqui a 3 dias). Renove via PIX para manter todos os recursos ativos sem interrupção.</p><p><a href="${escapedRenewUrl}" style="display:inline-block;padding:12px 20px;background-color:#2C4863;color:#FFFFFF;text-decoration:none;border-radius:8px;font-weight:700;">Renovar assinatura via PIX</a></p><p style="font-size:13px;color:#475569;">Ou acesse a plataforma: <a href="${escapedAppUrl}" style="color:#2C4863;">${escapedAppUrl}</a></p><p>Equipe opensketch • ESCORP I.D.S.</p>`,
   });
 }
 
-export async function sendOverdue7DaysEmail(
-  params: Overdue7DaysEmailParams
+export async function sendRenewalDueTodayEmail(
+  params: RenewalReminderEmailParams
+): Promise<{ delivered: boolean; dryRun: boolean }> {
+  const cleanName = params.name?.trim() || '';
+  const greeting = cleanName ? `Olá, ${cleanName}` : 'Olá';
+  const formattedDue = formatDisplayDate(params.dueDate);
+  const appUrl = toSafeHttpUrl(process.env.APP_URL) || 'https://opensketch-e7eb1.web.app';
+  const renewUrl = toSafeHttpUrl(params.checkoutUrl) || `${appUrl.replace(/\/$/, '')}/planos`;
+
+  const escapedRenewUrl = escapeHtml(renewUrl);
+  const escapedAppUrl = escapeHtml(appUrl);
+
+  return dispatchEmail({
+    to: params.to,
+    subject: `opensketch • Hoje é o dia do vencimento do seu Plano Mensal (${formattedDue})`,
+    text: `${greeting},\n\nSeu Plano Essencial Mensal (PIX avulso de 30 dias) vence hoje (${formattedDue}).\nFaça o pagamento via PIX para renovar por mais 30 dias com liberação automática e imediata.\n\nRenovar via PIX agora: ${renewUrl}\nEntrar na plataforma: ${appUrl}\n\nEquipe opensketch • ESCORP I.D.S.`,
+    html: `<p>${escapeHtml(greeting)},</p><p><strong>Hoje (${escapeHtml(formattedDue)}) é o dia do vencimento do seu Plano Essencial Mensal.</strong></p><p>Faça o pagamento via PIX avulso para renovar por mais 30 dias com liberação 100% automática e imediata.</p><p><a href="${escapedRenewUrl}" style="display:inline-block;padding:12px 20px;background-color:#EA580C;color:#FFFFFF;text-decoration:none;border-radius:8px;font-weight:700;">Renovar via PIX hoje</a></p><p style="font-size:13px;color:#475569;">Ou acesse a plataforma: <a href="${escapedAppUrl}" style="color:#2C4863;">${escapedAppUrl}</a></p><p>Equipe opensketch • ESCORP I.D.S.</p>`,
+  });
+}
+
+export async function sendOverdue3DaysEmail(
+  params: RenewalReminderEmailParams
 ): Promise<{ delivered: boolean; dryRun: boolean }> {
   const cleanName = params.name?.trim() || '';
   const greeting = cleanName ? `Olá, ${cleanName}` : 'Olá';
@@ -213,13 +257,20 @@ export async function sendOverdue7DaysEmail(
   const renewUrl = toSafeHttpUrl(params.checkoutUrl) || `${appUrl.replace(/\/$/, '')}/planos`;
 
   const escapedAppUrl = escapeHtml(appUrl);
+  const escapedRenewUrl = escapeHtml(renewUrl);
 
   return dispatchEmail({
     to: params.to,
-    subject: `opensketch • Renove sua conta (prazo vencido há 7 dias em ${formattedDue})`,
-    text: `${greeting},\n\nIdentificamos que sua assinatura do Plano Mensal venceu em ${formattedDue} (há 7 dias). Para evitar o bloqueio dos recursos Pro, renove sua conta na plataforma opensketch.\n\nRecomendação importante: antes do bloqueio dos recursos Pro, acesse Configurações > "Baixar meus dados" dentro do opensketch para salvar uma cópia de backup dos seus registros.\n\nRenovar ou acessar agora: ${appUrl}\nPágina de planos: ${renewUrl}\n\nEquipe opensketch • ESCORP I.D.S.`,
-    html: `<p>${escapeHtml(greeting)},</p><p>Identificamos que sua assinatura do <strong>Plano Mensal</strong> venceu em <strong>${escapeHtml(formattedDue)}</strong> (há 7 dias). Para evitar o bloqueio dos recursos Pro, renove sua conta na plataforma opensketch.</p><p style="padding:12px;background-color:#FFF7ED;border-left:4px solid #EA580C;color:#7C2D12;"><strong>Recomendação importante:</strong> antes do bloqueio dos recursos Pro, acesse <strong>Configurações &gt; "Baixar meus dados"</strong> no opensketch para salvar uma cópia de backup dos seus registros.</p><p><a href="${escapedAppUrl}" style="display:inline-block;padding:12px 20px;background-color:#EA580C;color:#FFFFFF;text-decoration:none;border-radius:8px;font-weight:700;">Acessar e renovar no opensketch</a></p><p style="font-size:13px;color:#475569;">Link direto: <a href="${escapedAppUrl}" style="color:#2C4863;">${escapedAppUrl}</a></p><p>Equipe opensketch • ESCORP I.D.S.</p>`,
+    subject: `opensketch • Plano Mensal vencido há 3 dias (${formattedDue}) — Renove via PIX`,
+    text: `${greeting},\n\nIdentificamos que sua assinatura do Plano Mensal venceu em ${formattedDue} (há 3 dias) e ainda não foi renovada. Para evitar a suspensão dos recursos Pro, gere um novo PIX avulso de 30 dias e a liberação será imediata após o pagamento.\n\nRecomendação importante: acesse Configurações > "Baixar meus dados" dentro do opensketch sempre que quiser salvar uma cópia de backup dos seus registros.\n\nRenovar via PIX agora: ${renewUrl}\nEntrar na plataforma: ${appUrl}\n\nEquipe opensketch • ESCORP I.D.S.`,
+    html: `<p>${escapeHtml(greeting)},</p><p>Identificamos que sua assinatura do <strong>Plano Mensal</strong> venceu em <strong>${escapeHtml(formattedDue)}</strong> (há 3 dias) e ainda não foi renovada. Para manter os recursos Pro ativos, gere um novo PIX avulso de 30 dias com liberação imediata após o pagamento.</p><p style="padding:12px;background-color:#FFF7ED;border-left:4px solid #EA580C;color:#7C2D12;"><strong>Recomendação importante:</strong> acesse <strong>Configurações &gt; "Baixar meus dados"</strong> no opensketch sempre que quiser salvar uma cópia de backup dos seus registros.</p><p><a href="${escapedRenewUrl}" style="display:inline-block;padding:12px 20px;background-color:#EA580C;color:#FFFFFF;text-decoration:none;border-radius:8px;font-weight:700;">Renovar via PIX agora</a></p><p style="font-size:13px;color:#475569;">Acessar plataforma: <a href="${escapedAppUrl}" style="color:#2C4863;">${escapedAppUrl}</a></p><p>Equipe opensketch • ESCORP I.D.S.</p>`,
   });
+}
+
+export async function sendOverdue7DaysEmail(
+  params: Overdue7DaysEmailParams
+): Promise<{ delivered: boolean; dryRun: boolean }> {
+  return sendOverdue3DaysEmail(params);
 }
 
 export async function sendCheckoutActivationEmail(
@@ -229,14 +280,17 @@ export async function sendCheckoutActivationEmail(
   const greeting = cleanName ? `Olá, ${cleanName}` : 'Olá';
   const planSummary = params.isLifetime
     ? 'Seu pagamento único para o Plano Completo Vitalício foi confirmado! Sem mensalidades e com todas as futuras atualizações incluídas.'
-    : 'Seu pagamento para o Plano Essencial Mensal foi confirmado! Sua assinatura já está validada por 30 dias.';
+    : 'Seu pagamento via PIX para o Plano Essencial Mensal foi confirmado! Sua assinatura já está ativa e válida por 30 dias.';
+  const toolsSummary = params.isLifetime
+    ? 'Ferramentas liberadas: 100% do ambiente Meu Trabalho, Minha Empresa & Gestão B2B, Centro de Inteligência Financeira & Margem, Prospecção & Mercado B2B, Biblioteca & Playbooks e até 150 consultas de IA/mês.'
+    : 'Ferramentas liberadas: 100% do ambiente Meu Trabalho, Prospecção & Mercado B2B (leads + IA), Biblioteca & Playbooks Comerciais e até 100 consultas de IA/mês.';
   const safeActivationUrl = toSafeHttpUrl(params.activationUrl) || 'https://opensketch-e7eb1.web.app/criar-conta';
   const escapedActivationUrl = escapeHtml(safeActivationUrl);
 
   return dispatchEmail({
     to: params.to,
-    subject: `opensketch • Pagamento confirmado! Acesse sua conta (${params.planName})`,
-    text: `${greeting},\n\n${planSummary}\n\nPara finalizar seu acesso imediatamente, crie sua senha pelo link abaixo ou clique em "Continuar com o Google" usando este mesmo e-mail (${params.to}):\n${safeActivationUrl}\n\nObrigado pela escolha. A ESCORP I.D.S. agradece a sua confiança.`,
-    html: `<p>${escapeHtml(greeting)},</p><p>${escapeHtml(planSummary)}</p><p>Para finalizar seu cadastro e liberar seu acesso imediatamente, clique no botão abaixo para definir sua senha (ou escolha <strong>"Continuar com o Google"</strong> usando este mesmo e-mail):</p><p><a href="${escapedActivationUrl}" style="display:inline-block;padding:12px 22px;background-color:#EA580C;color:#FFFFFF;text-decoration:none;border-radius:8px;font-weight:700;">Criar Senha ou Entrar com o Google</a></p><p style="font-size:13px;color:#475569;">Ou acesse pelo link direto: <a href="${escapedActivationUrl}" style="color:#2C4863;">${escapedActivationUrl}</a></p><p style="margin-top:20px;"><strong>Obrigado pela escolha. A ESCORP I.D.S. agradece a sua confiança.</strong></p>`,
+    subject: `opensketch • Pagamento confirmado e ferramentas liberadas (${params.planName})`,
+    text: `${greeting},\n\n${planSummary}\n\n${toolsSummary}\n\nPara finalizar seu acesso imediatamente, crie sua senha pelo link abaixo ou clique em "Continuar com o Google" usando este mesmo e-mail (${params.to}):\n${safeActivationUrl}\n\nObrigado pela escolha. A ESCORP I.D.S. agradece a sua confiança.`,
+    html: `<p>${escapeHtml(greeting)},</p><p>${escapeHtml(planSummary)}</p><p><strong>${escapeHtml(toolsSummary)}</strong></p><p>Para finalizar seu cadastro e liberar seu acesso imediatamente, clique no botão abaixo para definir sua senha (ou escolha <strong>"Continuar com o Google"</strong> usando este mesmo e-mail):</p><p><a href="${escapedActivationUrl}" style="display:inline-block;padding:12px 22px;background-color:#EA580C;color:#FFFFFF;text-decoration:none;border-radius:8px;font-weight:700;">Criar Senha ou Entrar com o Google</a></p><p style="font-size:13px;color:#475569;">Ou acesse pelo link direto: <a href="${escapedActivationUrl}" style="color:#2C4863;">${escapedActivationUrl}</a></p><p style="margin-top:20px;"><strong>Obrigado pela escolha. A ESCORP I.D.S. agradece a sua confiança.</strong></p>`,
   });
 }

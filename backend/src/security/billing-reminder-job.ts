@@ -6,19 +6,38 @@ import {
   getFirestoreProjectId,
 } from './firestore-rest-client';
 import {
-  sendOverdue7DaysEmail,
+  sendOverdue3DaysEmail,
+  sendRenewalDueTodayEmail,
   sendRenewalReminder3DaysEmail,
+  sendRenewalReminder7DaysEmail,
 } from './email-service';
 import { logNonFatalError } from './safe-log';
 
 const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+export type BillingReminderFlagField =
+  | 'reminder7DaysSentFor'
+  | 'reminder3DaysSentFor'
+  | 'dueDaySentFor'
+  | 'overdue3DaysSentFor';
+
 const googleAuth = createFirestoreGoogleAuth();
 
 let jobStarted = false;
 let jobTimer: ReturnType<typeof setInterval> | null = null;
 let isChecking = false;
+const dispatchedRemindersInMemory = new Set<string>();
+
+function toSaoPauloDayMs(date: Date): number {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+  return Date.parse(`${parts}T00:00:00Z`);
+}
 
 function getAppBaseUrl(): string {
   const configuredFrontend = (process.env.FRONTEND_URL || process.env.APP_URL || '').trim();
@@ -31,7 +50,7 @@ async function patchUserReminderFlag(
   projectId: string,
   token: string,
   uid: string,
-  field: 'reminder3DaysSentFor' | 'overdue7DaysSentFor',
+  field: BillingReminderFlagField,
   value: string
 ): Promise<void> {
   const url = buildFirestoreDocumentUrl(
@@ -61,7 +80,7 @@ async function patchUserReminderFlag(
   }
 }
 
-export async function runBillingReminderCheck(): Promise<void> {
+export async function runBillingReminderCheck(options?: { now?: Date }): Promise<void> {
   if (isChecking) return;
   const projectId = getFirestoreProjectId();
   if (!projectId) return;
@@ -109,7 +128,8 @@ export async function runBillingReminderCheck(): Promise<void> {
     }>;
     if (!Array.isArray(rows)) return;
 
-    const nowMs = Date.now();
+    const nowDate = options?.now ?? new Date();
+    const nowDayMs = toSaoPauloDayMs(nowDate);
     const checkoutUrl = `${getAppBaseUrl().replace(/\/$/, '')}/planos`;
 
     for (const row of rows) {
@@ -130,40 +150,77 @@ export async function runBillingReminderCheck(): Promise<void> {
       const email = String(f?.email?.stringValue || '').trim();
       if (!email) continue;
 
-      const dueMs = new Date(nextBillingDate).getTime();
-      if (Number.isNaN(dueMs)) continue;
+      const dueDateObj = new Date(nextBillingDate);
+      if (Number.isNaN(dueDateObj.getTime())) continue;
 
       const uid = doc.name.split('/').pop() || '';
       if (!uid) continue;
 
       const name = String(f?.name?.stringValue || '').trim() || undefined;
+      const reminder7DaysSentFor = String(f?.reminder7DaysSentFor?.stringValue || '');
       const reminder3DaysSentFor = String(f?.reminder3DaysSentFor?.stringValue || '');
-      const overdue7DaysSentFor = String(f?.overdue7DaysSentFor?.stringValue || '');
+      const dueDaySentFor = String(f?.dueDaySentFor?.stringValue || '');
+      const overdue3DaysSentFor = String(f?.overdue3DaysSentFor?.stringValue || '');
 
-      const msUntilDue = dueMs - nowMs;
-      const daysUntilDue = msUntilDue / DAY_MS;
-      const daysOverdue = (nowMs - dueMs) / DAY_MS;
+      const dueDayMs = toSaoPauloDayMs(dueDateObj);
+      const calendarDaysUntilDue = Math.round((dueDayMs - nowDayMs) / DAY_MS);
 
-      if (msUntilDue >= 0 && daysUntilDue <= 3 && reminder3DaysSentFor !== nextBillingDate) {
-        const emailResult = await sendRenewalReminder3DaysEmail({
+      let stageField: BillingReminderFlagField | null = null;
+      let alreadySentForCycle = false;
+
+      if (calendarDaysUntilDue <= 7 && calendarDaysUntilDue > 3) {
+        stageField = 'reminder7DaysSentFor';
+        alreadySentForCycle = reminder7DaysSentFor === nextBillingDate;
+      } else if (calendarDaysUntilDue <= 3 && calendarDaysUntilDue > 0) {
+        stageField = 'reminder3DaysSentFor';
+        alreadySentForCycle = reminder3DaysSentFor === nextBillingDate;
+      } else if (calendarDaysUntilDue <= 0 && calendarDaysUntilDue > -3) {
+        stageField = 'dueDaySentFor';
+        alreadySentForCycle = dueDaySentFor === nextBillingDate;
+      } else if (calendarDaysUntilDue <= -3) {
+        stageField = 'overdue3DaysSentFor';
+        alreadySentForCycle = overdue3DaysSentFor === nextBillingDate;
+      }
+
+      if (!stageField || alreadySentForCycle) continue;
+
+      const dedupeKey = `${uid}:${stageField}:${nextBillingDate}`;
+      if (dispatchedRemindersInMemory.has(dedupeKey)) continue;
+
+      let emailResult: { delivered: boolean; dryRun: boolean };
+      if (stageField === 'reminder7DaysSentFor') {
+        emailResult = await sendRenewalReminder7DaysEmail({
           to: email,
           name,
           dueDate: nextBillingDate,
           checkoutUrl,
         });
-        if (emailResult.delivered) {
-          await patchUserReminderFlag(projectId, token, uid, 'reminder3DaysSentFor', nextBillingDate);
-        }
-      } else if (daysOverdue >= 7 && overdue7DaysSentFor !== nextBillingDate) {
-        const emailResult = await sendOverdue7DaysEmail({
+      } else if (stageField === 'reminder3DaysSentFor') {
+        emailResult = await sendRenewalReminder3DaysEmail({
           to: email,
           name,
           dueDate: nextBillingDate,
           checkoutUrl,
         });
-        if (emailResult.delivered) {
-          await patchUserReminderFlag(projectId, token, uid, 'overdue7DaysSentFor', nextBillingDate);
-        }
+      } else if (stageField === 'dueDaySentFor') {
+        emailResult = await sendRenewalDueTodayEmail({
+          to: email,
+          name,
+          dueDate: nextBillingDate,
+          checkoutUrl,
+        });
+      } else {
+        emailResult = await sendOverdue3DaysEmail({
+          to: email,
+          name,
+          dueDate: nextBillingDate,
+          checkoutUrl,
+        });
+      }
+
+      if (emailResult.delivered) {
+        dispatchedRemindersInMemory.add(dedupeKey);
+        await patchUserReminderFlag(projectId, token, uid, stageField, nextBillingDate);
       }
     }
   } catch (err: unknown) {
@@ -190,4 +247,8 @@ export function stopBillingReminderJob(): void {
     jobTimer = null;
   }
   jobStarted = false;
+}
+
+export function resetBillingReminderMemoryForTests(): void {
+  dispatchedRemindersInMemory.clear();
 }

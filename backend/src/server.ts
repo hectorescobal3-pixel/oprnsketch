@@ -2902,12 +2902,19 @@ REGRAS OBRIGATÓRIAS:
         return reply.send({ received: true, idempotent: true });
       }
 
-      const updated = await pagBankService.updateUserPlan(uidOrAnon, rawPlan, 'active');
-      const targetEmail = updated.email || (typeof payload?.customer?.email === 'string' ? payload.customer.email : '');
+      const webhookCustomerEmail =
+        typeof payload?.customer?.email === 'string' ? payload.customer.email.trim() : undefined;
+      const webhookCustomerName =
+        typeof payload?.customer?.name === 'string' ? payload.customer.name.trim() : undefined;
+      const updated = await pagBankService.updateUserPlan(uidOrAnon, rawPlan, 'active', {
+        email: webhookCustomerEmail,
+        name: webhookCustomerName,
+      });
+      const targetEmail = updated.email || webhookCustomerEmail || '';
       if (targetEmail) {
         void sendPaymentConfirmedEmail({
           to: targetEmail,
-          name: updated.name || (typeof payload?.customer?.name === 'string' ? payload.customer.name : undefined),
+          name: updated.name || webhookCustomerName,
           planName: PAGBANK_PLAN_CATALOG[rawPlan].name,
           isLifetime: rawPlan === 'pro_lifetime',
           nextBillingDate: updated.nextBillingDate,

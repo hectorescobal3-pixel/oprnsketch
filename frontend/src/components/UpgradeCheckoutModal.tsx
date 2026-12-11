@@ -80,7 +80,8 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
     setPixData(null);
     try {
       let result;
-      if (paymentMethod === 'CREDIT_CARD') {
+      const effectiveMethod = plan === 'essential_monthly' ? 'PIX' : paymentMethod;
+      if (effectiveMethod === 'CREDIT_CARD') {
         if (!cardHolder.trim() || !cardNumber.trim() || !cardExpMonth.trim() || !cardExpYear.trim() || !cardCvv.trim()) {
           setStatusMessage('Preencha todos os dados do cartão de crédito para continuar.');
           setLoadingPlan(null);
@@ -398,14 +399,14 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
             }}
           >
             <div style={{ fontSize: '11px', fontWeight: 700, color: '#94A3B8', textTransform: 'uppercase', marginBottom: '6px' }}>
-              Plano Essencial • Mensal
+              Plano Essencial • PIX Avulso 30 Dias
             </div>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px', marginBottom: '10px' }}>
               <span style={{ fontSize: '30px', fontWeight: 800, color: '#F8FAFC' }}>R$ 39,99</span>
-              <span style={{ fontSize: '13px', color: '#94A3B8' }}>/mês</span>
+              <span style={{ fontSize: '13px', color: '#94A3B8' }}>/30 dias</span>
             </div>
             <p style={{ margin: '0 0 14px 0', fontSize: '13px', color: '#94A3B8', lineHeight: 1.5 }}>
-              Destrava 100% do ambiente <strong style={{ color: '#F8FAFC' }}>Meu Trabalho</strong>, incluindo os 2 módulos extras:
+              Destrava 100% do ambiente <strong style={{ color: '#F8FAFC' }}>Meu Trabalho</strong> via PIX avulso, incluindo os 2 módulos extras:
             </p>
             <ul style={{ margin: '0 0 20px 0', paddingLeft: '18px', fontSize: '13px', color: '#E2E8F0', lineHeight: 1.8, flex: 1 }}>
               <li>Prospecção & Mercado B2B (leads + IA)</li>
@@ -414,7 +415,7 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
             </ul>
             <button
               type="button"
-              disabled={loadingPlan !== null || currentPlan === 'essential_monthly' || currentPlan === 'pro_lifetime'}
+              disabled={loadingPlan !== null || currentPlan === 'pro_lifetime'}
               onClick={() => handleCheckout('essential_monthly')}
               style={{
                 width: '100%',
@@ -425,15 +426,15 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
                 color: '#F8FAFC',
                 fontWeight: 700,
                 fontSize: '13px',
-                cursor: loadingPlan || currentPlan !== 'free' ? 'not-allowed' : 'pointer',
-                opacity: loadingPlan !== null || currentPlan === 'essential_monthly' || currentPlan === 'pro_lifetime' ? 0.65 : 1,
+                cursor: loadingPlan || currentPlan === 'pro_lifetime' ? 'not-allowed' : 'pointer',
+                opacity: loadingPlan !== null || currentPlan === 'pro_lifetime' ? 0.65 : 1,
               }}
             >
               {currentPlan === 'essential_monthly'
-                ? 'Plano Ativo'
+                ? 'Renovar por +30 dias via PIX (R$ 39,99)'
                 : loadingPlan === 'essential_monthly'
-                ? 'Gerando checkout PagBank...'
-                : 'Assinar Plano Essencial (R$ 39,99/mês)'}
+                ? 'Gerando PIX PagBank...'
+                : 'Pagar Plano Essencial via PIX (R$ 39,99)'}
             </button>
           </div>
 
