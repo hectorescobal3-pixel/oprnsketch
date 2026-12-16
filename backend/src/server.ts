@@ -474,6 +474,15 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
         ? authHeader.slice(7).trim()
         : '';
 
+    const reqPath = (req.url || '').split('?')[0];
+    const isSensitiveRevocationRoute =
+      reqPath.startsWith('/api/payments/') ||
+      reqPath.startsWith('/api/users/') ||
+      reqPath.startsWith('/api/clients') ||
+      reqPath.startsWith('/api/ads') ||
+      reqPath === '/api/auth/revoke-all-sessions' ||
+      reqPath.startsWith('/admin');
+
     let resolvedSession: AuthenticatedUserSession | null = null;
 
     const unsignedCookie = rawCookie ? req.unsignCookie(rawCookie) : null;
@@ -484,6 +493,12 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
         if (sessionRaw) {
           const parsed = JSON.parse(sessionRaw) as AuthenticatedUserSession;
           if (parsed && typeof parsed === 'object' && typeof parsed.userId === 'string' && parsed.userId) {
+            if (await authGuard.isSessionRevoked(parsed.userId, parsed.issuedAtSec)) {
+              return reply.status(401).send({
+                error: 'SESSION_REVOKED',
+                message: 'Sessão revogada. Faça login novamente.',
+              });
+            }
             resolvedSession = parsed;
           }
         }
@@ -496,7 +511,9 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
     if (!resolvedSession && bearerToken) {
       try {
         if (getFirestoreProjectId()) {
-          const fbUser = await authGuard.verifyFirebaseIdToken(bearerToken);
+          const fbUser = await authGuard.verifyFirebaseIdToken(bearerToken, {
+            checkRevoked: isSensitiveRevocationRoute,
+          });
           resolvedSession = {
             userId: fbUser.uid,
             email: fbUser.email,
@@ -505,12 +522,22 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
             ownerRole: fbUser.isOwner ? 'owner' : 'user',
             googleSub: fbUser.uid,
             sessionId: `firebase_${fbUser.uid}`,
+            issuedAtSec: fbUser.authTimeSec,
             activeOrgId: null,
             allowedOrgIds: [],
             scope: 'PERSONAL',
           };
         }
       } catch (err: unknown) {
+        if (
+          err instanceof Error &&
+          (err.message === 'FIREBASE_TOKEN_REVOKED' || err.message === 'FIREBASE_USER_DISABLED')
+        ) {
+          return reply.status(401).send({
+            error: 'TOKEN_REVOKED',
+            message: 'Sessão revogada ou usuário desabilitado. Faça login novamente.',
+          });
+        }
         logNonFatalError('Server.requireAuth.firebaseToken', err);
       }
 
@@ -664,6 +691,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
         emailVerified: verified.emailVerified === true,
         googleSub: verified.googleSub,
         sessionId,
+        issuedAtSec: Math.floor(Date.now() / 1000),
         activeOrgId: targetScope === 'CORPORATE' ? requestedOrgId : null,
         allowedOrgIds,
         scope: targetScope === 'CORPORATE' ? 'CORPORATE' : 'PERSONAL',
@@ -709,6 +737,31 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
     }
     CookieSecurityManager.clearSessionCookie(reply);
     return reply.send({ message: 'Sessão encerrada com sucesso.' });
+  });
+
+  app.post('/api/auth/revoke-all-sessions', { preHandler: [requireAuth] }, async (req, reply) => {
+    const user = (req as AuthenticatedFastifyRequest).userSession!;
+    const allowed = await enforceRateLimit('auth_revoke_all', user.userId, 10, 60);
+    if (!allowed) {
+      return reply.status(429).send({ error: 'RATE_LIMIT_EXCEEDED', message: 'Muitas tentativas. Aguarde um minuto.' });
+    }
+
+    const result = await authGuard.revokeRefreshTokens(user.userId);
+    const rawCookie = req.cookies[SESSION_COOKIE_NAME];
+    if (rawCookie) {
+      const unsigned = req.unsignCookie(rawCookie);
+      if (unsigned.valid && unsigned.value) {
+        await authGuard.revokeSession(unsigned.value);
+      }
+    }
+    CookieSecurityManager.clearSessionCookie(reply);
+
+    return reply.send({
+      revoked: true,
+      revokedAtSec: result.revokedAtSec,
+      identityToolkitRevoked: result.identityToolkitRevoked,
+      message: 'Todas as sessões ativas do usuário foram revogadas com sucesso.',
+    });
   });
 
   // ============================================================================
@@ -2700,10 +2753,26 @@ REGRAS OBRIGATÓRIAS:
       activatingKeys.add(refLockKey);
 
       try {
+        if (user.emailVerified !== true) {
+          return reply.status(403).send({
+            error: 'EMAIL_NOT_VERIFIED',
+            message: 'Confirme seu e-mail antes de vincular e ativar seu plano pago.',
+          });
+        }
+
+        const normalizedUserEmail = String(user.email || '').trim().toLowerCase();
+        const normalizedRecordEmail = String(record.email || '').trim().toLowerCase();
+        if (normalizedRecordEmail && (!normalizedUserEmail || normalizedUserEmail !== normalizedRecordEmail)) {
+          return reply.status(403).send({
+            error: 'ACTIVATION_EMAIL_MISMATCH',
+            message: 'Esta ativação pertence a outro endereço de e-mail. Entre com a conta utilizada na compra.',
+          });
+        }
+
         const targetUid = user.userId;
         await pagBankService.getOrInitUserPlan(targetUid, {
           email: user.email || record.email,
-          emailVerified: user.emailVerified === true,
+          emailVerified: true,
           name: record.name || (typeof body.name === 'string' ? body.name.slice(0, 120) : undefined),
         });
         const updatedPlan = await pagBankService.updateUserPlan(targetUid, record.plan, 'active');
