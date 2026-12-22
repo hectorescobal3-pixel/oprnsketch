@@ -1177,7 +1177,32 @@ export const ProspeccaoView: React.FC = () => {
               </div>
               <div style={{ marginBottom: '6px' }}>
                 <strong style={{ color: '#8A96A3' }}>Telefone / WhatsApp: </strong>
-                <span style={{ color: '#93C5FD' }}>{selectedOpp.phoneNumber || 'Sem telefone público'}</span>
+                {(() => {
+                  const phoneLabel = selectedOpp.phoneNumber || 'Sem telefone público';
+                  const digits = phoneLabel.replace(/\D/g, '');
+                  const isValidPhone =
+                    digits.length >= 10 &&
+                    !phoneLabel.toLowerCase().includes('sem telefone');
+                  if (!isValidPhone) {
+                    return <span style={{ color: '#93C5FD' }}>{phoneLabel}</span>;
+                  }
+                  const waDigits =
+                    digits.startsWith('55') && (digits.length === 12 || digits.length === 13)
+                      ? digits
+                      : digits.length === 10 || digits.length === 11
+                      ? `55${digits}`
+                      : digits;
+                  return (
+                    <a
+                      href={`https://wa.me/${waDigits}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      style={{ color: '#6EE7B7', textDecoration: 'underline' }}
+                    >
+                      {phoneLabel}
+                    </a>
+                  );
+                })()}
               </div>
               {selectedOpp.website && (() => {
                 const safeWebsiteUrl = toSafeExternalHttpUrl(selectedOpp.website);
@@ -1636,7 +1661,30 @@ export const ProspeccaoView: React.FC = () => {
                       {lead.contactPerson || 'Responsável'}
                     </td>
                     <td style={{ padding: '14px 16px', color: '#93C5FD' }}>
-                      {lead.contactPhone || '—'}
+                      {(() => {
+                        const phoneLabel = lead.contactPhone || '—';
+                        const digits = phoneLabel.replace(/\D/g, '');
+                        const isValidPhone =
+                          digits.length >= 10 &&
+                          !phoneLabel.toLowerCase().includes('sem telefone');
+                        if (!isValidPhone) return phoneLabel;
+                        const waDigits =
+                          digits.startsWith('55') && (digits.length === 12 || digits.length === 13)
+                            ? digits
+                            : digits.length === 10 || digits.length === 11
+                            ? `55${digits}`
+                            : digits;
+                        return (
+                          <a
+                            href={`https://wa.me/${waDigits}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            style={{ color: '#93C5FD', textDecoration: 'underline' }}
+                          >
+                            {phoneLabel}
+                          </a>
+                        );
+                      })()}
                     </td>
                     <td style={{ padding: '14px 16px', color: '#8A96A3' }}>
                       {lead.region}

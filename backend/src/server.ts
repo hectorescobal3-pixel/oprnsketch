@@ -2508,7 +2508,7 @@ REGRAS OBRIGATÓRIAS:
             'Content-Type': 'application/json',
             'X-Goog-Api-Key': googlePlacesApiKey,
             'X-Goog-FieldMask':
-              'places.id,places.displayName,places.formattedAddress,places.nationalPhoneNumber,places.internationalPhoneNumber,places.websiteUri,places.location,places.rating,places.userRatingCount,places.primaryTypeDisplayName',
+              'places.displayName,places.formattedAddress,places.nationalPhoneNumber,places.internationalPhoneNumber',
           },
           body: JSON.stringify({
             textQuery: `${searchTerm} em ${locationText}`,
@@ -2523,49 +2523,36 @@ REGRAS OBRIGATÓRIAS:
         if (gpRes.ok) {
           const gpData = (await gpRes.json()) as {
             places?: Array<{
-              id?: string;
               displayName?: { text?: string };
               formattedAddress?: string;
               nationalPhoneNumber?: string;
               internationalPhoneNumber?: string;
-              websiteUri?: string;
-              location?: { latitude?: number; longitude?: number };
-              rating?: number;
-              userRatingCount?: number;
-              primaryTypeDisplayName?: { text?: string };
             }>;
           };
           if (Array.isArray(gpData.places) && gpData.places.length > 0) {
             const gpOpportunities = gpData.places.slice(0, 15).map((p, idx) => {
-              const category = p.primaryTypeDisplayName?.text || safeProf;
               const phone = p.nationalPhoneNumber || p.internationalPhoneNumber || 'Sem telefone público';
-              const website = p.websiteUri || '';
               return {
-                id: `GPL-${p.id || idx}`,
+                id: `GPL-${idx}-${Date.now()}`,
                 name: String(p.displayName?.text || 'Empresa mapeada').slice(0, 120),
-                category,
-                rating: typeof p.rating === 'number' ? p.rating : 4.7,
-                userRatingsTotal: typeof p.userRatingCount === 'number' ? p.userRatingCount : 1,
+                category: safeProf,
+                rating: 4.7,
+                userRatingsTotal: 1,
                 address: p.formattedAddress || `${targetCity} - ${resolvedUf}`,
                 phoneNumber: String(phone).slice(0, 40),
-                website: website ? String(website).slice(0, 160) : '',
+                website: '',
                 email: '',
                 cnpj: '',
                 state: resolvedUf,
                 city: targetCity,
-                area: category,
+                area: safeProf,
                 profession: safeProf,
                 fitScore: 95 - Math.min(idx, 12),
                 estimatedVolume: 'Dados reais Google Places',
                 contactPerson: 'Contato Comercial',
-                notes: [
-                  `Estabelecimento mapeado via Google Places API em ${targetCity} - ${resolvedUf}.`,
-                  website ? `Site: ${website}` : '',
-                ]
-                  .filter(Boolean)
-                  .join(' '),
-                latitude: typeof p.location?.latitude === 'number' ? p.location.latitude : ufMeta.lat,
-                longitude: typeof p.location?.longitude === 'number' ? p.location.longitude : ufMeta.lng,
+                notes: `Estabelecimento mapeado via Google Places API em ${targetCity} - ${resolvedUf}.`,
+                latitude: ufMeta.lat,
+                longitude: ufMeta.lng,
               };
             });
             gpOpportunities.sort((a, b) => Number(hasRealPhone(b.phoneNumber)) - Number(hasRealPhone(a.phoneNumber)));
