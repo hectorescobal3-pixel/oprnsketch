@@ -351,7 +351,15 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
         sender: 'assistant',
         text: aiResponse.text,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        agentUsed: aiResponse.agentUsed || null,
+        agentUsed: aiResponse.agentUsed || {
+          id: 'alya-parceira',
+          name: 'Alya',
+          displayName: 'Alya',
+          badge: 'Alya • Parceira IA',
+          category: 'general',
+          categoryLabel: 'Parceira IA',
+          emoji: '✨',
+        },
         toolAction,
       };
 

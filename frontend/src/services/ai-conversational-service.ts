@@ -619,7 +619,15 @@ ${leadsSummary}
 
         return {
           text: data.text,
-          agentUsed: data.agentUsed || null,
+          agentUsed: data.agentUsed || {
+            id: 'alya-parceira',
+            name: 'Alya',
+            displayName: 'Alya',
+            badge: 'Alya • Parceira IA',
+            category: 'general',
+            categoryLabel: 'Parceira IA',
+            emoji: '✨',
+          },
           toolAction,
         };
       }
@@ -817,14 +825,38 @@ ${leadsSummary}
       };
     }
 
+    if (
+      q.includes('venda') ||
+      q.includes('vender') ||
+      q.includes('desconto') ||
+      q.includes('negocia') ||
+      q.includes('proposta') ||
+      q.includes('cliente') ||
+      q.includes('prospectar') ||
+      q.includes('abordagem') ||
+      q.includes('objecao') ||
+      q.includes('follow') ||
+      q.includes('lana')
+    ) {
+      return {
+        id: 'lana-vendas',
+        name: 'Lana',
+        displayName: 'Lana • Vendas',
+        badge: 'Lana • Vendas',
+        category: 'sales',
+        categoryLabel: 'Vendas',
+        emoji: '🎯',
+      };
+    }
+
     return {
-      id: 'lana-vendas',
-      name: 'Lana',
-      displayName: 'Lana • Vendas',
-      badge: 'Lana • Vendas',
-      category: 'sales',
-      categoryLabel: 'Vendas',
-      emoji: '🎯',
+      id: 'alya-parceira',
+      name: 'Alya',
+      displayName: 'Alya',
+      badge: 'Alya • Parceira IA',
+      category: 'general',
+      categoryLabel: 'Parceira IA',
+      emoji: '✨',
     };
   }
 

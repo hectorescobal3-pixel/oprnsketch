@@ -39,21 +39,24 @@ const CATEGORY_KEYWORDS: Record<AgencyCategory, string[]> = {
   'paid-media': [
     'publicar um anuncio', 'publicar anuncio', 'fazer anuncio', 'fazer um anuncio',
     'criar anuncio', 'criar um anuncio', 'melhorar anuncio', 'avaliar anuncio',
+    'ideias de anuncio', 'ideias de anuncios', 'ideia de anuncio',
     'campanha patrocinada', 'campanhas patrocinadas', 'trafego pago',
     'anuncio', 'anuncios', 'trafego', 'meta ads', 'facebook ads', 'instagram ads',
-    'google ads', 'ppc', 'campanha paga', 'roas', 'cpa', 'cpc', 'ctr', 'midia paga',
+    'google ads', 'ppc', 'campanha', 'campanhas', 'campanha paga', 'roas', 'cpa', 'cpc', 'ctr', 'midia paga',
     'criativo', 'criativos', 'pixel', 'rastreamento', 'remarketing', 'patrocinado', 'patrocinada',
   ],
   finance: [
     'quanto preciso de margem', 'quanto preciso vender', 'quanto vender', 'ganhar r$', 'tirar r$',
     'por venda', 'lucro liquido', 'preco minimo', 'meta financeira', 'metas financeiras',
+    'alternativa financeira', 'alternativas financeiras',
     'queimar minha margem', 'queimar margem', 'ate quanto consigo ceder', 'ate quanto posso ceder',
     'limite de desconto', 'sem perder margem', 'sem queimar',
-    'financa', 'financas', 'financeiro', 'fluxo de caixa', 'dre', 'lucro', 'margem',
+    'financa', 'financas', 'financeiro', 'financeira', 'fluxo de caixa', 'dre', 'lucro', 'margem',
     'imposto', 'impostos', 'tributo', 'fiscal', 'preco', 'precificacao', 'orcamento',
     'custo', 'custos', 'despesa', 'faturamento', 'investimento', 'roi', 'payback', 'contabil',
   ],
   sales: [
+    'clientes faltando', 'cliente faltando', 'reativar cliente', 'reativacao',
     'venda', 'vendas', 'vender', 'proposta', 'funil', 'pipeline',
     'objecao', 'objecoes', 'fechamento', 'fechar', 'prospeccao', 'prospectar', 'abordagem',
     'follow-up', 'followup', 'whatsapp', 'cold', 'outbound', 'b2b',
@@ -62,12 +65,14 @@ const CATEGORY_KEYWORDS: Record<AgencyCategory, string[]> = {
   marketing: [
     'atrair clientes', 'atrair mais clientes', 'conseguir clientes', 'conseguir mais clientes',
     'gerar leads', 'mais clientes', 'aumentar movimento', 'movimento da loja',
+    'ideias de conteudo', 'ideia de conteudo',
     'divulgar', 'divulgacao', 'atrair', 'organico', 'organica', 'captacao',
     'marketing', 'conteudo', 'instagram', 'linkedin', 'tiktok', 'seo', 'copy', 'copywriting',
     'email marketing', 'e-mail marketing', 'newsletter', 'carrossel', 'video', 'reels',
     'engajamento', 'marca', 'posicionamento', 'crescimento', 'growth', 'redes sociais',
   ],
   strategy: [
+    'modelo de negocio', 'modelos de negocio',
     'estrategia', 'estrategico', 'plano', 'planejamento', 'expansao', 'escala', 'escalar',
     'lancamento', 'roadmap', 'diagnostico', 'swot', 'competitivo', 'diferencial', 'visao',
   ],
@@ -346,7 +351,7 @@ export function selectAgentsForPrompt(
 
   // 2b. Perguntas gerais ou de identidade -> Alya (IA mestra) responde diretamente sem forçar especialista
   const isIdentityOrGreeting =
-    /\b(quem e voce|quem e vc|qual (a )?sua funcao|o que voce faz|como voce funciona|quem sao voces|fala alya|oi alya|ola alya)\b/i.test(
+    /\b(quem e voce|quem e vc|qual (e )?(a )?sua funcao|o que voce faz|como voce funciona|como voce pode me ajudar|quem sao voces|fala alya|oi alya|ola alya)\b/i.test(
       normPrompt
     ) || /^(oi|ola|bom dia|boa tarde|boa noite|tudo bem|e ai|hey|hello)[!?. ]*$/i.test(normPrompt);
 
