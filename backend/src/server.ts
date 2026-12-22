@@ -2103,136 +2103,227 @@ REGRAS OBRIGATÓRIAS:
       return `[out:json][timeout:12];${poleBlocks}`;
     };
 
-    const resolveProfessionSearchSpec = (profFilter: string): {
+    type ProfessionSearchSpec = {
       buildOverpass: (lat: number, lng: number, radius?: number) => string;
       nominatimTerms: string[];
-    } => {
+      allowedTags: Record<string, string[]>;
+      nameKeywords: string[];
+    };
+
+    const resolveProfessionSearchSpec = (profFilter: string): ProfessionSearchSpec => {
       const pLower = profFilter.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 
-      const makeSpec = (selectors: string[], nominatimTerms: string[]) => ({
+      const makeSpec = (
+        selectors: string[],
+        nominatimTerms: string[],
+        allowedTags: Record<string, string[]>,
+        nameKeywords: string[]
+      ): ProfessionSearchSpec => ({
         buildOverpass: (lat: number, lng: number, radius = 15000) =>
           buildThreePoleOverpassQuery(selectors, lat, lng, radius),
         nominatimTerms,
+        allowedTags,
+        nameKeywords,
       });
 
       if (pLower.includes('tecnologia') || pLower.includes('software') || pLower.includes('saas') || pLower.includes('ciberseguranca')) {
         return makeSpec(
-          ['["office"="it"]["name"]', '["shop"="computer"]["name"]', '["office"="telecommunication"]["name"]', '["office"="company"]["name"]'],
-          ['tecnologia', 'software', 'informática', 'sistemas', 'desenvolvimento']
+          ['["office"="it"]["name"]', '["shop"="computer"]["name"]', '["office"="telecommunication"]["name"]'],
+          ['tecnologia', 'software', 'informática', 'sistemas', 'desenvolvimento'],
+          { office: ['it', 'telecommunication', 'software'], shop: ['computer', 'electronics', 'mobile_phone'] },
+          ['tecnologia', 'software', 'informatica', 'sistema', 'sistemas', 'tech', 'digital', 'computador', 'telecom', 'dados', 'cloud', 'saas', 'cyber']
         );
       }
       if (pLower.includes('marketing') || pLower.includes('trafego') || pLower.includes('social media') || pLower.includes('publicidade')) {
         return makeSpec(
-          ['["office"="advertising_agency"]["name"]', '["office"="company"]["name"]', '["office"="consulting"]["name"]'],
-          ['agência de marketing', 'publicidade', 'marketing digital', 'comunicação', 'propaganda']
+          ['["office"="advertising_agency"]["name"]', '["office"="public_relations"]["name"]'],
+          ['agência de marketing', 'publicidade', 'marketing digital', 'comunicação', 'propaganda'],
+          { office: ['advertising_agency', 'public_relations'] },
+          ['marketing', 'publicidade', 'propaganda', 'agencia', 'trafego', 'midia', 'social media', 'comunicacao', 'seo', 'branding']
         );
       }
       if (pLower.includes('contabil') || pLower.includes('finan') || pLower.includes('bpo') || pLower.includes('tribut') || pLower.includes('consultoria') || pLower.includes('gestao')) {
         return makeSpec(
-          ['["office"="accountant"]["name"]', '["office"="financial"]["name"]', '["office"="consulting"]["name"]', '["office"="tax_advisor"]["name"]'],
-          ['contabilidade', 'escritório contábil', 'consultoria financeira', 'assessoria', 'auditoria']
+          ['["office"="accountant"]["name"]', '["office"="financial"]["name"]', '["office"="tax_advisor"]["name"]'],
+          ['contabilidade', 'escritório contábil', 'consultoria financeira', 'assessoria contábil', 'auditoria'],
+          { office: ['accountant', 'financial', 'tax_advisor', 'financial_advisor'] },
+          ['contabil', 'contador', 'contadora', 'finan', 'tribut', 'fiscal', 'auditoria', 'pericia', 'bpo', 'assessoria']
         );
       }
       if (pLower.includes('recursos humanos') || pLower.includes('departamento pessoal') || pLower.includes('recrutamento') || pLower === 'rh' || pLower.includes(' rh')) {
         return makeSpec(
-          ['["office"="employment_agency"]["name"]', '["office"="consulting"]["name"]', '["office"="company"]["name"]'],
-          ['recursos humanos', 'recrutamento', 'agência de empregos', 'consultoria rh', 'treinamento']
+          ['["office"="employment_agency"]["name"]'],
+          ['recursos humanos', 'recrutamento', 'agência de empregos', 'consultoria rh', 'treinamento'],
+          { office: ['employment_agency'] },
+          ['recursos humanos', 'recrutamento', 'selecao', 'emprego', 'empregos', 'departamento pessoal', 'talentos', 'treinamento']
         );
       }
       if (pLower.includes('direito') || pLower.includes('juridic') || pLower.includes('advocacia') || pLower.includes('advogad')) {
         return makeSpec(
-          ['["office"="lawyer"]["name"]', '["office"="notary"]["name"]', '["office"="consulting"]["name"]'],
-          ['advocacia', 'escritório de advocacia', 'advogado', 'cartório', 'jurídico']
+          ['["office"="lawyer"]["name"]', '["office"="notary"]["name"]'],
+          ['advocacia', 'escritório de advocacia', 'advogado', 'cartório', 'jurídico'],
+          { office: ['lawyer', 'notary'] },
+          ['advocacia', 'advogad', 'juridic', 'cartorio', 'tabelionato', 'notario', 'direito', 'defensoria']
         );
       }
       if (pLower.includes('saude') || pLower.includes('clinic') || pLower.includes('odonto') || pLower.includes('dent') || pLower.includes('psicolog') || pLower.includes('fisioterap') || pLower.includes('nutri')) {
         return makeSpec(
           ['["amenity"="clinic"]["name"]', '["amenity"="doctors"]["name"]', '["amenity"="dentist"]["name"]', '["healthcare"]["name"]', '["amenity"="pharmacy"]["name"]'],
-          ['clínica médica', 'clínica odontológica', 'consultório', 'dentista', 'fisioterapia', 'psicologia']
+          ['clínica médica', 'clínica odontológica', 'consultório', 'dentista', 'fisioterapia', 'psicologia'],
+          { amenity: ['clinic', 'doctors', 'dentist', 'hospital', 'pharmacy'], healthcare: ['*'] },
+          ['clinica', 'odonto', 'dent', 'medic', 'consultorio', 'saude', 'hospital', 'psicolog', 'fisioterap', 'nutri', 'fono', 'laboratorio', 'farmacia']
         );
       }
       if (pLower.includes('comercial') || pLower.includes('vendas') || pLower.includes('imove') || pLower.includes('imobil') || pLower.includes('corretor') || pLower.includes('seguro') || pLower.includes('sdr')) {
         return makeSpec(
-          ['["office"="estate_agent"]["name"]', '["office"="insurance"]["name"]', '["office"="property_management"]["name"]', '["office"="company"]["name"]'],
-          ['imobiliária', 'corretora de seguros', 'vendas', 'representação comercial', 'consórcio']
+          ['["office"="estate_agent"]["name"]', '["office"="insurance"]["name"]', '["office"="property_management"]["name"]'],
+          ['imobiliária', 'corretora de seguros', 'vendas', 'representação comercial', 'consórcio'],
+          { office: ['estate_agent', 'insurance', 'property_management'] },
+          ['imobiliaria', 'imoveis', 'corretor', 'corretora', 'seguros', 'consorcio', 'vendas', 'representacao', 'comercial']
         );
       }
       if (pLower.includes('engenharia') || pLower.includes('constru') || pLower.includes('reforma') || pLower.includes('solar')) {
         return makeSpec(
           ['["office"="engineer"]["name"]', '["office"="construction_company"]["name"]', '["craft"="builder"]["name"]', '["shop"="hardware"]["name"]'],
-          ['engenharia', 'construtora', 'construção civil', 'energia solar', 'material de construção']
+          ['engenharia', 'construtora', 'construção civil', 'energia solar', 'material de construção'],
+          { office: ['engineer', 'construction_company'], craft: ['builder', 'electrician', 'plumber'], shop: ['hardware', 'doityourself'] },
+          ['engenharia', 'engenheir', 'construtora', 'construcao', 'obra', 'reforma', 'solar', 'eletrica', 'predial', 'estrutural']
         );
       }
       if (pLower.includes('arquitetura') || pLower.includes('design') || pLower.includes('interior') || pLower.includes('paisagismo')) {
         return makeSpec(
           ['["office"="architect"]["name"]', '["office"="designer"]["name"]', '["shop"="interior_decoration"]["name"]', '["shop"="furniture"]["name"]'],
-          ['arquitetura', 'escritório de arquitetura', 'design de interiores', 'decoração', 'paisagismo']
+          ['arquitetura', 'escritório de arquitetura', 'design de interiores', 'decoração', 'paisagismo'],
+          { office: ['architect', 'designer'], shop: ['interior_decoration', 'furniture'] },
+          ['arquitetura', 'arquiteto', 'arquiteta', 'design', 'interiores', 'decoracao', 'paisagismo', 'moveis planejados']
         );
       }
       if (pLower.includes('varejo') || pLower.includes('loja') || pLower.includes('mercad') || pLower.includes('comercio') || pLower.includes('e-commerce') || pLower.includes('pet shop')) {
         return makeSpec(
           ['["shop"="supermarket"]["name"]', '["shop"="convenience"]["name"]', '["shop"="department_store"]["name"]', '["shop"="clothes"]["name"]', '["shop"="pet"]["name"]'],
-          ['supermercado', 'mercadinho', 'loja', 'comércio', 'pet shop']
+          ['supermercado', 'mercadinho', 'loja', 'comércio', 'pet shop'],
+          { shop: ['supermarket', 'convenience', 'department_store', 'clothes', 'shoes', 'pet', 'cosmetics', 'mall', 'variety_store'] },
+          ['supermercado', 'mercadinho', 'mercado', 'minimercado', 'loja', 'magazine', 'varejo', 'pet shop', 'calcados', 'roupas', 'cosmeticos']
         );
       }
       if (pLower.includes('gastronom') || pLower.includes('aliment') || pLower.includes('restaurante') || pLower.includes('padaria') || pLower.includes('confeitaria')) {
         return makeSpec(
           ['["amenity"="restaurant"]["name"]', '["amenity"="fast_food"]["name"]', '["amenity"="cafe"]["name"]', '["shop"="bakery"]["name"]', '["shop"="confectionery"]["name"]'],
-          ['restaurante', 'lanchonete', 'pizzaria', 'padaria', 'confeitaria']
+          ['restaurante', 'lanchonete', 'pizzaria', 'padaria', 'confeitaria'],
+          { amenity: ['restaurant', 'fast_food', 'cafe', 'bar', 'pub', 'ice_cream'], shop: ['bakery', 'confectionery', 'pastry', 'butcher'] },
+          ['restaurante', 'lanchonete', 'hamburgueria', 'pizzaria', 'padaria', 'confeitaria', 'doceria', 'cafeteria', 'cafe', 'marmita', 'churrascaria', 'bistro', 'sushi']
         );
       }
       if (pLower.includes('logistic') || pLower.includes('transport') || pLower.includes('entrega') || pLower.includes('frete') || pLower.includes('distribuidora')) {
         return makeSpec(
           ['["office"="logistics"]["name"]', '["office"="courier"]["name"]', '["shop"="wholesale"]["name"]', '["industrial"="warehouse"]["name"]'],
-          ['transportadora', 'logística', 'distribuidora', 'mudanças', 'entregas']
+          ['transportadora', 'logística', 'distribuidora', 'mudanças', 'entregas'],
+          { office: ['logistics', 'courier', 'moving_company'], industrial: ['warehouse'], shop: ['wholesale'] },
+          ['transportadora', 'transporte', 'logistica', 'entregas', 'frete', 'mudancas', 'distribuidora', 'armazenagem', 'carga']
         );
       }
       if (pLower.includes('industria') || pLower.includes('manufatura') || pLower.includes('fabrica') || pLower.includes('marcenaria') || pLower.includes('metalurg')) {
         return makeSpec(
-          ['["man_made"="works"]["name"]', '["industrial"]["name"]', '["craft"="carpenter"]["name"]', '["craft"="metal_construction"]["name"]', '["office"="company"]["name"]'],
-          ['indústria', 'fábrica', 'marcenaria', 'metalúrgica', 'gráfica']
+          ['["man_made"="works"]["name"]', '["industrial"]["name"]', '["craft"="carpenter"]["name"]', '["craft"="metal_construction"]["name"]'],
+          ['indústria', 'fábrica', 'marcenaria', 'metalúrgica', 'gráfica'],
+          { man_made: ['works'], industrial: ['*'], craft: ['carpenter', 'metal_construction', 'welder', 'tailor', 'joiner'] },
+          ['industria', 'industrial', 'fabrica', 'manufatura', 'marcenaria', 'metalurgica', 'serralheria', 'confeccao', 'textil', 'grafica', 'embalagens']
         );
       }
       if (pLower.includes('agro') || pLower.includes('pecuar') || pLower.includes('agricult') || pLower.includes('rural') || pLower.includes('hortifruti')) {
         return makeSpec(
           ['["shop"="agrarian"]["name"]', '["shop"="farm"]["name"]', '["shop"="garden_centre"]["name"]', '["landuse"="farmyard"]["name"]'],
-          ['agronegócio', 'agropecuária', 'insumos agrícolas', 'hortifruti', 'cooperativa agrícola']
+          ['agronegócio', 'agropecuária', 'insumos agrícolas', 'hortifruti', 'cooperativa agrícola'],
+          { shop: ['agrarian', 'farm', 'garden_centre'], landuse: ['farmyard'] },
+          ['agro', 'agropecuaria', 'agronegocio', 'fazenda', 'rural', 'pecuaria', 'agricola', 'lavoura', 'hortifruti', 'sementes', 'cooperativa']
         );
       }
       if (pLower.includes('automotivo') || pLower.includes('mecan') || pLower.includes('oficina') || pLower.includes('auto')) {
         return makeSpec(
           ['["shop"="car_repair"]["name"]', '["shop"="car_parts"]["name"]', '["amenity"="car_wash"]["name"]', '["shop"="tyres"]["name"]'],
-          ['oficina mecânica', 'autopeças', 'auto elétrica', 'lava jato', 'borracharia']
+          ['oficina mecânica', 'autopeças', 'auto elétrica', 'lava jato', 'borracharia'],
+          { shop: ['car_repair', 'car_parts', 'tyres', 'car', 'motorcycle'], amenity: ['car_wash', 'fuel'] },
+          ['oficina', 'mecanica', 'auto', 'autopecas', 'auto pecas', 'funilaria', 'lava jato', 'lava-jato', 'borracharia', 'pneus', 'alinhamento', 'retifica']
         );
       }
       if (pLower.includes('educacao') || pLower.includes('curso') || pLower.includes('escola') || pLower.includes('idioma') || pLower.includes('mentoria')) {
         return makeSpec(
           ['["amenity"="school"]["name"]', '["amenity"="college"]["name"]', '["amenity"="language_school"]["name"]', '["amenity"="training"]["name"]'],
-          ['escola', 'curso', 'idiomas', 'treinamento', 'faculdade']
+          ['escola', 'curso', 'idiomas', 'treinamento', 'faculdade'],
+          { amenity: ['school', 'college', 'university', 'language_school', 'training', 'kindergarten'] },
+          ['escola', 'colegio', 'curso', 'cursos', 'idiomas', 'faculdade', 'universidade', 'ensino', 'treinamento', 'mentoria', 'instituto', 'educacao']
         );
       }
       if (pLower.includes('beleza') || pLower.includes('estetica') || pLower.includes('salao') || pLower.includes('barbearia') || pLower.includes('manicure')) {
         return makeSpec(
           ['["shop"="beauty"]["name"]', '["shop"="hairdresser"]["name"]', '["shop"="cosmetics"]["name"]'],
-          ['salão de beleza', 'barbearia', 'clínica de estética', 'manicure', 'estética']
+          ['salão de beleza', 'barbearia', 'clínica de estética', 'manicure', 'estética'],
+          { shop: ['beauty', 'hairdresser', 'cosmetics', 'perfumery'] },
+          ['salao', 'beleza', 'barbearia', 'barber', 'estetica', 'manicure', 'nail', 'sobrancelha', 'cilios', 'maquiagem', 'cabeleireir', 'spa']
         );
       }
       if (pLower.includes('academia') || pLower.includes('fitness') || pLower.includes('musculacao') || pLower.includes('pilates') || pLower.includes('crossfit')) {
         return makeSpec(
           ['["leisure"="fitness_centre"]["name"]', '["leisure"="sports_centre"]["name"]', '["sport"]["name"]'],
-          ['academia', 'pilates', 'crossfit', 'estúdio fitness', 'artes marciais']
+          ['academia', 'pilates', 'crossfit', 'estúdio fitness', 'artes marciais'],
+          { leisure: ['fitness_centre', 'sports_centre'], sport: ['*'] },
+          ['academia', 'fitness', 'musculacao', 'crossfit', 'pilates', 'yoga', 'personal', 'funcional', 'artes marciais', 'jiu', 'boxe', 'danca']
         );
       }
       if (pLower.includes('fotografia') || pLower.includes('audiovisual') || pLower.includes('video') || pLower.includes('foto')) {
         return makeSpec(
-          ['["shop"="photo"]["name"]', '["amenity"="studio"]["name"]', '["office"="company"]["name"]'],
-          ['estúdio fotográfico', 'fotografia', 'produtora de vídeo', 'audiovisual', 'foto']
+          ['["shop"="photo"]["name"]', '["amenity"="studio"]["name"]'],
+          ['estúdio fotográfico', 'fotografia', 'produtora de vídeo', 'audiovisual', 'foto'],
+          { shop: ['photo'], amenity: ['studio'] },
+          ['fotografia', 'foto', 'estudio', 'studio', 'audiovisual', 'produtora', 'video', 'filmagem', 'filmes', 'reels']
         );
       }
-      // "Todas as Profissões" ou termo livre
+      if (pLower.includes('todas') || !pLower.trim()) {
+        return makeSpec(
+          ['["office"]["name"]', '["shop"]["name"]', '["amenity"~"clinic|restaurant|school"]["name"]'],
+          ['empresa', 'escritório', 'comércio', 'clínica', 'consultoria'],
+          {},
+          []
+        );
+      }
+      // Termo livre personalizado: filtra estritamente por palavras do termo digitado
+      const freeTokens = pLower.split(/[\s,&/+-]+/).filter((t) => t.length >= 3);
       return makeSpec(
-        ['["office"]["name"]', '["shop"]["name"]', '["amenity"~"clinic|restaurant|school"]["name"]'],
-        ['empresa', 'escritório', 'comércio', 'clínica', 'consultoria']
+        ['["office"]["name"]', '["shop"]["name"]', '["amenity"]["name"]'],
+        [profFilter.trim()],
+        {},
+        freeTokens
+      );
+    };
+
+    const matchesProfessionStrict = (el: OsmElement, profFilter: string): boolean => {
+      const pLower = profFilter.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+      if (!pLower || pLower.includes('todas')) return true;
+
+      const tags = el?.tags || {};
+      const nameNorm = String(tags.name || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+      if (!nameNorm) return false;
+
+      const spec = resolveProfessionSearchSpec(profFilter);
+      for (const [key, allowedVals] of Object.entries(spec.allowedTags)) {
+        const val = String(tags[key] || '').toLowerCase().trim();
+        if (!val) continue;
+        if (allowedVals.includes('*') || allowedVals.includes(val)) {
+          return true;
+        }
+      }
+      return spec.nameKeywords.some((kw) => nameNorm.includes(kw));
+    };
+
+    const hasRealPhone = (phone?: string): boolean => {
+      const normalized = String(phone || '').trim().toLowerCase();
+      return Boolean(
+        normalized &&
+          normalized !== 'sem telefone público' &&
+          normalized !== 'sem telefone publico'
       );
     };
 
@@ -2386,24 +2477,10 @@ REGRAS OBRIGATÓRIAS:
       for (const el of [...overpassElements, ...nomPois]) {
         const nameKey = String(el?.tags?.name || '').trim().toLowerCase();
         if (!nameKey || seenNames.has(nameKey)) continue;
+        if (!matchesProfessionStrict(el, profFilter)) continue;
         seenNames.add(nameKey);
         elements.push(el);
         if (elements.length >= 15) break;
-      }
-
-      // Fallback progressivo: se a busca específica retornar menos de 5 resultados, complementa com empresas/escritórios locais
-      if (elements.length < 5 && !profFilter.toLowerCase().includes('todas')) {
-        const [broadOverpass, broadNom] = await Promise.all([
-          queryOverpassPlaces(center.lat, center.lng, 15000, 'Todas as Profissões'),
-          queryNominatimPois(city, effectiveUf, 'Todas as Profissões', center.lat, center.lng),
-        ]);
-        for (const el of [...broadOverpass, ...broadNom]) {
-          const nameKey = String(el?.tags?.name || '').trim().toLowerCase();
-          if (!nameKey || seenNames.has(nameKey)) continue;
-          seenNames.add(nameKey);
-          elements.push(el);
-          if (elements.length >= 15) break;
-        }
       }
 
       const usedSource = overpassElements.length > 0 ? 'openstreetmap-overpass' : 'openstreetmap-nominatim';
@@ -2491,6 +2568,7 @@ REGRAS OBRIGATÓRIAS:
                 longitude: typeof p.location?.longitude === 'number' ? p.location.longitude : ufMeta.lng,
               };
             });
+            gpOpportunities.sort((a, b) => Number(hasRealPhone(b.phoneNumber)) - Number(hasRealPhone(a.phoneNumber)));
             return reply.send({
               opportunities: gpOpportunities,
               fallback: false,
@@ -2546,6 +2624,7 @@ REGRAS OBRIGATÓRIAS:
       const seenNames = new Set<string>();
       const opportunities = elements
         .filter((el): el is OsmElement & { tags: Record<string, string> } => Boolean(el?.tags?.name && typeof el.tags.name === 'string'))
+        .filter((el) => matchesProfessionStrict(el, safeProf))
         .filter((el) => {
           const norm = el.tags.name.trim().toLowerCase();
           if (!norm || seenNames.has(norm)) return false;
@@ -2596,6 +2675,8 @@ REGRAS OBRIGATÓRIAS:
             longitude: lng,
           };
         });
+
+      opportunities.sort((a, b) => Number(hasRealPhone(b.phoneNumber)) - Number(hasRealPhone(a.phoneNumber)));
 
       if (opportunities.length > 0) {
         setBoundedOsmCache(osmCache, prospectKey, { ts: Date.now(), data: opportunities });
