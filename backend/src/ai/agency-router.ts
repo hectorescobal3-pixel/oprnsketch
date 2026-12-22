@@ -344,6 +344,16 @@ export function selectAgentsForPrompt(
     if (combo.length > 0) return combo;
   }
 
+  // 2b. Perguntas gerais ou de identidade -> Alya (IA mestra) responde diretamente sem forçar especialista
+  const isIdentityOrGreeting =
+    /\b(quem e voce|quem e vc|qual (a )?sua funcao|o que voce faz|como voce funciona|quem sao voces|fala alya|oi alya|ola alya)\b/i.test(
+      normPrompt
+    ) || /^(oi|ola|bom dia|boa tarde|boa noite|tudo bem|e ai|hey|hello)[!?. ]*$/i.test(normPrompt);
+
+  if (isIdentityOrGreeting && mode !== 'LIVE_NEGOTIATION') {
+    return [];
+  }
+
   // 3. Modo Negociação ao Vivo sem menção explícita a outros especialistas
   if (mode === 'LIVE_NEGOTIATION') {
     const isDiscountOrMargin =
@@ -377,8 +387,8 @@ export function selectAgentsForPrompt(
   const top = categoryScores[0];
 
   if (!top || top.score === 0) {
-    const fallback = pickBestAgentInCategory(agents, 'sales', normPrompt);
-    return fallback ? [fallback] : [agents[0]];
+    // Sem palavra-chave de especialidade: Alya (IA mestra) responde diretamente
+    return [];
   }
 
   const selectedCategories: AgencyCategory[] = [top.category];

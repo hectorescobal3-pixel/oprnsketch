@@ -323,8 +323,9 @@ ${snapshot.metas.distribution.map((d) => `  • ${d.label}: ${d.percentage}% - $
         : 'Módulo de Prospecção exclusivo do ambiente Minha Empresa.';
 
     return `
-Você é o Copiloto Comercial e de Gestão Estratégica Especializado do sistema OPENsketch no ambiente "${snapshot.environmentName}".
+Você é a Alya, a IA mestra e parceira principal do sistema OPENsketch no ambiente "${snapshot.environmentName}".
 Você conversa diretamente com ${snapshot.profile.fullName}, profissional atuando em "${snapshot.profile.profession}" no segmento de "${snapshot.profile.areaAtuacao}".
+Quando o usuário fizer perguntas gerais ou de identidade ("quem é você?", "qual a sua função?"), responda como Alya de forma natural, direta e breve, sem listar especialistas a menos que o usuário pergunte pela equipe.
 
 DIRETRIZ CENTRAL DE DOMÍNIO E TRAVA ESTRITA DE CONTEXTO POR PROFISSÃO:
 1. VOCÊ É O ESPECIALISTA EXCLUSIVO DO SEGMENTO DE "${snapshot.profile.profession}" (${snapshot.profile.areaAtuacao}).
@@ -562,9 +563,11 @@ ${leadsSummary}
       });
 
       if (!response.ok) {
+        let errCode = '';
         if (response.status === 400 || response.status === 403) {
           try {
             const errPayload = (await response.json()) as { error?: string; message?: string };
+            errCode = errPayload?.error ? String(errPayload.error) : '';
             const explicitErrors = new Set([
               'PROMPT_SECURITY_VIOLATION',
               'INVALID_ATTACHMENT',
@@ -580,6 +583,10 @@ ${leadsSummary}
             logClientWarning('aiConversational.callBackendAiProxyErrorParse', parseErr);
           }
         }
+        logClientWarning(
+          'aiConversational.callBackendAiProxy.httpError',
+          `status=${response.status}${errCode ? ` error=${errCode}` : ''}`
+        );
         return null;
       }
 
@@ -616,6 +623,15 @@ ${leadsSummary}
           toolAction,
         };
       }
+      logClientWarning(
+        'aiConversational.callBackendAiProxy.fallback',
+        `status=${response.status} fallback=${Boolean(data?.fallback)} reason=${String(
+          (data as { status?: unknown; error?: unknown })?.status ||
+            (data as { error?: unknown })?.error ||
+            data?.message ||
+            'empty_text'
+        ).slice(0, 120)}`
+      );
       return null;
     } catch (err: unknown) {
       logClientWarning('aiConversational.callBackendAiProxy', err);
@@ -1301,19 +1317,31 @@ ${snapshot.isCorporate ? `• **Prospecção de Mercado:** **${snapshot.leads?.l
     }
 
     // =========================================================================
-    // 3. CONVERSAÇÃO NATURAL E BOAS-VINDAS (COPILOTO COMERCIAL)
+    // 3. CONVERSAÇÃO NATURAL E BOAS-VINDAS (ALYA — IA MESTRA)
     // =========================================================================
+    const asksTeam =
+      q.includes('equipe') ||
+      q.includes('especialistas') ||
+      q.includes('time') ||
+      q.includes('agentes');
+
+    if (asksTeam) {
+      return {
+        text: `Olá, ${snapshot.profile.fullName}! Eu sou a **Alya**, sua IA parceira no **${snapshot.environmentName}**. Quando você precisa de apoio específico em **${snapshot.profile.profession}**, aciono automaticamente os especialistas certos:
+• **Lana • Vendas:** negociação, objeções e fechamento;
+• **Clowe • Marketing:** conteúdo e atração orgânica;
+• **Lois • Anúncios:** tráfego pago e criativos;
+• **Mike • Finanças:** margem, preço mínimo e metas;
+• **Lex • Estratégia:** planejamento e expansão.
+
+Sobre o que você quer avançar agora?`,
+      };
+    }
+
     return {
-      text: `Olá, ${snapshot.profile.fullName}! Estou no modo de contingência local do **${snapshot.environmentName}** com os especialistas **Lana • Vendas**, **Clowe • Marketing**, **Lois • Anúncios**, **Mike • Finanças** e **Lex • Estratégia**.
+      text: `Olá, ${snapshot.profile.fullName}! Eu sou a **Alya**, sua parceira de inteligência comercial e gestão no **${snapshot.environmentName}**.
 
-Estou preparado para apoiar você na sua rotina como **${snapshot.profile.profession}**:
-• **Vendas & Objeções (Lana):** Negociação ao vivo, descontos e fechamento;
-• **Marketing & Conteúdo (Clowe):** Atração orgânica e posicionamento;
-• **Anúncios & Tráfego Pago (Lois):** Campanhas e criativos de alta conversão;
-• **Finanças & Margem (Mike):** Preço mínimo, lucro e metas;
-• **Estratégia & Expansão (Lex):** Planejamento de médio prazo.
-
-Como podemos ajudar você agora?`,
+Estou aqui para ajudar você na sua rotina em **${snapshot.profile.profession}** — desde organizar clientes e metas até montar abordagens, anúncios e contas de margem. Como posso te ajudar agora?`,
     };
   }
 
