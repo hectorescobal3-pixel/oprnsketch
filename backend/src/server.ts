@@ -2085,7 +2085,7 @@ REGRAS OBRIGATÓRIAS:
       nodeSelectors: string[],
       lat: number,
       lng: number,
-      radiusMeters = 5000
+      radiusMeters = 15000
     ): string => {
       const poles = [
         { lat: Number(lat.toFixed(6)), lng: Number(lng.toFixed(6)) }, // Polo 1: Centro Comercial / Financeiro
@@ -2095,12 +2095,12 @@ REGRAS OBRIGATÓRIAS:
       const poleBlocks = poles
         .map((p) => {
           const lines = nodeSelectors
-            .map((sel) => `node${sel}(around:${radiusMeters},${p.lat},${p.lng});`)
+            .map((sel) => `nwr${sel}(around:${radiusMeters},${p.lat},${p.lng});`)
             .join('');
-          return `(${lines});out body 5;`;
+          return `(${lines});out center 15;`;
         })
         .join('');
-      return `[out:json][timeout:8];${poleBlocks}`;
+      return `[out:json][timeout:12];${poleBlocks}`;
     };
 
     const resolveProfessionSearchSpec = (profFilter: string): {
@@ -2110,81 +2110,129 @@ REGRAS OBRIGATÓRIAS:
       const pLower = profFilter.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 
       const makeSpec = (selectors: string[], nominatimTerms: string[]) => ({
-        buildOverpass: (lat: number, lng: number, radius = 5000) =>
+        buildOverpass: (lat: number, lng: number, radius = 15000) =>
           buildThreePoleOverpassQuery(selectors, lat, lng, radius),
         nominatimTerms,
       });
 
-      if (pLower.includes('tecnologia') || pLower.includes('software')) {
+      if (pLower.includes('tecnologia') || pLower.includes('software') || pLower.includes('saas') || pLower.includes('ciberseguranca')) {
         return makeSpec(
-          ['["office"="it"]["name"]', '["shop"="computer"]["name"]', '["office"="telecommunication"]["name"]'],
-          ['tecnologia', 'software', 'informática', 'sistemas']
+          ['["office"="it"]["name"]', '["shop"="computer"]["name"]', '["office"="telecommunication"]["name"]', '["office"="company"]["name"]'],
+          ['tecnologia', 'software', 'informática', 'sistemas', 'desenvolvimento']
         );
       }
-      if (pLower.includes('consultoria') || pLower.includes('gestao')) {
+      if (pLower.includes('marketing') || pLower.includes('trafego') || pLower.includes('social media') || pLower.includes('publicidade')) {
         return makeSpec(
-          ['["office"="consulting"]["name"]', '["office"="accountant"]["name"]', '["office"="lawyer"]["name"]'],
-          ['consultoria', 'contabilidade', 'assessoria']
+          ['["office"="advertising_agency"]["name"]', '["office"="company"]["name"]', '["office"="consulting"]["name"]'],
+          ['agência de marketing', 'publicidade', 'marketing digital', 'comunicação', 'propaganda']
         );
       }
-      if (pLower.includes('odonto') || pLower.includes('dent')) {
+      if (pLower.includes('contabil') || pLower.includes('finan') || pLower.includes('bpo') || pLower.includes('tribut') || pLower.includes('consultoria') || pLower.includes('gestao')) {
         return makeSpec(
-          ['["amenity"="dentist"]["name"]', '["healthcare"="dentist"]["name"]'],
-          ['clínica odontológica', 'dentista']
+          ['["office"="accountant"]["name"]', '["office"="financial"]["name"]', '["office"="consulting"]["name"]', '["office"="tax_advisor"]["name"]'],
+          ['contabilidade', 'escritório contábil', 'consultoria financeira', 'assessoria', 'auditoria']
         );
       }
-      if (pLower.includes('imove') || pLower.includes('imobil') || pLower.includes('corretor')) {
+      if (pLower.includes('recursos humanos') || pLower.includes('departamento pessoal') || pLower.includes('recrutamento') || pLower === 'rh' || pLower.includes(' rh')) {
         return makeSpec(
-          ['["office"="estate_agent"]["name"]', '["office"="property_management"]["name"]'],
-          ['imobiliária', 'construtora']
+          ['["office"="employment_agency"]["name"]', '["office"="consulting"]["name"]', '["office"="company"]["name"]'],
+          ['recursos humanos', 'recrutamento', 'agência de empregos', 'consultoria rh', 'treinamento']
         );
       }
-      if (pLower.includes('comercio') || pLower.includes('varejo')) {
+      if (pLower.includes('direito') || pLower.includes('juridic') || pLower.includes('advocacia') || pLower.includes('advogad')) {
         return makeSpec(
-          ['["shop"="supermarket"]["name"]', '["shop"="department_store"]["name"]', '["shop"="clothes"]["name"]'],
-          ['comércio', 'loja']
+          ['["office"="lawyer"]["name"]', '["office"="notary"]["name"]', '["office"="consulting"]["name"]'],
+          ['advocacia', 'escritório de advocacia', 'advogado', 'cartório', 'jurídico']
         );
       }
-      if (pLower.includes('engenharia') || pLower.includes('constru')) {
+      if (pLower.includes('saude') || pLower.includes('clinic') || pLower.includes('odonto') || pLower.includes('dent') || pLower.includes('psicolog') || pLower.includes('fisioterap') || pLower.includes('nutri')) {
         return makeSpec(
-          ['["office"="architect"]["name"]', '["office"="engineer"]["name"]', '["craft"="builder"]["name"]', '["shop"="hardware"]["name"]'],
-          ['engenharia', 'construtora', 'arquitetura']
+          ['["amenity"="clinic"]["name"]', '["amenity"="doctors"]["name"]', '["amenity"="dentist"]["name"]', '["healthcare"]["name"]', '["amenity"="pharmacy"]["name"]'],
+          ['clínica médica', 'clínica odontológica', 'consultório', 'dentista', 'fisioterapia', 'psicologia']
         );
       }
-      if (pLower.includes('saude') || pLower.includes('clinic')) {
+      if (pLower.includes('comercial') || pLower.includes('vendas') || pLower.includes('imove') || pLower.includes('imobil') || pLower.includes('corretor') || pLower.includes('seguro') || pLower.includes('sdr')) {
         return makeSpec(
-          ['["amenity"="clinic"]["name"]', '["amenity"="doctors"]["name"]', '["healthcare"="clinic"]["name"]'],
-          ['clínica médica', 'consultório']
+          ['["office"="estate_agent"]["name"]', '["office"="insurance"]["name"]', '["office"="property_management"]["name"]', '["office"="company"]["name"]'],
+          ['imobiliária', 'corretora de seguros', 'vendas', 'representação comercial', 'consórcio']
         );
       }
-      if (pLower.includes('industria') || pLower.includes('fabrica')) {
+      if (pLower.includes('engenharia') || pLower.includes('constru') || pLower.includes('reforma') || pLower.includes('solar')) {
         return makeSpec(
-          ['["man_made"="works"]["name"]', '["office"="company"]["name"]'],
-          ['indústria', 'fábrica']
+          ['["office"="engineer"]["name"]', '["office"="construction_company"]["name"]', '["craft"="builder"]["name"]', '["shop"="hardware"]["name"]'],
+          ['engenharia', 'construtora', 'construção civil', 'energia solar', 'material de construção']
         );
       }
-      if (pLower.includes('advocacia') || pLower.includes('juridic')) {
+      if (pLower.includes('arquitetura') || pLower.includes('design') || pLower.includes('interior') || pLower.includes('paisagismo')) {
         return makeSpec(
-          ['["office"="lawyer"]["name"]', '["office"="notary"]["name"]'],
-          ['advocacia', 'escritório de advocacia']
+          ['["office"="architect"]["name"]', '["office"="designer"]["name"]', '["shop"="interior_decoration"]["name"]', '["shop"="furniture"]["name"]'],
+          ['arquitetura', 'escritório de arquitetura', 'design de interiores', 'decoração', 'paisagismo']
         );
       }
-      if (pLower.includes('aliment') || pLower.includes('gastronom')) {
+      if (pLower.includes('varejo') || pLower.includes('loja') || pLower.includes('mercad') || pLower.includes('comercio') || pLower.includes('e-commerce') || pLower.includes('pet shop')) {
         return makeSpec(
-          ['["amenity"="restaurant"]["name"]', '["amenity"="cafe"]["name"]', '["shop"="bakery"]["name"]'],
-          ['restaurante', 'padaria']
+          ['["shop"="supermarket"]["name"]', '["shop"="convenience"]["name"]', '["shop"="department_store"]["name"]', '["shop"="clothes"]["name"]', '["shop"="pet"]["name"]'],
+          ['supermercado', 'mercadinho', 'loja', 'comércio', 'pet shop']
         );
       }
-      if (pLower.includes('mecan') || pLower.includes('oficina') || pLower.includes('auto')) {
+      if (pLower.includes('gastronom') || pLower.includes('aliment') || pLower.includes('restaurante') || pLower.includes('padaria') || pLower.includes('confeitaria')) {
         return makeSpec(
-          ['["shop"="car_repair"]["name"]'],
-          ['oficina mecânica', 'autopeças']
+          ['["amenity"="restaurant"]["name"]', '["amenity"="fast_food"]["name"]', '["amenity"="cafe"]["name"]', '["shop"="bakery"]["name"]', '["shop"="confectionery"]["name"]'],
+          ['restaurante', 'lanchonete', 'pizzaria', 'padaria', 'confeitaria']
         );
       }
-      // "Todas as Profissões"
+      if (pLower.includes('logistic') || pLower.includes('transport') || pLower.includes('entrega') || pLower.includes('frete') || pLower.includes('distribuidora')) {
+        return makeSpec(
+          ['["office"="logistics"]["name"]', '["office"="courier"]["name"]', '["shop"="wholesale"]["name"]', '["industrial"="warehouse"]["name"]'],
+          ['transportadora', 'logística', 'distribuidora', 'mudanças', 'entregas']
+        );
+      }
+      if (pLower.includes('industria') || pLower.includes('manufatura') || pLower.includes('fabrica') || pLower.includes('marcenaria') || pLower.includes('metalurg')) {
+        return makeSpec(
+          ['["man_made"="works"]["name"]', '["industrial"]["name"]', '["craft"="carpenter"]["name"]', '["craft"="metal_construction"]["name"]', '["office"="company"]["name"]'],
+          ['indústria', 'fábrica', 'marcenaria', 'metalúrgica', 'gráfica']
+        );
+      }
+      if (pLower.includes('agro') || pLower.includes('pecuar') || pLower.includes('agricult') || pLower.includes('rural') || pLower.includes('hortifruti')) {
+        return makeSpec(
+          ['["shop"="agrarian"]["name"]', '["shop"="farm"]["name"]', '["shop"="garden_centre"]["name"]', '["landuse"="farmyard"]["name"]'],
+          ['agronegócio', 'agropecuária', 'insumos agrícolas', 'hortifruti', 'cooperativa agrícola']
+        );
+      }
+      if (pLower.includes('automotivo') || pLower.includes('mecan') || pLower.includes('oficina') || pLower.includes('auto')) {
+        return makeSpec(
+          ['["shop"="car_repair"]["name"]', '["shop"="car_parts"]["name"]', '["amenity"="car_wash"]["name"]', '["shop"="tyres"]["name"]'],
+          ['oficina mecânica', 'autopeças', 'auto elétrica', 'lava jato', 'borracharia']
+        );
+      }
+      if (pLower.includes('educacao') || pLower.includes('curso') || pLower.includes('escola') || pLower.includes('idioma') || pLower.includes('mentoria')) {
+        return makeSpec(
+          ['["amenity"="school"]["name"]', '["amenity"="college"]["name"]', '["amenity"="language_school"]["name"]', '["amenity"="training"]["name"]'],
+          ['escola', 'curso', 'idiomas', 'treinamento', 'faculdade']
+        );
+      }
+      if (pLower.includes('beleza') || pLower.includes('estetica') || pLower.includes('salao') || pLower.includes('barbearia') || pLower.includes('manicure')) {
+        return makeSpec(
+          ['["shop"="beauty"]["name"]', '["shop"="hairdresser"]["name"]', '["shop"="cosmetics"]["name"]'],
+          ['salão de beleza', 'barbearia', 'clínica de estética', 'manicure', 'estética']
+        );
+      }
+      if (pLower.includes('academia') || pLower.includes('fitness') || pLower.includes('musculacao') || pLower.includes('pilates') || pLower.includes('crossfit')) {
+        return makeSpec(
+          ['["leisure"="fitness_centre"]["name"]', '["leisure"="sports_centre"]["name"]', '["sport"]["name"]'],
+          ['academia', 'pilates', 'crossfit', 'estúdio fitness', 'artes marciais']
+        );
+      }
+      if (pLower.includes('fotografia') || pLower.includes('audiovisual') || pLower.includes('video') || pLower.includes('foto')) {
+        return makeSpec(
+          ['["shop"="photo"]["name"]', '["amenity"="studio"]["name"]', '["office"="company"]["name"]'],
+          ['estúdio fotográfico', 'fotografia', 'produtora de vídeo', 'audiovisual', 'foto']
+        );
+      }
+      // "Todas as Profissões" ou termo livre
       return makeSpec(
-        ['["office"]["name"]', '["shop"]["name"]'],
-        ['empresa', 'escritório']
+        ['["office"]["name"]', '["shop"]["name"]', '["amenity"~"clinic|restaurant|school"]["name"]'],
+        ['empresa', 'escritório', 'comércio', 'clínica', 'consultoria']
       );
     };
 
@@ -2233,60 +2281,85 @@ REGRAS OBRIGATÓRIAS:
 
     const queryNominatimPois = async (city: string, uf: string, profFilter: string, lat: number, lng: number) => {
       const { nominatimTerms } = resolveProfessionSearchSpec(profFilter);
-      const termsToQuery = nominatimTerms.slice(0, 2);
-      const viewbox = `${(lng - 0.14).toFixed(4)},${(lat + 0.14).toFixed(4)},${(lng + 0.14).toFixed(4)},${(lat - 0.14).toFixed(4)}`;
+      const termsToQuery = nominatimTerms.slice(0, 4);
+      const viewbox = `${(lng - 0.18).toFixed(4)},${(lat + 0.18).toFixed(4)},${(lng + 0.18).toFixed(4)},${(lat - 0.18).toFixed(4)}`;
       const locationClause = safeState === 'TODOS' && normalizedCityInput ? `${city}, Brazil` : `${city}, ${uf}, Brazil`;
+      const ALLOWED_OSM_CLASSES = new Set([
+        'shop',
+        'amenity',
+        'office',
+        'craft',
+        'leisure',
+        'healthcare',
+        'industrial',
+        'man_made',
+        'tourism',
+      ]);
 
-      const batches = await Promise.all(
-        termsToQuery.map(async (term) => {
-          const controller = new AbortController();
-          const timeout = setTimeout(() => controller.abort(), 4500);
-          try {
-            const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(`${term}, ${locationClause}`)}&format=json&limit=8&addressdetails=1&extratags=1&bounded=1&viewbox=${viewbox}`;
-            const res = await fetch(url, {
-              headers: { 'User-Agent': 'opensketch-ESCORP-IDS/1.0' },
-              signal: controller.signal,
-            });
-            clearTimeout(timeout);
-            if (!res.ok) return [];
-            const items = (await res.json()) as NominatimItem[];
-            if (!Array.isArray(items)) return [];
-            const mapped: OsmElement[] = [];
-            for (const it of items) {
-              if (!it?.name && !it?.display_name) continue;
-              if (!it.class || !['shop', 'amenity', 'office', 'craft'].includes(it.class)) continue;
-              if (it.type === 'place_of_worship') continue;
-              const tags: Record<string, string> = {
-                name: it.name || String(it.display_name).split(',')[0],
-                ...(it.extratags || {}),
-              };
-              if (it.class === 'shop' && it.type) tags.shop = it.type;
-              else if (it.class === 'amenity' && it.type) tags.amenity = it.type;
-              else if (it.class === 'office' && it.type) tags.office = it.type;
-              if (it.address?.road) tags['addr:street'] = it.address.road;
-              if (it.address?.house_number) tags['addr:housenumber'] = it.address.house_number;
-              if (it.address?.suburb) tags['addr:suburb'] = it.address.suburb;
-              if (it.address?.city || it.address?.town || it.address?.municipality) {
-                tags['addr:city'] = it.address.city || it.address.town || it.address.municipality;
-              }
-              mapped.push({
-                type: it.osm_type || 'node',
-                id: it.osm_id || it.place_id,
-                lat: Number(it.lat),
-                lon: Number(it.lon),
-                tags,
+      const runNominatimTerms = async (terms: string[], bounded: boolean): Promise<OsmElement[]> => {
+        const batches = await Promise.all(
+          terms.map(async (term) => {
+            const controller = new AbortController();
+            const timeout = setTimeout(() => controller.abort(), 5000);
+            try {
+              const boundQuery = bounded ? `&bounded=1&viewbox=${viewbox}` : `&viewbox=${viewbox}`;
+              const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(
+                `${term}, ${locationClause}`
+              )}&format=json&limit=10&addressdetails=1&extratags=1${boundQuery}`;
+              const res = await fetch(url, {
+                headers: { 'User-Agent': 'opensketch-ESCORP-IDS/1.0' },
+                signal: controller.signal,
               });
+              clearTimeout(timeout);
+              if (!res.ok) return [];
+              const items = (await res.json()) as NominatimItem[];
+              if (!Array.isArray(items)) return [];
+              const mapped: OsmElement[] = [];
+              for (const it of items) {
+                if (!it?.name && !it?.display_name) continue;
+                if (!it.class || !ALLOWED_OSM_CLASSES.has(it.class)) continue;
+                if (it.type === 'place_of_worship') continue;
+                const tags: Record<string, string> = {
+                  name: it.name || String(it.display_name).split(',')[0],
+                  ...(it.extratags || {}),
+                };
+                if (it.class === 'shop' && it.type) tags.shop = it.type;
+                else if (it.class === 'amenity' && it.type) tags.amenity = it.type;
+                else if (it.class === 'office' && it.type) tags.office = it.type;
+                else if (it.class === 'leisure' && it.type) tags.leisure = it.type;
+                else if (it.class === 'healthcare' && it.type) tags.healthcare = it.type;
+                if (it.address?.road) tags['addr:street'] = it.address.road;
+                if (it.address?.house_number) tags['addr:housenumber'] = it.address.house_number;
+                if (it.address?.suburb) tags['addr:suburb'] = it.address.suburb;
+                if (it.address?.city || it.address?.town || it.address?.municipality) {
+                  tags['addr:city'] = it.address.city || it.address.town || it.address.municipality;
+                }
+                mapped.push({
+                  type: it.osm_type || 'node',
+                  id: it.osm_id || it.place_id,
+                  lat: Number(it.lat),
+                  lon: Number(it.lon),
+                  tags,
+                });
+              }
+              return mapped;
+            } catch (err: unknown) {
+              clearTimeout(timeout);
+              logNonFatalError('Server.aiProspection.queryNominatimPois', err);
+              return [];
             }
-            return mapped;
-          } catch (err: unknown) {
-            clearTimeout(timeout);
-            logNonFatalError('Server.aiProspection.queryNominatimPois', err);
-            return [];
-          }
-        })
-      );
+          })
+        );
+        return batches.flat();
+      };
 
-      return batches.flat().slice(0, 15);
+      const boundedHits = await runNominatimTerms(termsToQuery, true);
+      if (boundedHits.length >= 5) {
+        return boundedHits.slice(0, 15);
+      }
+
+      const unboundedHits = await runNominatimTerms(termsToQuery.slice(0, 2), false);
+      return [...boundedHits, ...unboundedHits].slice(0, 15);
     };
 
     const fetchRealCityElements = async (
@@ -2305,7 +2378,7 @@ REGRAS OBRIGATÓRIAS:
       const center = await geocodeCityOsm(city, uf);
       const effectiveUf = (safeState === 'TODOS' && center.detectedUf) ? center.detectedUf : uf;
       const [overpassElements, nomPois] = await Promise.all([
-        queryOverpassPlaces(center.lat, center.lng, 5000, profFilter),
+        queryOverpassPlaces(center.lat, center.lng, 15000, profFilter),
         queryNominatimPois(city, effectiveUf, profFilter, center.lat, center.lng),
       ]);
       const seenNames = new Set<string>();
@@ -2317,6 +2390,22 @@ REGRAS OBRIGATÓRIAS:
         elements.push(el);
         if (elements.length >= 15) break;
       }
+
+      // Fallback progressivo: se a busca específica retornar menos de 5 resultados, complementa com empresas/escritórios locais
+      if (elements.length < 5 && !profFilter.toLowerCase().includes('todas')) {
+        const [broadOverpass, broadNom] = await Promise.all([
+          queryOverpassPlaces(center.lat, center.lng, 15000, 'Todas as Profissões'),
+          queryNominatimPois(city, effectiveUf, 'Todas as Profissões', center.lat, center.lng),
+        ]);
+        for (const el of [...broadOverpass, ...broadNom]) {
+          const nameKey = String(el?.tags?.name || '').trim().toLowerCase();
+          if (!nameKey || seenNames.has(nameKey)) continue;
+          seenNames.add(nameKey);
+          elements.push(el);
+          if (elements.length >= 15) break;
+        }
+      }
+
       const usedSource = overpassElements.length > 0 ? 'openstreetmap-overpass' : 'openstreetmap-nominatim';
       const tagged = elements.map((el) => ({ ...el, _resolvedCity: city, _resolvedUf: effectiveUf }));
       if (tagged.length > 0) {
@@ -2324,6 +2413,96 @@ REGRAS OBRIGATÓRIAS:
       }
       return { elements: tagged, usedSource, detectedUf: center.detectedUf };
     };
+
+    // Tentativa primária opcional via Google Places API (New) quando GOOGLE_PLACES_API_KEY estiver configurada
+    const googlePlacesApiKey = (SecretsVault.get('GOOGLE_PLACES_API_KEY') || process.env.GOOGLE_PLACES_API_KEY || '').trim();
+    if (googlePlacesApiKey) {
+      const gpController = new AbortController();
+      const gpTimeout = setTimeout(() => gpController.abort(), 8000);
+      try {
+        const { nominatimTerms } = resolveProfessionSearchSpec(safeProf);
+        const searchTerm = safeProf.toLowerCase().includes('todas')
+          ? 'empresas escritórios comércios'
+          : nominatimTerms[0] || safeProf;
+        const locationText = safeState === 'TODOS' ? `${targetCity} Brasil` : `${targetCity} ${resolvedUf} Brasil`;
+        const gpRes = await fetch('https://places.googleapis.com/v1/places:searchText', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Goog-Api-Key': googlePlacesApiKey,
+            'X-Goog-FieldMask':
+              'places.id,places.displayName,places.formattedAddress,places.nationalPhoneNumber,places.internationalPhoneNumber,places.websiteUri,places.location,places.rating,places.userRatingCount,places.primaryTypeDisplayName',
+          },
+          body: JSON.stringify({
+            textQuery: `${searchTerm} em ${locationText}`,
+            languageCode: 'pt-BR',
+            regionCode: 'BR',
+            maxResultCount: 15,
+          }),
+          signal: gpController.signal,
+        });
+        clearTimeout(gpTimeout);
+
+        if (gpRes.ok) {
+          const gpData = (await gpRes.json()) as {
+            places?: Array<{
+              id?: string;
+              displayName?: { text?: string };
+              formattedAddress?: string;
+              nationalPhoneNumber?: string;
+              internationalPhoneNumber?: string;
+              websiteUri?: string;
+              location?: { latitude?: number; longitude?: number };
+              rating?: number;
+              userRatingCount?: number;
+              primaryTypeDisplayName?: { text?: string };
+            }>;
+          };
+          if (Array.isArray(gpData.places) && gpData.places.length > 0) {
+            const gpOpportunities = gpData.places.slice(0, 15).map((p, idx) => {
+              const category = p.primaryTypeDisplayName?.text || safeProf;
+              const phone = p.nationalPhoneNumber || p.internationalPhoneNumber || 'Sem telefone público';
+              const website = p.websiteUri || '';
+              return {
+                id: `GPL-${p.id || idx}`,
+                name: String(p.displayName?.text || 'Empresa mapeada').slice(0, 120),
+                category,
+                rating: typeof p.rating === 'number' ? p.rating : 4.7,
+                userRatingsTotal: typeof p.userRatingCount === 'number' ? p.userRatingCount : 1,
+                address: p.formattedAddress || `${targetCity} - ${resolvedUf}`,
+                phoneNumber: String(phone).slice(0, 40),
+                website: website ? String(website).slice(0, 160) : '',
+                email: '',
+                cnpj: '',
+                state: resolvedUf,
+                city: targetCity,
+                area: category,
+                profession: safeProf,
+                fitScore: 95 - Math.min(idx, 12),
+                estimatedVolume: 'Dados reais Google Places',
+                contactPerson: 'Contato Comercial',
+                notes: [
+                  `Estabelecimento mapeado via Google Places API em ${targetCity} - ${resolvedUf}.`,
+                  website ? `Site: ${website}` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' '),
+                latitude: typeof p.location?.latitude === 'number' ? p.location.latitude : ufMeta.lat,
+                longitude: typeof p.location?.longitude === 'number' ? p.location.longitude : ufMeta.lng,
+              };
+            });
+            return reply.send({
+              opportunities: gpOpportunities,
+              fallback: false,
+              source: 'google-places-v1',
+            });
+          }
+        }
+      } catch (err: unknown) {
+        clearTimeout(gpTimeout);
+        logNonFatalError('Server.aiProspection.googlePlacesV1', err);
+      }
+    }
 
     try {
       const globalProspectCache = globalThis as unknown as GlobalProspectCache;

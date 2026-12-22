@@ -215,7 +215,7 @@ export const ProspeccaoView: React.FC = () => {
 
     setIsSearchingB2B(true);
     const controller = new AbortController();
-    const abortTimer = setTimeout(() => controller.abort(), 9000);
+    const abortTimer = setTimeout(() => controller.abort(), 15000);
 
     try {
       try {
