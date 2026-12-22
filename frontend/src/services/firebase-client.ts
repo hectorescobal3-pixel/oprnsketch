@@ -79,7 +79,13 @@ export function getFirebaseFirestoreDb(): Firestore | null {
 
 export async function getCurrentFirebaseIdToken(): Promise<string | null> {
   const auth = getFirebaseAuthClient();
-  if (auth?.currentUser) {
+  if (!auth) return lastIdToken;
+  try {
+    await auth.authStateReady();
+  } catch {
+    // fallback para currentUser/lastIdToken caso authStateReady falhe
+  }
+  if (auth.currentUser) {
     try {
       lastIdToken = await auth.currentUser.getIdToken();
       return lastIdToken;

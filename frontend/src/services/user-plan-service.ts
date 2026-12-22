@@ -444,6 +444,25 @@ export function subscribeUserPlanRealtime(
     nextBillingDate?: string | null;
   }, pendingEmail: string) => {
     if (!db || !resolvedUid || !pendingData?.plan || pendingData.plan === 'free' || isMigratingPending) return;
+
+    const currentAuthUser = getFirebaseAuthClient()?.currentUser;
+    if (!currentAuthUser || currentAuthUser.emailVerified !== true) {
+      return;
+    }
+
+    const currentActivePlan = getActiveRuntimePlan();
+    if (isActiveOwner() || currentActivePlan === 'pro_lifetime' || currentActivePlan === 'essential_monthly') {
+      isMigratingPending = true;
+      try {
+        await deleteDoc(doc(db, 'pending_subscriptions', pendingEmail));
+      } catch (err: unknown) {
+        logClientWarning('userPlan.cleanupPending', err);
+      } finally {
+        isMigratingPending = false;
+      }
+      return;
+    }
+
     isMigratingPending = true;
     const plan = normalizeSubscriptionPlan(pendingData.plan);
     const nowIso = new Date().toISOString();
@@ -454,7 +473,7 @@ export function subscribeUserPlanRealtime(
     } = {
       uid: resolvedUid,
       email: pendingEmail,
-      name: pendingData.name || getFirebaseAuthClient()?.currentUser?.displayName || '',
+      name: pendingData.name || currentAuthUser.displayName || '',
       role: 'user',
       isOwner: false,
       plan,
