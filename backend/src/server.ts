@@ -84,6 +84,13 @@ interface GeminiCandidatePart {
   thought?: boolean;
 }
 
+interface GeminiUsageMetadata {
+  promptTokenCount?: number;
+  candidatesTokenCount?: number;
+  thoughtsTokenCount?: number;
+  totalTokenCount?: number;
+}
+
 interface GeminiGenerateResponse {
   candidates?: Array<{
     finishReason?: string;
@@ -91,6 +98,75 @@ interface GeminiGenerateResponse {
       parts?: GeminiCandidatePart[];
     };
   }>;
+  usageMetadata?: GeminiUsageMetadata;
+}
+
+type ThinkingLevel = 'low' | 'medium' | 'high' | 'default';
+
+function resolveThinkingLevel(
+  message: string,
+  mode?: string
+): { level: 'low' | 'medium' | 'high'; thinkingBudget: number } {
+  if (mode === 'LIVE_NEGOTIATION' || mode === 'live') {
+    return { level: 'low', thinkingBudget: 0 };
+  }
+
+  const trimmed = String(message || '').trim();
+  const normalized = trimmed
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  const wordCount = normalized ? normalized.split(/\s+/).length : 0;
+
+  const highKeywords = [
+    'estrategia',
+    'estrategico',
+    'planeje',
+    'planejamento',
+    'analise',
+    'analisar',
+    'margem',
+    'auditoria',
+    'precificacao',
+    'precificar',
+    'arquitetura',
+    'diagnostico',
+    'diagnosticar',
+    'orcamento',
+    'lucro',
+    'expansao',
+    'modelo de negocio',
+    'comparativo',
+    'roi',
+  ];
+  if (trimmed.length >= 220 || wordCount >= 35 || highKeywords.some((kw) => normalized.includes(kw))) {
+    return { level: 'high', thinkingBudget: 4096 };
+  }
+
+  const mediumKeywords = [
+    'frase',
+    'frases',
+    'abordagem',
+    'script',
+    'resumo',
+    'proposta',
+    'anuncio',
+    'copy',
+    'whatsapp',
+    'campanha',
+    'roteiro',
+    'ideia',
+    'ideias',
+    'follow-up',
+    'followup',
+    'objecao',
+    'comercial',
+  ];
+  if (trimmed.length >= 60 || wordCount >= 10 || mediumKeywords.some((kw) => normalized.includes(kw))) {
+    return { level: 'medium', thinkingBudget: 1024 };
+  }
+
+  return { level: 'low', thinkingBudget: 0 };
 }
 
 interface OsmElement {
@@ -148,7 +224,8 @@ function waitMs(ms: number, signal?: AbortSignal): Promise<void> {
 async function callGeminiWithModelFallback(
   apiKey: string,
   requestBody: GeminiRequestBody,
-  signal: AbortSignal
+  signal: AbortSignal,
+  meta?: { route?: string; thinkingLevel?: ThinkingLevel }
 ): Promise<{ response: Response; model: string }> {
   let lastResponse: Response | null = null;
   let lastModel: string = GEMINI_MODEL_CANDIDATES[0];
@@ -188,6 +265,24 @@ async function callGeminiWithModelFallback(
 
       lastResponse = response;
       if (response.ok) {
+        try {
+          const cloned = (await response.clone().json()) as GeminiGenerateResponse;
+          const usage = cloned?.usageMetadata;
+          console.log(
+            JSON.stringify({
+              tag: 'OPENsketch_GEMINI_USAGE',
+              route: meta?.route || 'unknown',
+              model,
+              thinkingLevel: meta?.thinkingLevel || 'default',
+              promptTokenCount: usage?.promptTokenCount ?? null,
+              candidatesTokenCount: usage?.candidatesTokenCount ?? null,
+              thoughtsTokenCount: usage?.thoughtsTokenCount ?? null,
+              totalTokenCount: usage?.totalTokenCount ?? null,
+            })
+          );
+        } catch {
+          // Não interromper resposta caso o parse do clone para métricas falhe
+        }
         return { response, model };
       }
 
@@ -1031,7 +1126,8 @@ Retorne APENAS um JSON válido com este formato:
             contents: [{ role: 'user', parts: [{ text: promptText }] }],
             generationConfig: { temperature: 0.5, maxOutputTokens: MAX_AI_OUTPUT_TOKENS, responseMimeType: 'application/json' },
           },
-          controller.signal
+          controller.signal,
+          { route: '/api/prospecting/generate-phrases', thinkingLevel: 'default' }
         );
         clearTimeout(timeout);
         if (response.ok) {
@@ -1391,6 +1487,11 @@ DIRETRIZ DE LIBERDADE DE CENÁRIO, FORMATAÇÃO LIMPA E PRECISÃO:
         },
       ];
 
+      const thinkingRouting = resolveThinkingLevel(
+        prompt,
+        isLiveMode ? 'LIVE_NEGOTIATION' : chatMode
+      );
+
       const { response, model } = await callGeminiWithModelFallback(
         apiKey,
         {
@@ -1402,11 +1503,12 @@ DIRETRIZ DE LIBERDADE DE CENÁRIO, FORMATAÇÃO LIMPA E PRECISÃO:
             temperature: isLiveMode ? 0.35 : isFinanceMode ? 0.25 : 0.6,
             maxOutputTokens: MAX_AI_OUTPUT_TOKENS,
             thinkingConfig: {
-              thinkingBudget: 0,
+              thinkingBudget: thinkingRouting.thinkingBudget,
             },
           },
         },
-        controller.signal
+        controller.signal,
+        { route: '/api/ai/chat', thinkingLevel: thinkingRouting.level }
       );
 
       clearTimeout(timeout);
@@ -1448,6 +1550,7 @@ DIRETRIZ DE LIBERDADE DE CENÁRIO, FORMATAÇÃO LIMPA E PRECISÃO:
         text,
         fallback: false,
         source: model,
+        reasoningLevel: thinkingRouting.level,
         finishReason: finishReason || 'STOP',
         chatMode,
         quota: guardResult.quota,
@@ -1823,7 +1926,8 @@ REGRAS OBRIGATÓRIAS:
             responseMimeType: 'application/json',
           },
         },
-        controller.signal
+        controller.signal,
+        { route: '/api/clients/extract-document', thinkingLevel: 'default' }
       );
 
       clearTimeout(timeout);
