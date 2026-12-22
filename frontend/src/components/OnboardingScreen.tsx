@@ -3,6 +3,13 @@ import { WorkspaceContext } from './HeaderNavigation';
 import { AppStorage, normalizeWorkspaceEnv } from '../services/app-storage';
 import { getFirebaseAuthClient } from '../services/firebase-client';
 import { CloudSyncService } from '../services/cloud-sync-service';
+import {
+  PROFESSIONS_CONFIG,
+  FALLBACK_FREE_PROFESSION_AREAS,
+  normalizeProfessionText,
+  resolveProfessionConfig,
+  ProfessionConfig,
+} from '../config/professionsConfig';
 
 interface OnboardingScreenProps {
   context: WorkspaceContext;
@@ -11,178 +18,8 @@ interface OnboardingScreenProps {
   onBackToEnvironmentSelection?: () => void;
 }
 
-export interface CatalogItem {
-  title: string;
-  subtitle: string;
-  icon: string;
-  areas: string[];
-}
-
-export const BRAZILIAN_PROFESSIONS_CATALOG: CatalogItem[] = [
-  {
-    title: 'Comercial & Vendas',
-    subtitle: 'Representação Comercial, SDR, Closer, B2B e Vendas Diretas',
-    icon: '🤝',
-    areas: ['Vendas B2B', 'Representação Comercial', 'Inside Sales / Closer', 'Prospecção Outbound', 'Key Account / Grandes Contas', 'Vendas Consultivas', 'Vendas no Varejo', 'Venda Direta / Porta a Porta'],
-  },
-  {
-    title: 'Corretor de Imóveis & Imobiliário',
-    subtitle: 'Vendas, Locações, Lançamentos, Loteamentos e Alto Padrão',
-    icon: '🏠',
-    areas: ['Imóveis de Alto Padrão', 'Lançamentos na Planta', 'Minha Casa Minha Vida', 'Locação Residencial', 'Imóveis Comerciais & Galpões', 'Loteamentos & Terrenos', 'Imóveis Rurais', 'Avaliação & Perícia Imobiliária'],
-  },
-  {
-    title: 'Saúde & Clínicas',
-    subtitle: 'Consultórios Médicos, Especialidades, Exames e Telemedicina',
-    icon: '🩺',
-    areas: ['Clínica Médica Geral', 'Dermatologia & Estética Médica', 'Ortopedia & Reabilitação', 'Cardiologia', 'Pediatria', 'Fisioterapia & Pilates', 'Nutrição Clínica & Esportiva', 'Laboratório & Diagnóstico por Imagem'],
-  },
-  {
-    title: 'Clínica Odontológica',
-    subtitle: 'Dentista, Implantes, Ortodontia, Harmonização e Estética Dental',
-    icon: '🦷',
-    areas: ['Implantodontia', 'Ortodontia & Alinhadores', 'Lentes & Estética Dental', 'Harmonização Orofacial', 'Endodontia', 'Odontopediatria', 'Clínica Odontológica Geral', 'Prótese Dentária'],
-  },
-  {
-    title: 'Direito & Jurídico',
-    subtitle: 'Escritório de Advocacia, Consultoria Jurídica e Contencioso',
-    icon: '⚖️',
-    areas: ['Direito Empresarial & Societário', 'Direito Trabalhista', 'Direito Civil & Contratos', 'Direito Tributário', 'Direito Previdenciário', 'Direito Imobiliário', 'Direito de Família & Sucessões', 'Direito Digital & LGPD'],
-  },
-  {
-    title: 'Contabilidade & Finanças',
-    subtitle: 'Escritório Contábil, BPO Financeiro, Fiscal e Planejamento',
-    icon: '📑',
-    areas: ['Contabilidade para PMEs', 'BPO Financeiro', 'Planejamento Tributário', 'Abertura & Legalização de Empresas', 'Contabilidade para MEI', 'Folha de Pagamento & DP', 'Auditoria & Perícia Contábil', 'Consultoria Financeira Pessoal'],
-  },
-  {
-    title: 'Engenharia & Construção',
-    subtitle: 'Obras Civis, Reformas, Laudos, Energia Solar e Projetos',
-    icon: '🏗️',
-    areas: ['Construção Residencial', 'Reformas & Obras Rápidas', 'Engenharia Estrutural', 'Energia Solar Fotovoltaica', 'Laudos & Vistorias Técnicas', 'Engenharia Elétrica & Automação', 'Obras Comerciais & Galpões', 'Regularização & Aprovação de Projetos'],
-  },
-  {
-    title: 'Arquitetura & Design',
-    subtitle: 'Projetos Arquitetônicos, Interiores, Paisagismo e 3D',
-    icon: '📐',
-    areas: ['Arquitetura Residencial', 'Design de Interiores', 'Arquitetura Comercial & Lojas', 'Reformas de Alto Padrão', 'Paisagismo', 'Luminotécnica', 'Marcenaria & Móveis Planejados', 'Maquete Eletrônica & 3D'],
-  },
-  {
-    title: 'Tecnologia & Software',
-    subtitle: 'Desenvolvimento, SaaS, Suporte de TI, Cloud e Automação',
-    icon: '💻',
-    areas: ['Desenvolvimento Web & Apps', 'SaaS & Sistemas sob Medida', 'Automação & Inteligência Artificial', 'Consultoria em Cloud & DevOps', 'Suporte Técnico & Infraestrutura TI', 'Segurança da Informação', 'Dados & Business Intelligence', 'Integrações & ERP'],
-  },
-  {
-    title: 'Marketing & Tráfego Pago',
-    subtitle: 'Agência, Gestão de Tráfego, Social Media, Copy e Branding',
-    icon: '📢',
-    areas: ['Gestão de Tráfego Pago (Meta/Google)', 'Social Media & Conteúdo', 'Copywriting & Funis de Venda', 'Branding & Identidade Visual', 'SEO & Posicionamento Orgânico', 'Lançamentos Digitais', 'CRM & Automação de Marketing', 'Produção de Criativos & Reels'],
-  },
-  {
-    title: 'Educação & Cursos',
-    subtitle: 'Escolas, Mentorias, Cursos Online, Idiomas e Treinamentos',
-    icon: '🎓',
-    areas: ['Cursos Online & Infoprodutos', 'Mentoria Empresarial', 'Escola de Idiomas', 'Aulas Particulares & Reforço', 'Treinamentos Corporativos', 'Preparatório para Concursos', 'Educação Profissionalizante', 'Consultoria Pedagógica'],
-  },
-  {
-    title: 'Gastronomia & Alimentação',
-    subtitle: 'Restaurantes, Delivery, Cafeterias, Confeitaria e Eventos',
-    icon: '🍽️',
-    areas: ['Restaurante à La Carte', 'Delivery & Dark Kitchen', 'Hamburgueria & Lanchonete', 'Pizzaria', 'Confeitaria & Doceria Artesanal', 'Padaria & Cafeteria', 'Marmitaria & Alimentação Saudável', 'Buffet & Catering para Eventos'],
-  },
-  {
-    title: 'Beleza & Estética',
-    subtitle: 'Salões, Barbearia, Estética Avançada, Sobrancelhas e Spa',
-    icon: '✨',
-    areas: ['Estética Facial & Corporal', 'Salão de Cabeleireiros', 'Barbearia Premium', 'Design de Sobrancelhas & Cílios', 'Manicure & Nail Design', 'Depilação a Laser', 'Maquiagem Profissional', 'Massoterapia & Spa'],
-  },
-  {
-    title: 'Automotivo & Mecânica',
-    subtitle: 'Oficinas, Estética Automotiva, Autopeças e Revenda de Veículos',
-    icon: '🔧',
-    areas: ['Mecânica Geral & Revisão', 'Estética Automotiva & Polimento', 'Funilaria & Pintura', 'Autoelétrica & Injeção Eletrônica', 'Troca de Óleo & Pneus', 'Comércio de Autopeças', 'Revenda de Seminovos', 'Martelinho de Ouro'],
-  },
-  {
-    title: 'Logística & Transporte',
-    subtitle: 'Transportadoras, Fretes, Mudanças, Motoboy e Armazenagem',
-    icon: '🚚',
-    areas: ['Transporte Rodoviário de Cargas', 'Fretes & Mudanças', 'Entregas Rápidas & Last Mile', 'Logística para E-commerce', 'Transporte Executivo', 'Armazenagem & Distribuição', 'Despacho Aduaneiro', 'Gestão de Frotas'],
-  },
-  {
-    title: 'Agronegócio & Agropecuária',
-    subtitle: 'Produção Rural, Insumos, Maquinário, Pecuária e Consultoria Agro',
-    icon: '🌾',
-    areas: ['Agricultura de Grãos', 'Pecuária de Corte & Leite', 'Venda de Insumos & Sementes', 'Maquinário & Implementos Agrícolas', 'Consultoria Agronômica', 'Hortifrúti & Orgânicos', 'Veterinária Rural', 'Irrigação & Energia no Campo'],
-  },
-  {
-    title: 'Indústria & Manufatura',
-    subtitle: 'Fábricas, Metalurgia, Confecção, Embalagens e B2B Industrial',
-    icon: '🏭',
-    areas: ['Metalurgia & Usinagem', 'Confecção & Têxtil', 'Plásticos & Embalagens', 'Alimentos & Bebidas', 'Móveis & Marcenaria Industrial', 'Química & Cosméticos', 'Manutenção Industrial', 'Distribuição Atacadista'],
-  },
-  {
-    title: 'Recursos Humanos & DP',
-    subtitle: 'Recrutamento, Seleção, Treinamento, Endomarketing e RH',
-    icon: '👥',
-    areas: ['Recrutamento & Seleção', 'Consultoria de RH para PMEs', 'Treinamento & Desenvolvimento', 'Clima & Cultura Organizacional', 'Departamento Pessoal Terceirizado', 'Assessment & Cargos e Salários', 'Recolocação Profissional', 'Benefícios Corporativos'],
-  },
-  {
-    title: 'Seguros & Consórcios',
-    subtitle: 'Corretora de Seguros, Planos de Saúde, Consórcios e Crédito',
-    icon: '🛡️',
-    areas: ['Seguro Auto & Frota', 'Planos de Saúde Empresariais', 'Seguro de Vida & Previdência', 'Consórcio Imobiliário', 'Consórcio Automotivo', 'Seguro Residencial & Empresarial', 'Crédito & Financiamentos', 'Seguro Garantia & Fiança'],
-  },
-  {
-    title: 'E-commerce & Varejo',
-    subtitle: 'Lojas Virtuais, Marketplaces, Lojas Físicas e Dropshipping',
-    icon: '🛍️',
-    areas: ['Loja Virtual Própria', 'Vendas em Marketplaces (ML/Shopee/Amazon)', 'Moda & Vestuário', 'Casa, Decoração & Utilidades', 'Eletrônicos & Acessórios', 'Cosméticos & Perfumaria', 'Pet Shop & Ração', 'Atacado & Distribuição'],
-  },
-  {
-    title: 'Psicologia & Terapia',
-    subtitle: 'Atendimento Clínico, Terapia Online, Neuropsicologia e Coaching',
-    icon: '🧠',
-    areas: ['Psicoterapia Clínica Individual', 'Atendimento Online', 'Terapia de Casal & Família', 'Psicologia Infantil', 'Avaliação Neuropsicológica', 'Terapia Cognitivo-Comportamental', 'Psicologia Organizacional', 'Orientação Vocacional'],
-  },
-  {
-    title: 'Academia & Fitness',
-    subtitle: 'Academias, Personal Trainer, CrossFit, Lutas e Bem-estar',
-    icon: '🏋️',
-    areas: ['Personal Trainer Presencial', 'Consultoria Fitness Online', 'Academia de Musculação', 'Studio de Pilates & Funcional', 'Box de CrossFit', 'Artes Marciais', 'Natação & Hidroginástica', 'Preparação Física Esportiva'],
-  },
-  {
-    title: 'Fotografia & Audiovisual',
-    subtitle: 'Ensaios, Casamentos, Vídeos Institucionais, Drones e Edição',
-    icon: '📷',
-    areas: ['Fotografia Corporativa & Retratos', 'Casamentos & Eventos Sociais', 'Vídeos Institucionais & Comerciais', 'Produção para Redes Sociais', 'Filmagem com Drone', 'Fotografia de Produtos / E-commerce', 'Cobertura de Eventos', 'Edição & Pós-Produção'],
-  },
-  {
-    title: 'Prestação de Serviços Gerais',
-    subtitle: 'Manutenção, Limpeza, Segurança, Climatização e Facilities',
-    icon: '🛠️',
-    areas: ['Climatização & Ar-Condicionado', 'Limpeza Comercial & Pós-Obra', 'Segurança Eletrônica & CFTV', 'Manutenção Predial & Marido de Aluguel', 'Dedetização & Controle de Pragas', 'Jardinagem & Paisagismo', 'Assistência Técnica de Eletrodomésticos', 'Energia & Instalações Elétricas'],
-  },
-];
-
-const FALLBACK_AREAS = [
-  'Atendimento ao Cliente Final (B2C)',
-  'Atendimento a Empresas (B2B)',
-  'Consultoria Especializada',
-  'Vendas & Prospecção Comercial',
-  'Gestão & Operação Diária',
-  'Serviços Recorrentes / Mensalidade',
-  'Atendimento Online / Remoto',
-  'Atendimento Presencial Regional',
-];
-
-function normalizeText(text: string): string {
-  return text
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .trim();
-}
+export type CatalogItem = ProfessionConfig;
+export const BRAZILIAN_PROFESSIONS_CATALOG = PROFESSIONS_CONFIG;
 
 export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
   context,
@@ -216,23 +53,23 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
   }, [step]);
 
   const filteredProfessions = useMemo(() => {
-    const query = normalizeText(professionInput);
-    if (!query) return BRAZILIAN_PROFESSIONS_CATALOG;
-    return BRAZILIAN_PROFESSIONS_CATALOG.filter((item) => {
-      const matchTitle = normalizeText(item.title).includes(query);
-      const matchSubtitle = normalizeText(item.subtitle).includes(query);
-      const matchAreas = item.areas.some((a) => normalizeText(a).includes(query));
+    const query = normalizeProfessionText(professionInput);
+    if (!query) return PROFESSIONS_CONFIG;
+    return PROFESSIONS_CONFIG.filter((item) => {
+      const matchTitle = normalizeProfessionText(item.title).includes(query);
+      const matchSubtitle = normalizeProfessionText(item.subtitle).includes(query);
+      const matchAreas = item.areas.some((a) => normalizeProfessionText(a).includes(query));
       return matchTitle || matchSubtitle || matchAreas;
     });
   }, [professionInput]);
 
   const currentCatalogMatch = useMemo(() => {
-    const normSel = normalizeText(selectedProfession);
-    return BRAZILIAN_PROFESSIONS_CATALOG.find((item) => normalizeText(item.title) === normSel) || null;
-  }, [selectedProfession]);
+    const resolved = resolveProfessionConfig(selectedProfession || professionInput);
+    return resolved.config;
+  }, [selectedProfession, professionInput]);
 
   const availableAreas = useMemo(() => {
-    return currentCatalogMatch?.areas || FALLBACK_AREAS;
+    return currentCatalogMatch?.areas || FALLBACK_FREE_PROFESSION_AREAS;
   }, [currentCatalogMatch]);
 
   const handleSelectProfession = (title: string) => {
@@ -504,7 +341,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                 </div>
               ) : (
                 filteredProfessions.map((item, idx) => {
-                  const isSelected = normalizeText(item.title) === normalizeText(professionInput);
+                  const isSelected = normalizeProfessionText(item.title) === normalizeProfessionText(professionInput);
                   const isHovered = hoveredIndex === idx;
                   return (
                     <button
@@ -722,7 +559,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
                 {availableAreas.map((area) => {
-                  const isActive = normalizeText(areaInput) === normalizeText(area);
+                  const isActive = normalizeProfessionText(areaInput) === normalizeProfessionText(area);
                   return (
                     <button
                       key={area}

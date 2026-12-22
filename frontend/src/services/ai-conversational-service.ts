@@ -8,6 +8,11 @@ import { AppStorage, ScopeType, normalizeWorkspaceEnv } from './app-storage';
 import { applyAuthenticatedPlanState, getActiveRuntimePlan, getApiBaseUrl, isActiveOwner } from './user-plan-service';
 import { getCurrentFirebaseIdToken } from './firebase-client';
 import { getByokGeminiKey, hasByokGeminiKey } from './byok-key-store';
+import {
+  ClientRegistrationMode,
+  ProfessionAiProfile,
+  resolveProfessionConfig,
+} from '../config/professionsConfig';
 import { asErrorLike, logClientWarning } from '../utils/safe-log';
 
 export interface ChatHistoryMessage {
@@ -26,6 +31,8 @@ export interface WorkspaceContextSnapshot {
     profession: string;
     areaAtuacao: string;
     email: string;
+    clientRegistrationMode: ClientRegistrationMode;
+    aiProfile: ProfessionAiProfile;
   };
   clients: Array<{
     id: string;
@@ -142,6 +149,8 @@ export class AiConversationalService {
         }))
       : [];
 
+    const resolvedProf = resolveProfessionConfig(rawProfile.profession, rawProfile.segment);
+
     return {
       scope,
       environmentName,
@@ -149,8 +158,10 @@ export class AiConversationalService {
       profile: {
         fullName: rawProfile.fullName || 'Usuário',
         profession: rawProfile.profession || (isCorporate ? 'Gestor Empresarial' : 'Profissional Autônomo'),
-        areaAtuacao: rawProfile.segment || 'Geral',
+        areaAtuacao: rawProfile.segment || resolvedProf.areaTitle || 'Geral',
         email: rawProfile.email || '',
+        clientRegistrationMode: resolvedProf.clientRegistrationMode,
+        aiProfile: resolvedProf.aiProfile,
       },
       clients: clients.map((c) => ({
         id: c.id,
@@ -317,9 +328,12 @@ Você conversa diretamente com ${snapshot.profile.fullName}, profissional atuand
 
 DIRETRIZ CENTRAL DE DOMÍNIO E TRAVA ESTRITA DE CONTEXTO POR PROFISSÃO:
 1. VOCÊ É O ESPECIALISTA EXCLUSIVO DO SEGMENTO DE "${snapshot.profile.profession}" (${snapshot.profile.areaAtuacao}).
-2. TODAS as suas respostas, exemplos, roteiros de abordagem, ideias de anúncios e orientações de metas DEVEM SER 100% PERSONALIZADAS E RESTRITAS AO NICHO DE "${snapshot.profile.profession}".
-3. É ESTRITAMENTE PROIBIDO emitir respostas genéricas, clichês vazios ou citar exemplos de profissões estranhas à atividade do usuário (ex: se o usuário for "Corretor de Imóveis", nunca fale de odontologia ou fábricas; se for "Clínica Odontológica / Dentista", foque em tratamentos, consultas, fidelização e saúde bucal, jamais em captação de terrenos ou plantões imobiliários).
-4. Utilize o vocabulário, termos técnicos e desafios reais cotidianos específicos de "${snapshot.profile.profession}".
+2. OBJETIVO OPERACIONAL DA PROFISSÃO: ${snapshot.profile.aiProfile.objective}
+3. INSTRUÇÃO DE CADASTRO E ATENDIMENTO (${snapshot.profile.clientRegistrationMode === 'full' ? 'MODO FICHA COMPLETA' : 'MODO CADASTRO RÁPIDO'}): ${snapshot.profile.aiProfile.instruction}
+4. FOCO DOCUMENTAL: ${snapshot.profile.aiProfile.documentCollectionFocus ? 'SIM — oriente coleta organizada de dados e documentos completos do cliente.' : 'NÃO — mantenha o atendimento e cadastro enxutos (Nome e Telefone/WhatsApp), sem sugerir coleta burocrática de RG/CPF.'}
+5. TODAS as suas respostas, exemplos, roteiros de abordagem, ideias de anúncios e orientações de metas DEVEM SER 100% PERSONALIZADAS E RESTRITAS AO NICHO DE "${snapshot.profile.profession}".
+6. É ESTRITAMENTE PROIBIDO emitir respostas genéricas, clichês vazios ou citar exemplos de profissões estranhas à atividade do usuário (ex: se o usuário for "Corretor de Imóveis", nunca fale de odontologia ou fábricas; se for "Clínica Odontológica / Dentista", foque em tratamentos, consultas, fidelização e saúde bucal, jamais em captação de terrenos ou plantões imobiliários).
+7. Utilize o vocabulário, termos técnicos e desafios reais cotidianos específicos de "${snapshot.profile.profession}".
 
 SEU PAPEL E OBJETIVO:
 1. Atuar como um Gerente de Vendas e Consultor experiente, prático, encorajador, consultivo e focado em resultados.
@@ -693,9 +707,9 @@ ${leadsSummary}
     } catch (rawErr: unknown) {
       const err = asErrorLike(rawErr);
       if (err.name === 'AbortError') {
-        console.warn('[OPENsketch Gemini Gateway] Timeout na conexão com a Gemini API (>6s). Ativando fallback cognitivo local.');
+        logClientWarning('GeminiGateway.timeout', 'Timeout na conexão com a Gemini API (>6s).');
       } else {
-        console.warn('[OPENsketch Gemini Gateway] Erro na requisição externa com Gemini. Ativando fallback cognitivo local.', err?.message || err);
+        logClientWarning('GeminiGateway.fetch', rawErr);
       }
       return null;
     } finally {
@@ -818,52 +832,20 @@ ${leadsSummary}
   ): AiChatResponse {
     const q = query.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 
-    // Identificação Estrita de Domínio da Profissão
-    const profNormalized = (snapshot.profile.profession || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-    const isImobiliario = profNormalized.includes('imove') || profNormalized.includes('imobil') || profNormalized.includes('corretor');
-    const isOdonto = profNormalized.includes('odonto') || profNormalized.includes('dent') || profNormalized.includes('saude');
-    const isAdvocacia = profNormalized.includes('advoc') || profNormalized.includes('jurid');
-    const isConsultoria = profNormalized.includes('consult');
-
-    const domainSpec = isImobiliario
-      ? {
-          role: 'Especialista em Negócios Imobiliários',
-          nicheAction: 'No mercado imobiliário, sua meta é impulsionada pela captação de novos imóveis exclusivos e realização de visitas com compradores qualificados.',
-          adIdea: 'Destaque uma oportunidade de imóvel pronto para morar com fotos de alta qualidade e chamada para agendamento de visita.',
-          priorityAdvice: 'Revise sua lista de interessados em imóveis para agendar pelo menos 2 visitas presenciais com compradores esta semana.',
-          approachMethod: 'Apresente uma oportunidade imobiliária exclusiva com localização estratégica e condições facilitadas.',
-        }
-      : isOdonto
-      ? {
-          role: 'Consultor de Gestão Odontológica e Saúde',
-          nicheAction: 'Na área odontológica e de saúde, o faturamento é acelerado pela reativação de pacientes para consultas preventivas, profilaxia e alinhadores.',
-          adIdea: 'Promova uma campanha de conscientização sobre saúde bucal e convite para avaliação odontológica preventiva com agendamento facilitado via WhatsApp.',
-          priorityAdvice: 'Faça contato ativo com pacientes que realizaram procedimentos há mais de 6 meses para acompanhamento preventivo da saúde bucal.',
-          approachMethod: 'Convide o paciente para um check-up odontológico preventivo ou alinhamento do plano de tratamento com foco em saúde e bem-estar.',
-        }
-      : isAdvocacia
-      ? {
-          role: 'Consultor de Gestão Jurídica',
-          nicheAction: 'Na advocacia, o crescimento sustentável vem de contratos de assessoria preventiva e consultorias com honorários recorrentes.',
-          adIdea: 'Publique orientações preventivas sobre segurança contratual e proteção patrimonial para empresas.',
-          priorityAdvice: 'Priorize o acompanhamento de propostas de honorários e diagnósticos contratuais pendentes.',
-          approachMethod: 'Ofereça um diagnóstico preventivo focado em segurança jurídica e conformidade contratual.',
-        }
-      : isConsultoria
-      ? {
-          role: 'Consultor de Estratégia e Gestão',
-          nicheAction: 'Em consultoria, fechar projetos de maior ticket exige diagnósticos empresariais prévios que quantifiquem gargalos operacionais.',
-          adIdea: 'Divulgue um método prático de redução de custos e aumento de produtividade para gestores e empresários.',
-          priorityAdvice: 'Dedique tempo para apresentar diagnósticos executivos que comprovem retorno financeiro aos clientes.',
-          approachMethod: 'Apresente 3 práticas imediatas para superação de gargalos operacionais e elevação de margem.',
-        }
-      : {
-          role: 'Gerente Comercial',
-          nicheAction: `Para sua atuação em ${snapshot.profile.profession}, foque na conversão de novos contatos qualificados e no relacionamento contínuo com clientes.`,
-          adIdea: `Cadastre uma nova ideia de divulgação destacando um benefício claro do seu trabalho de ${snapshot.profile.profession}.`,
-          priorityAdvice: `Dê atenção imediata aos contatos com maior potencial de fechamento no seu segmento.`,
-          approachMethod: `Apresente soluções sob medida para as necessidades do seu público em ${snapshot.profile.areaAtuacao}.`,
-        };
+    const resolvedDomain = resolveProfessionConfig(
+      snapshot.profile.profession,
+      snapshot.profile.areaAtuacao
+    );
+    const domainSpec = {
+      role: `Especialista em ${resolvedDomain.professionTitle}`,
+      nicheAction: `${snapshot.profile.aiProfile.instruction} (Foco: ${snapshot.profile.aiProfile.objective})`,
+      adIdea: `${resolvedDomain.adTemplate.title} — ${resolvedDomain.adTemplate.caption}`,
+      priorityAdvice:
+        snapshot.profile.clientRegistrationMode === 'full'
+          ? 'Dê atenção imediata aos contatos com maior potencial de fechamento e mantenha a ficha cadastral completa atualizada.'
+          : 'Dê atenção imediata aos contatos com maior potencial de fechamento via cadastro rápido (Nome + WhatsApp).',
+      approachMethod: `Apresente soluções sob medida para as necessidades do seu público em ${snapshot.profile.areaAtuacao}.`,
+    };
 
     // =========================================================================
     // 1. PERGUNTAS ABERTAS ESTRATÉGICAS (GERENTE DE VENDAS SÊNIOR)
@@ -1346,6 +1328,10 @@ Como podemos ajudar você agora?`,
     city: string;
     customPrompt?: string;
     targetCompany?: string;
+    userProfession?: string;
+    userSegment?: string;
+    clientRegistrationMode?: ClientRegistrationMode;
+    aiProfile?: ProfessionAiProfile;
   }): Promise<
     Array<{
       id: string;
@@ -1354,6 +1340,16 @@ Como podemos ajudar você agora?`,
       text: string;
     }>
   > {
+    const activeCorpProfile = AppStorage.getProfile('empresa');
+    const fallbackResolved = resolveProfessionConfig(
+      params.userProfession || activeCorpProfile.profession,
+      params.userSegment || activeCorpProfile.segment
+    );
+    const userProfession = params.userProfession || fallbackResolved.professionTitle;
+    const userSegment = params.userSegment || fallbackResolved.areaTitle;
+    const clientRegistrationMode = params.clientRegistrationMode || fallbackResolved.clientRegistrationMode;
+    const aiProfile = params.aiProfile || fallbackResolved.aiProfile;
+
     if (typeof window !== 'undefined' || getApiBaseUrl()) {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 10000);
@@ -1373,6 +1369,10 @@ Como podemos ajudar você agora?`,
             city: params.city,
             customPrompt: params.customPrompt,
             targetCompany: params.targetCompany,
+            userProfession,
+            userSegment,
+            clientRegistrationMode,
+            aiProfile,
           }),
           signal: controller.signal,
         });

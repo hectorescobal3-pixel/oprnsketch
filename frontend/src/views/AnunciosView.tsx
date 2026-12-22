@@ -4,6 +4,7 @@ import { AppStorage, AdItem } from '../services/app-storage';
 import { sanitizeAndCompressImage } from '../security/file-security';
 import { sanitizePlainText } from '../security/sanitizer';
 import { useToast } from '../hooks/useToast';
+import { resolveProfessionConfig } from '../config/professionsConfig';
 
 interface AnunciosViewProps {
   context?: WorkspaceContext;
@@ -24,47 +25,30 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
   const [formCaption, setFormCaption] = useState('');
   const [formImagePreview, setFormImagePreview] = useState<string | null>(null);
   const [isCompressingImage, setIsCompressingImage] = useState(false);
+  const [profileTick, setProfileTick] = useState(0);
+  void profileTick;
 
   const profile = AppStorage.getProfile(scope);
   const currentProfession = profile.profession || (scope === 'CORPORATE' ? 'Minha Empresa' : 'Meu Trabalho');
 
   const getTailoredAdTemplate = (prof: string) => {
-    const p = (prof || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-    if (p.includes('imove') || p.includes('imobil') || p.includes('corretor')) {
-      return {
-        title: 'Oportunidade Exclusiva: Imóvel Pronto para Morar',
-        caption: 'Buscando o imóvel dos seus sonhos com condições facilitadas de financiamento? Confira esta oportunidade única e agende uma visita guiada comigo hoje mesmo via WhatsApp!',
-      };
-    }
-    if (p.includes('odonto') || p.includes('dent') || p.includes('saude')) {
-      return {
-        title: 'Avaliação Odontológica & Saúde do Sorriso',
-        caption: 'Sua saúde bucal em primeiro lugar! Agende sua avaliação preventiva com atendimento humanizado e tecnologia moderna. Vagas limitadas para esta semana!',
-      };
-    }
-    if (p.includes('advoc') || p.includes('jurid')) {
-      return {
-        title: 'Assessoria Jurídica Preventiva & Contratos',
-        caption: 'Proteja a segurança jurídica e financeira do seu patrimônio com consultoria especializada e preventiva. Entre em contato para um diagnóstico inicial.',
-      };
-    }
-    if (p.includes('consult')) {
-      return {
-        title: 'Diagnóstico Empresarial: Otimização de Processos e Custos',
-        caption: 'Sua empresa pode render mais com menos desperdício. Implemente um plano estratégico prático para elevar sua margem de lucro. Fale conosco!',
-      };
-    }
-    return {
-      title: `Serviços Especializados em ${prof || 'Atendimento de Qualidade'}`,
-      caption: `Soluções completas e atendimento diferenciado com foco em resultados reais para você e seu negócio. Entre em contato e solicite um orçamento sem compromisso!`,
-    };
+    const resolved = resolveProfessionConfig(prof, profile.segment);
+    return resolved.adTemplate;
   };
 
   useEffect(() => {
     setAds(AppStorage.getAds(scope));
-    const onCloudSynced = () => setAds(AppStorage.getAds(scope));
+    const onCloudSynced = () => {
+      setAds(AppStorage.getAds(scope));
+      setProfileTick((t) => t + 1);
+    };
+    const onProfileUpdated = () => setProfileTick((t) => t + 1);
     window.addEventListener('opensketch:cloud-synced', onCloudSynced);
-    return () => window.removeEventListener('opensketch:cloud-synced', onCloudSynced);
+    window.addEventListener('opensketch:profile-updated', onProfileUpdated);
+    return () => {
+      window.removeEventListener('opensketch:cloud-synced', onCloudSynced);
+      window.removeEventListener('opensketch:profile-updated', onProfileUpdated);
+    };
   }, [scope]);
 
   useEffect(() => {

@@ -4,6 +4,7 @@ import { AppStorage } from '../services/app-storage';
 import { AiConversationalService, ChatAttachment, AgentUsedMetadata } from '../services/ai-conversational-service';
 import { NavigationModuleId } from './Sidebar';
 import { SubscriptionPlan } from '../services/user-plan-service';
+import { resolveProfessionConfig, HomePriorityKey } from '../config/professionsConfig';
 import { logClientWarning } from '../utils/safe-log';
 
 const FREE_AI_DAILY_LIMIT = 5;
@@ -73,10 +74,67 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
   const docInputRef = useRef<HTMLInputElement | null>(null);
   const attachMenuRef = useRef<HTMLDivElement | null>(null);
 
+  const [profileTick, setProfileTick] = useState(0);
+  void profileTick;
+
+  useEffect(() => {
+    const onProfileChange = () => setProfileTick((t) => t + 1);
+    window.addEventListener('opensketch:profile-updated', onProfileChange);
+    window.addEventListener('opensketch:cloud-synced', onProfileChange);
+    return () => {
+      window.removeEventListener('opensketch:profile-updated', onProfileChange);
+      window.removeEventListener('opensketch:cloud-synced', onProfileChange);
+    };
+  }, []);
+
   const isCorporate = context.type === 'CORPORATE';
   const activeProfile = AppStorage.getProfile(context.type);
+  const resolvedProfession = resolveProfessionConfig(activeProfile.profession, activeProfile.segment);
   const displayUserName = (activeProfile.fullName || userName || '').trim();
   const activeProfession = (activeProfile.profession || '').trim();
+  const activeSubniche = (activeProfile.segment || '').trim();
+
+  const homePriorityCards: Record<
+    HomePriorityKey,
+    { icon: string; label: string; prompt: string }
+  > = {
+    clientes: {
+      icon: '👤',
+      label:
+        resolvedProfession.clientRegistrationMode === 'full'
+          ? 'Ficha completa de clientes'
+          : 'Meus clientes cadastrados',
+      prompt: 'Me traga as informações sobre os clientes cadastrados',
+    },
+    metas: {
+      icon: '🎯',
+      label: 'Como melhorar minhas metas?',
+      prompt: 'Como posso melhorar minhas metas e vender mais?',
+    },
+    anuncios: {
+      icon: '📢',
+      label: 'Divulgação e anúncios',
+      prompt: 'Resuma meus clientes, metas e anúncios',
+    },
+    prospeccao: {
+      icon: '🧭',
+      label: 'O que devo priorizar hoje?',
+      prompt: 'O que devo priorizar hoje no meu trabalho?',
+    },
+    biblioteca: {
+      icon: '📚',
+      label: 'Scripts e playbooks comerciais',
+      prompt: 'O que devo priorizar hoje no meu trabalho?',
+    },
+    financeiro: {
+      icon: '💰',
+      label: 'Margem, comissão e finanças',
+      prompt: 'Como posso melhorar minhas metas e vender mais?',
+    },
+  };
+  const orderedHomeCards = resolvedProfession.homePriorities
+    .slice(0, 4)
+    .map((key) => ({ key, ...homePriorityCards[key] }));
 
   // Fecha menu de anexo ao clicar fora
   useEffect(() => {
@@ -514,14 +572,18 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
             <p style={{ margin: '0 0 32px 0', fontSize: '15px', color: '#8A96A3', maxWidth: '580px', lineHeight: 1.6 }}>
               {activeProfession ? (
                 <>
-                  Sou seu copiloto especialista em <strong style={{ color: '#D9DEE4' }}>{activeProfession}</strong>. Estou aqui para orientar suas metas, acompanhar seus clientes, analisar anúncios e sugerir estratégias práticas.
+                  Sou seu copiloto especialista em <strong style={{ color: '#D9DEE4' }}>{activeProfession}</strong>
+                  {activeSubniche && activeSubniche.toLowerCase() !== activeProfession.toLowerCase()
+                    ? ` (${activeSubniche})`
+                    : ''}
+                  . {resolvedProfession.aiProfile.objective}
                 </>
               ) : (
                 'Sou seu copiloto inteligente. Estou aqui para orientar suas metas, acompanhar seus clientes, analisar anúncios e sugerir estratégias práticas.'
               )}
             </p>
 
-            {/* Sugestões Claras e Estratégicas de Vendas */}
+            {/* Atalhos Dinâmicos Priorizados por Profissão */}
             <div
               style={{
                 display: 'grid',
@@ -532,41 +594,20 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
                 marginBottom: '24px',
               }}
             >
-              <button
-                type="button"
-                onClick={() => handleSendMessage('Como posso melhorar minhas metas e vender mais?')}
-                style={friendlyPillStyle}
-              >
-                <span style={{ fontSize: '18px' }}>🎯</span>
-                <span>Como melhorar minhas metas?</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleSendMessage('O que devo priorizar hoje no meu trabalho?')}
-                style={friendlyPillStyle}
-              >
-                <span style={{ fontSize: '18px' }}>📋</span>
-                <span>O que devo priorizar hoje?</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleSendMessage('Me traga as informações sobre os clientes cadastrados')}
-                style={friendlyPillStyle}
-              >
-                <span style={{ fontSize: '18px' }}>👤</span>
-                <span>Meus clientes cadastrados</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleSendMessage('Resuma meus clientes, metas e anúncios')}
-                style={friendlyPillStyle}
-              >
-                <span style={{ fontSize: '18px' }}>📊</span>
-                <span>Panorama geral do meu espaço</span>
-              </button>
+              {orderedHomeCards.map((card, idx) => (
+                <button
+                  key={card.key}
+                  type="button"
+                  onClick={() => handleSendMessage(card.prompt)}
+                  style={{
+                    ...friendlyPillStyle,
+                    border: idx === 0 ? '1px solid #3D5A73' : friendlyPillStyle.border,
+                  }}
+                >
+                  <span style={{ fontSize: '18px' }}>{card.icon}</span>
+                  <span>{card.label}</span>
+                </button>
+              ))}
             </div>
           </div>
         ) : (

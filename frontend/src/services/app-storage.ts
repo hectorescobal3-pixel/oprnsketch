@@ -52,6 +52,8 @@ export interface ClientRecord {
   id: string;
   name: string;
   documentTaxId: string;
+  rg?: string;
+  address?: string;
   email: string;
   totalInvoiced: number;
   invoicesCount: number;
@@ -239,7 +241,7 @@ export class AppStorage {
         this.safeSetItem(this.getKey('perfil', env), JSON.stringify(data.perfil));
       }
       if (Array.isArray(data.clientes)) {
-        this.safeSetItem(this.getKey('clientes', env), JSON.stringify(data.clientes));
+        this.persistClients(env, data.clientes);
       }
       if (Array.isArray(data.anuncios)) {
         const localAds = this.getAds(env);
@@ -1001,11 +1003,43 @@ export class AppStorage {
     }
   }
 
-  // ================= CLIENTS =================
+  // ================= CLIENTS (Minimização de PII no localStorage) =================
+  private static maskDocumentForLocalCache(raw?: string): string {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed || trimmed === 'Não informado') return 'Não informado';
+    const digits = trimmed.replace(/\D/g, '');
+    if (digits.length === 11) {
+      return `***.***.***-${digits.slice(-2)}`;
+    }
+    if (digits.length === 14) {
+      return `**.***.***/****-${digits.slice(-2)}`;
+    }
+    return '[PROTEGIDO]';
+  }
+
+  private static minimizeClientForLocalStorage(client: ClientRecord): ClientRecord {
+    const { rg: _omittedRg, ...rest } = client;
+    return {
+      ...rest,
+      documentTaxId: this.maskDocumentForLocalCache(client.documentTaxId),
+    };
+  }
+
+  private static persistClients(scope: ScopeType, clients: ClientRecord[], skipCloudSync = false): void {
+    const env = normalizeWorkspaceEnv(scope);
+    const key = this.getKey('clientes', env);
+    // Persiste versão minimizada no localStorage sem RG nem CPF/CNPJ em texto puro
+    const minimized = clients.map((c) => this.minimizeClientForLocalStorage(c));
+    this.safeSetItem(key, JSON.stringify(minimized), skipCloudSync);
+    // Mantém cópia completa apenas em memória durante a sessão ativa (para edição e sync Firestore)
+    this.memoryStore.set(key, JSON.stringify(clients));
+  }
+
   public static getClients(scope?: ScopeType): ClientRecord[] {
     const env = normalizeWorkspaceEnv(scope);
     const key = this.getKey('clientes', env);
-    const data = this.safeGetItem(key);
+    const memData = this.memoryStore.get(key);
+    const data = memData ?? this.safeGetItem(key);
     if (!data) {
       this.safeSetItem(key, JSON.stringify([]), true);
       return [];
@@ -1026,13 +1060,13 @@ export class AppStorage {
     } else {
       clients.unshift(client);
     }
-    this.safeSetItem(this.getKey('clientes', scope), JSON.stringify(clients));
+    this.persistClients(scope, clients);
     return clients;
   }
 
   public static deleteClient(scope: ScopeType, clientId: string): ClientRecord[] {
     const clients = this.getClients(scope).filter((c) => c.id !== clientId);
-    this.safeSetItem(this.getKey('clientes', scope), JSON.stringify(clients));
+    this.persistClients(scope, clients);
     return clients;
   }
 

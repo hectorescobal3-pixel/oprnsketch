@@ -14,6 +14,11 @@ import {
   setByokGeminiKey,
 } from '../services/byok-key-store';
 import { MASTER_OWNER_EMAIL, isMasterOwnerEmail } from '../services/user-plan-service';
+import {
+  PROFESSIONS_CONFIG,
+  FALLBACK_FREE_PROFESSION_AREAS,
+  resolveProfessionConfig,
+} from '../config/professionsConfig';
 import { useToast } from '../hooks/useToast';
 import { logClientWarning } from '../utils/safe-log';
 
@@ -261,6 +266,9 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
     };
     setProfile(sanitizedProfile);
     AppStorage.saveProfile(context.type, sanitizedProfile);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('opensketch:profile-updated', { detail: sanitizedProfile }));
+    }
     void CloudSyncService.pushCurrentWorkspaceNow(context.type);
     setIsEditing(false);
     showToast('✓ Perfil atualizado e sincronizado na nuvem!');
@@ -736,35 +744,112 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                     />
                   </div>
 
-                  <div>
-                    <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: mutedText, marginBottom: '6px' }}>
-                      {isCorporate ? 'Atividade Principal da Empresa' : 'Profissão / Ocupação Principal'}
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      disabled={!isEditing}
-                      value={profile.profession}
-                      onChange={(e) => setProfile({ ...profile, profession: e.target.value })}
-                      placeholder={isCorporate ? 'Ex: Comércio e Varejo, Tecnologia...' : 'Ex: Consultor, Arquiteto, Advogado...'}
-                      style={fieldStyle}
-                    />
-                  </div>
+                  {(() => {
+                    const resolvedProf = resolveProfessionConfig(profile.profession, profile.segment);
+                    const catalogMatch = resolvedProf.config;
+                    const availableAreas = catalogMatch?.areas || FALLBACK_FREE_PROFESSION_AREAS;
+                    const isCustomProfession = !catalogMatch && Boolean(profile.profession?.trim());
+                    const selectProfessionValue = catalogMatch ? catalogMatch.title : isCustomProfession ? '__custom__' : '';
+                    const isCustomArea =
+                      Boolean(profile.segment?.trim()) &&
+                      !availableAreas.some((a) => a.toLowerCase() === (profile.segment || '').trim().toLowerCase());
+                    const selectAreaValue = isCustomArea
+                      ? '__custom_area__'
+                      : availableAreas.find((a) => a.toLowerCase() === (profile.segment || '').trim().toLowerCase()) || '';
 
-                  <div>
-                    <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: mutedText, marginBottom: '6px' }}>
-                      Área de Atuação / Segmento
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      disabled={!isEditing}
-                      value={profile.segment || ''}
-                      onChange={(e) => setProfile({ ...profile, segment: e.target.value })}
-                      placeholder="Ex: Atendimento e Vendas Diretas, Execução de Projetos..."
-                      style={fieldStyle}
-                    />
-                  </div>
+                    return (
+                      <>
+                        <div>
+                          <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: mutedText, marginBottom: '6px' }}>
+                            {isCorporate ? 'Atividade Principal da Empresa' : 'Profissão / Ocupação Principal'}
+                          </label>
+                          <select
+                            disabled={!isEditing}
+                            value={selectProfessionValue}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (val === '__custom__') {
+                                setProfile({ ...profile, profession: isCustomProfession ? profile.profession : '' });
+                                return;
+                              }
+                              const nextCfg = PROFESSIONS_CONFIG.find((p) => p.title === val);
+                              setProfile({
+                                ...profile,
+                                profession: val,
+                                segment: nextCfg?.areas[0] || '',
+                              });
+                            }}
+                            style={{ ...fieldStyle, marginBottom: isCustomProfession ? '8px' : 0 }}
+                          >
+                            <option value="">Selecione uma profissão...</option>
+                            {PROFESSIONS_CONFIG.map((item) => (
+                              <option key={item.id} value={item.title}>
+                                {item.icon} {item.title}
+                              </option>
+                            ))}
+                            <option value="__custom__">Outro (digitar manualmente)</option>
+                          </select>
+                          {(isCustomProfession || selectProfessionValue === '__custom__' || !catalogMatch) && isEditing && (
+                            <input
+                              type="text"
+                              required
+                              disabled={!isEditing}
+                              value={profile.profession}
+                              onChange={(e) => setProfile({ ...profile, profession: e.target.value })}
+                              placeholder={isCorporate ? 'Ex: Comércio, Tecnologia...' : 'Digite sua profissão ou ocupação...'}
+                              style={{ ...fieldStyle, marginTop: '8px' }}
+                            />
+                          )}
+                          <div style={{ marginTop: '6px', fontSize: '11.5px', color: mutedText }}>
+                            Modo de cadastro de clientes:{' '}
+                            <strong style={{ color: resolvedProf.clientRegistrationMode === 'full' ? '#93C5FD' : '#6EE7B7' }}>
+                              {resolvedProf.clientRegistrationMode === 'full'
+                                ? 'Ficha Completa (Nome, Tel, E-mail, CPF/CNPJ, RG, Endereço)'
+                                : 'Cadastro Rápido (Nome e Telefone / WhatsApp)'}
+                            </strong>
+                          </div>
+                        </div>
+
+                        <div>
+                          <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: mutedText, marginBottom: '6px' }}>
+                            Área de Atuação / Subnicho
+                          </label>
+                          <select
+                            disabled={!isEditing}
+                            value={selectAreaValue}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (val === '__custom_area__') {
+                                setProfile({ ...profile, segment: isCustomArea ? profile.segment : '' });
+                                return;
+                              }
+                              setProfile({ ...profile, segment: val });
+                            }}
+                            style={fieldStyle}
+                          >
+                            <option value="">Selecione o subnicho...</option>
+                            {availableAreas.map((area) => (
+                              <option key={area} value={area}>
+                                {area}
+                              </option>
+                            ))}
+                            <option value="__custom_area__">Outro subnicho (digitar manualmente)</option>
+                          </select>
+                          {(isCustomArea || selectAreaValue === '__custom_area__') && (
+                            <input
+                              type="text"
+                              required
+                              disabled={!isEditing}
+                              value={profile.segment || ''}
+                              onChange={(e) => setProfile({ ...profile, segment: e.target.value })}
+                              placeholder="Digite seu subnicho ou especialidade..."
+                              style={{ ...fieldStyle, marginTop: '8px' }}
+                            />
+                          )}
+                        </div>
+                      </>
+                    );
+                  })()}
 
                   {isCorporate && (
                     <div>

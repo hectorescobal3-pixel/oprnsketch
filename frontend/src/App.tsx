@@ -702,7 +702,11 @@ export const App: React.FC = () => {
         showToast(detail.message);
       }
     };
+    const onProfileUpdated = () => {
+      setCloudSyncVersion((v) => v + 1);
+    };
     window.addEventListener('opensketch:cloud-synced', onCloudSynced);
+    window.addEventListener('opensketch:profile-updated', onProfileUpdated);
     window.addEventListener('opensketch:cloud-sync-error', onCloudSyncError);
     const onWorkspacesStatusChanged = (ev: Event) => {
       const detail = (ev as CustomEvent<{ status?: { personal: string; corporate: string } }>).detail;
@@ -723,6 +727,7 @@ export const App: React.FC = () => {
     window.addEventListener('opensketch:workspaces-status-changed', onWorkspacesStatusChanged);
     return () => {
       window.removeEventListener('opensketch:cloud-synced', onCloudSynced);
+      window.removeEventListener('opensketch:profile-updated', onProfileUpdated);
       window.removeEventListener('opensketch:cloud-sync-error', onCloudSyncError);
       window.removeEventListener('opensketch:workspaces-status-changed', onWorkspacesStatusChanged);
     };

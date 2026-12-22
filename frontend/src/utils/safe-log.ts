@@ -1,7 +1,11 @@
 function redactClientSecrets(text: string): string {
   return text
     .replace(/AIza[0-9A-Za-z_-]{10,}/g, 'AIza***REDACTED***')
-    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer ***REDACTED***');
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer ***REDACTED***')
+    .replace(/\b\d{3}\.\d{3}\.\d{3}-\d{2}\b/g, '***.***.***-**')
+    .replace(/\b\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}\b/g, '**.***.***/****-**')
+    .replace(/([a-zA-Z0-9._%+-])[a-zA-Z0-9._%+-]*@([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/g, '$1***@$2')
+    .replace(/(\b(?:cpf|cnpj|rg|address|endereco)\b\s*[:=]\s*)([^\s,;]+)/gi, '$1[REDACTED]');
 }
 
 export interface ErrorLike {

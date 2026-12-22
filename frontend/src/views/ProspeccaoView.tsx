@@ -6,6 +6,11 @@ import { getMunicipalitiesByState, filterMunicipalities } from '../services/ibge
 import { InteractiveFlatWorldMap } from '../components/InteractiveFlatWorldMap';
 import { getCurrentFirebaseIdToken } from '../services/firebase-client';
 import { getApiBaseUrl } from '../services/user-plan-service';
+import {
+  PROSPECCAO_FILTER_PROFESSIONS,
+  resolveProfessionConfig,
+  TargetAudienceSuggestion,
+} from '../config/professionsConfig';
 import { useToast } from '../hooks/useToast';
 import { logClientWarning } from '../utils/safe-log';
 
@@ -25,19 +30,7 @@ function toSafeExternalHttpUrl(raw?: string | null): string | null {
   }
 }
 
-const PROFESSIONS_LIST = [
-  'Todas as Profissões',
-  'Corretor de Imóveis',
-  'Clínica Odontológica',
-  'Tecnologia & Software',
-  'Comércio & Varejo',
-  'Consultoria & Gestão',
-  'Engenharia & Construção',
-  'Saúde & Clínicas',
-  'Indústria & Fabricação',
-  'Advocacia & Jurídico',
-  'Alimentação & Gastronomia',
-];
+const PROFESSIONS_LIST = PROSPECCAO_FILTER_PROFESSIONS;
 
 const STATES_LIST = [
   { uf: 'TODOS', name: 'Todos os Estados (Brasil)' },
@@ -70,82 +63,15 @@ const STATES_LIST = [
   { uf: 'TO', name: 'Tocantins' },
 ];
 
-interface TargetAudiencePill {
-  label: string;
-  segmentCategory: string;
-}
+type TargetAudiencePill = TargetAudienceSuggestion;
 
 function getIdealTargetAudienceForProfile(profession: string, specialty: string): TargetAudiencePill[] {
-  const norm = `${profession} ${specialty}`
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '');
-
-  if (norm.includes('imove') || norm.includes('imobil') || norm.includes('corretor')) {
-    return [
-      { label: 'Médicos & Clínicas', segmentCategory: 'Saúde & Clínicas' },
-      { label: 'Advogados & Escritórios', segmentCategory: 'Advocacia & Jurídico' },
-      { label: 'Clínicas Odontológicas', segmentCategory: 'Clínica Odontológica' },
-      { label: 'Empresários & Consultorias', segmentCategory: 'Consultoria & Gestão' },
-      { label: 'Executivos de Tech', segmentCategory: 'Tecnologia & Software' },
-    ];
-  }
-  if (norm.includes('marketing') || norm.includes('trafego') || norm.includes('design') || norm.includes('fotograf') || norm.includes('audiovisual')) {
-    return [
-      { label: 'Clínicas Odontológicas', segmentCategory: 'Clínica Odontológica' },
-      { label: 'Saúde & Clínicas', segmentCategory: 'Saúde & Clínicas' },
-      { label: 'Imobiliárias & Corretores', segmentCategory: 'Corretor de Imóveis' },
-      { label: 'Restaurantes & Delivery', segmentCategory: 'Alimentação & Gastronomia' },
-      { label: 'Comércio & E-commerce', segmentCategory: 'Comércio & Varejo' },
-    ];
-  }
-  if (norm.includes('seguro') || norm.includes('consorcio')) {
-    return [
-      { label: 'Construtoras & Engenharia', segmentCategory: 'Engenharia & Construção' },
-      { label: 'Indústrias & Frotas', segmentCategory: 'Indústria & Fabricação' },
-      { label: 'Clínicas & Médicos', segmentCategory: 'Saúde & Clínicas' },
-      { label: 'Comércio & Varejo', segmentCategory: 'Comércio & Varejo' },
-      { label: 'Empresas & Consultorias', segmentCategory: 'Consultoria & Gestão' },
-    ];
-  }
-  if (norm.includes('contabil') || norm.includes('direito') || norm.includes('advocacia') || norm.includes('consultor')) {
-    return [
-      { label: 'Comércio & Varejo', segmentCategory: 'Comércio & Varejo' },
-      { label: 'Empresas de Software', segmentCategory: 'Tecnologia & Software' },
-      { label: 'Indústria & Fabricação', segmentCategory: 'Indústria & Fabricação' },
-      { label: 'Engenharia & Obras', segmentCategory: 'Engenharia & Construção' },
-      { label: 'Clínicas Odontológicas', segmentCategory: 'Clínica Odontológica' },
-    ];
-  }
-  if (norm.includes('tecnolog') || norm.includes('software')) {
-    return [
-      { label: 'Comércio & Varejo', segmentCategory: 'Comércio & Varejo' },
-      { label: 'Consultoria & Gestão', segmentCategory: 'Consultoria & Gestão' },
-      { label: 'Saúde & Clínicas', segmentCategory: 'Saúde & Clínicas' },
-      { label: 'Indústria & Fabricação', segmentCategory: 'Indústria & Fabricação' },
-      { label: 'Advocacia & Jurídico', segmentCategory: 'Advocacia & Jurídico' },
-    ];
-  }
-  if (norm.includes('engenharia') || norm.includes('arquitet')) {
-    return [
-      { label: 'Imobiliárias & Lançamentos', segmentCategory: 'Corretor de Imóveis' },
-      { label: 'Clínicas & Consultórios', segmentCategory: 'Saúde & Clínicas' },
-      { label: 'Restaurantes & Lojas', segmentCategory: 'Alimentação & Gastronomia' },
-      { label: 'Indústrias & Galpões', segmentCategory: 'Indústria & Fabricação' },
-      { label: 'Comércio & Varejo', segmentCategory: 'Comércio & Varejo' },
-    ];
-  }
-
-  return [
-    { label: 'Comércio & Varejo', segmentCategory: 'Comércio & Varejo' },
-    { label: 'Consultoria & Gestão', segmentCategory: 'Consultoria & Gestão' },
-    { label: 'Tecnologia & Software', segmentCategory: 'Tecnologia & Software' },
-    { label: 'Saúde & Clínicas', segmentCategory: 'Saúde & Clínicas' },
-    { label: 'Alimentação & Gastronomia', segmentCategory: 'Alimentação & Gastronomia' },
-  ];
+  return resolveProfessionConfig(profession, specialty).idealTargetAudiences;
 }
 
 export const ProspeccaoView: React.FC = () => {
+  const [profileTick, setProfileTick] = useState(0);
+  void profileTick;
   const activeProfile = (() => {
     try {
       const rawCtx = localStorage.getItem('opensketch_active_context');
@@ -193,21 +119,46 @@ export const ProspeccaoView: React.FC = () => {
 
 
 
-  // Carrega base salva ao iniciar e sincroniza com a profissão ativa do perfil da empresa
+  // Carrega base salva ao iniciar e sincroniza em tempo real com a profissão ativa
   useEffect(() => {
-    setSavedLeads(AppStorage.getLeads());
-    const corpProfile = AppStorage.getProfile('empresa');
-    if (corpProfile && corpProfile.profession) {
-      const match = PROFESSIONS_LIST.find((p) =>
-        p.toLowerCase().includes(corpProfile.profession.toLowerCase()) ||
-        corpProfile.profession.toLowerCase().includes(p.toLowerCase())
-      );
-      if (match) {
-        setSelectedProfession(match);
-      } else {
-        setSelectedProfession(corpProfile.profession);
+    const syncProfessionFilter = () => {
+      setSavedLeads(AppStorage.getLeads());
+      let activeCtxType: 'PERSONAL' | 'CORPORATE' = 'CORPORATE';
+      try {
+        const rawCtx = localStorage.getItem('opensketch_active_context');
+        const parsedCtx = rawCtx ? JSON.parse(rawCtx) : null;
+        if (parsedCtx?.type === 'PERSONAL') activeCtxType = 'PERSONAL';
+      } catch {
+        activeCtxType = 'CORPORATE';
       }
-    }
+      const activeEnvProfile = AppStorage.getProfile(activeCtxType);
+      if (activeEnvProfile && activeEnvProfile.profession) {
+        const resolved = resolveProfessionConfig(activeEnvProfile.profession, activeEnvProfile.segment);
+        const match = PROFESSIONS_LIST.find(
+          (p) =>
+            p.toLowerCase() === resolved.professionTitle.toLowerCase() ||
+            p.toLowerCase() === resolved.prospeccaoCategory.toLowerCase() ||
+            p.toLowerCase().includes(activeEnvProfile.profession.toLowerCase())
+        );
+        if (match) {
+          setSelectedProfession(match);
+        } else {
+          setSelectedProfession(resolved.prospeccaoCategory || activeEnvProfile.profession);
+        }
+      }
+    };
+
+    syncProfessionFilter();
+    const onProfileChange = () => {
+      setProfileTick((t) => t + 1);
+      syncProfessionFilter();
+    };
+    window.addEventListener('opensketch:profile-updated', onProfileChange);
+    window.addEventListener('opensketch:cloud-synced', onProfileChange);
+    return () => {
+      window.removeEventListener('opensketch:profile-updated', onProfileChange);
+      window.removeEventListener('opensketch:cloud-synced', onProfileChange);
+    };
   }, []);
 
   // Carrega todos os municípios oficiais do estado selecionado (IBGE + cache + fallback offline)
@@ -521,6 +472,7 @@ export const ProspeccaoView: React.FC = () => {
     const companyToTarget = explicitCompany || (!isCustomTextNotEmpty && selectedOpp ? selectedOpp.name : undefined);
 
     try {
+      const resolvedUserProf = resolveProfessionConfig(userProfession, userSpecialty);
       const phrases = await AiConversationalService.generateProspectingPhrases({
         profession: selectedProfession,
         area: selectedProfession === 'Todas as Profissões' ? 'Geral' : selectedProfession,
@@ -528,6 +480,10 @@ export const ProspeccaoView: React.FC = () => {
         city: overrideCity !== undefined ? overrideCity : cityOrSearchInput || (companyToTarget && selectedOpp ? selectedOpp.city : ''),
         customPrompt: isCustomTextNotEmpty ? textToUse.trim() : undefined,
         targetCompany: companyToTarget,
+        userProfession: resolvedUserProf.professionTitle,
+        userSegment: resolvedUserProf.areaTitle,
+        clientRegistrationMode: resolvedUserProf.clientRegistrationMode,
+        aiProfile: resolvedUserProf.aiProfile,
       });
       setGeneratedPhrases(phrases);
     } catch (err) {

@@ -78,6 +78,18 @@ export const generatePhrasesBodySchema = {
     targetCompany: { type: 'string', maxLength: 160 },
     city: { type: 'string', maxLength: 100 },
     state: { type: 'string', maxLength: 40 },
+    userProfession: { type: 'string', maxLength: 120 },
+    userSegment: { type: 'string', maxLength: 140 },
+    clientRegistrationMode: { type: 'string', enum: ['full', 'rapid'] },
+    aiProfile: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        objective: { type: 'string', maxLength: 400 },
+        documentCollectionFocus: { type: 'boolean' },
+        instruction: { type: 'string', maxLength: 600 },
+      },
+    },
   },
 } as const;
 

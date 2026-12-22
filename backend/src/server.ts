@@ -939,8 +939,32 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
   // ============================================================================
 
   app.post('/api/prospecting/generate-phrases', { schema: { body: generatePhrasesBodySchema }, preHandler: [requireAuth] }, async (req, reply) => {
-    const { customPrompt, profession, targetCompany, city, state } =
-      (req.body as { customPrompt?: string; profession?: string; targetCompany?: string; city?: string; state?: string }) || {};
+    const {
+      customPrompt,
+      profession,
+      targetCompany,
+      city,
+      state,
+      userProfession,
+      userSegment,
+      clientRegistrationMode,
+      aiProfile,
+    } =
+      (req.body as {
+        customPrompt?: string;
+        profession?: string;
+        targetCompany?: string;
+        city?: string;
+        state?: string;
+        userProfession?: string;
+        userSegment?: string;
+        clientRegistrationMode?: 'full' | 'rapid';
+        aiProfile?: {
+          objective?: string;
+          documentCollectionFocus?: boolean;
+          instruction?: string;
+        };
+      }) || {};
 
     if (customPrompt && String(customPrompt).length > MAX_AI_INPUT_CHARS) {
       return reply.status(400).send({
@@ -958,11 +982,33 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
     if (targetCompany) PromptSanitizer.validateSafeInput(String(targetCompany));
     if (city) PromptSanitizer.validateSafeInput(String(city));
     if (state) PromptSanitizer.validateSafeInput(String(state));
+    if (userProfession) {
+      PromptSanitizer.detectInjection(String(userProfession));
+      PromptSanitizer.validateSafeInput(String(userProfession));
+    }
+    if (userSegment) {
+      PromptSanitizer.detectInjection(String(userSegment));
+      PromptSanitizer.validateSafeInput(String(userSegment));
+    }
+    if (aiProfile?.objective) {
+      PromptSanitizer.detectInjection(String(aiProfile.objective));
+      PromptSanitizer.validateSafeInput(String(aiProfile.objective));
+    }
+    if (aiProfile?.instruction) {
+      PromptSanitizer.detectInjection(String(aiProfile.instruction));
+      PromptSanitizer.validateSafeInput(String(aiProfile.instruction));
+    }
 
     const guardResult = await enforceAiPlanAndQuota(req, reply);
     if (!guardResult) return;
 
     const safeProf = String(profession || 'Gestão Comercial').trim().slice(0, 100);
+    const safeUserProf = String(userProfession || safeProf).trim().slice(0, 100);
+    const safeUserSeg = String(userSegment || '').trim().slice(0, 120);
+    const safeRegMode = clientRegistrationMode === 'full' ? 'full' : 'rapid';
+    const safeAiObjective = String(aiProfile?.objective || '').trim().slice(0, 300);
+    const safeAiInstruction = String(aiProfile?.instruction || '').trim().slice(0, 450);
+    const safeDocFocus = Boolean(aiProfile?.documentCollectionFocus);
     const safeCity = String(city || '').trim().slice(0, 80);
     const safeState = String(state || '').trim().slice(0, 20);
     const safeCompany = String(targetCompany || '').trim().slice(0, 100);
@@ -973,7 +1019,10 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 12000);
       try {
-        const promptText = `Gere exatamente 3 scripts curtos de abordagem comercial B2B em Português Brasileiro para "${safeProf}" na região "${regionLabel}"${safeCompany ? `, direcionados para a empresa "${safeCompany}"` : ''}${customPrompt ? `, considerando o pedido: "${String(customPrompt).slice(0, 250)}"` : ''}.
+        const senderContext = `Quem aborda atua em "${safeUserProf}"${safeUserSeg ? ` (subnicho: "${safeUserSeg}")` : ''}. Modo de cadastro: ${safeRegMode === 'full' ? 'ficha completa (documentos/contratos)' : 'cadastro rápido (Nome + WhatsApp, sem burocracia documental)'}.${safeAiObjective ? ` Objetivo principal: ${safeAiObjective}.` : ''}${safeAiInstruction ? ` Diretriz: ${safeAiInstruction}` : ''}${safeDocFocus ? ' Pode mencionar coleta organizada de dados/briefing quando pertinente.' : ' Evite pedir RG/CPF ou burocracia na abordagem inicial.'}`;
+        const promptText = `Gere exatamente 3 scripts curtos de abordagem comercial B2B em Português Brasileiro.
+Contexto do remetente: ${senderContext}
+Público/segmento-alvo da busca: "${safeProf}" na região "${regionLabel}"${safeCompany ? `, direcionados para a empresa "${safeCompany}"` : ''}${customPrompt ? `, considerando o pedido: "${String(customPrompt).slice(0, 250)}"` : ''}.
 Retorne APENAS um JSON válido com este formato:
 {"phrases":[{"id":"1","channel":"WhatsApp / Mensagem Rápida","title":"Título curto","text":"Mensagem pronta"},{"id":"2","channel":"Abordagem Consultiva","title":"Título curto","text":"Mensagem pronta"},{"id":"3","channel":"E-mail / Ligação","title":"Título curto","text":"Mensagem pronta"}]}`;
         const { response } = await callGeminiWithModelFallback(
@@ -1100,7 +1149,20 @@ Retorne APENAS um JSON válido com este formato:
     // 1. Prompt Validation (limite rígido de 1.500 caracteres)
     const { prompt, workspaceSnapshot, attachment, agentId } = (req.body as {
       prompt?: string;
-      workspaceSnapshot?: { profile?: { fullName?: string; profession?: string; areaAtuacao?: string; segment?: string } };
+      workspaceSnapshot?: {
+        profile?: {
+          fullName?: string;
+          profession?: string;
+          areaAtuacao?: string;
+          segment?: string;
+          clientRegistrationMode?: 'full' | 'rapid';
+          aiProfile?: {
+            objective?: string;
+            documentCollectionFocus?: boolean;
+            instruction?: string;
+          };
+        };
+      };
       attachment?: { fileName?: string; mimeType?: string; base64Data?: string };
       agentId?: string;
     }) || {};
@@ -1162,6 +1224,12 @@ Retorne APENAS um JSON válido com este formato:
       if (workspaceSnapshot?.profile?.segment) {
         PromptSanitizer.detectInjection(String(workspaceSnapshot.profile.segment));
       }
+      if (workspaceSnapshot?.profile?.aiProfile?.objective) {
+        PromptSanitizer.detectInjection(String(workspaceSnapshot.profile.aiProfile.objective));
+      }
+      if (workspaceSnapshot?.profile?.aiProfile?.instruction) {
+        PromptSanitizer.detectInjection(String(workspaceSnapshot.profile.aiProfile.instruction));
+      }
     } catch (err: unknown) {
       logNonFatalError('Server.aiChat.sanitize', err);
       return reply.status(400).send({
@@ -1193,6 +1261,13 @@ Retorne APENAS um JSON válido com este formato:
       const profileProfession = workspaceSnapshot?.profile?.profession || 'Profissional / Gestor de Negócios';
       const profileArea = workspaceSnapshot?.profile?.areaAtuacao || workspaceSnapshot?.profile?.segment || 'Geral';
       const userName = workspaceSnapshot?.profile?.fullName || 'Usuário';
+      const profileRegMode = workspaceSnapshot?.profile?.clientRegistrationMode === 'full' ? 'full' : 'rapid';
+      const profileAiObjective = String(workspaceSnapshot?.profile?.aiProfile?.objective || '').slice(0, 400);
+      const profileAiInstruction = String(workspaceSnapshot?.profile?.aiProfile?.instruction || '').slice(0, 600);
+      const profileDocFocus = Boolean(workspaceSnapshot?.profile?.aiProfile?.documentCollectionFocus);
+      const profileBehaviorDirective = profileAiInstruction
+        ? `\n- Modo de Cadastro de Clientes: ${profileRegMode === 'full' ? 'Ficha Completa (Nome, Tel, E-mail, CPF/CNPJ, RG, Endereço)' : 'Cadastro Rápido (Nome e Telefone/WhatsApp)'}.\n- Objetivo da Profissão: ${profileAiObjective}\n- Diretriz de Atendimento: ${profileAiInstruction}\n- Foco Documental: ${profileDocFocus ? 'Sim (orientar coleta documental completa quando pertinente)' : 'Não (evitar exigir RG/CPF ou burocracia documental)'}.`
+        : '';
       const { mode: chatMode, hasExplicitObjection } = detectChatMode(prompt);
       const selectedAgents = selectAgentsForPrompt(
         prompt,
@@ -1275,7 +1350,7 @@ MODO ATIVO: INSTRUÇÃO PRÁTICA & PLANEJAMENTO (${selectedAgent?.displayName?.t
 
       const systemContext = `
 Você é o Copiloto Comercial e de Gestão Estratégica do sistema opensketch (ESCORP IDS), atuando com 4 frentes integradas: Negociação ao Vivo (Lana • Vendas), Atração e Conteúdo (Clowe • Marketing), Anúncios e Tráfego (Lois • Anúncios), Finanças e Margem (Mike • Finanças) e Estratégia (Lex • Estratégia).
-Você atende ${userName} (perfil padrão cadastrado: "${profileProfession}" / "${profileArea}").
+Você atende ${userName} (perfil padrão cadastrado: "${profileProfession}" / "${profileArea}").${profileBehaviorDirective}
 
 DIRETRIZ DE LIBERDADE DE CENÁRIO, FORMATAÇÃO LIMPA E PRECISÃO:
 1. LIBERDADE TOTAL DE CENÁRIO: Responda sempre dentro do cenário, produto ou ramo exato que o usuário trouxer na pergunta (ex: vender carros, produtos físicos, imóveis, loja ou serviços). Nunca bloqueie, recuse ou corrija o ramo citado pelo usuário.
