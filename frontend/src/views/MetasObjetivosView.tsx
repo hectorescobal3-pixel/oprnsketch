@@ -1,23 +1,64 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { WorkspaceContext } from '../components/HeaderNavigation';
-import { AppStorage, MetasData } from '../services/app-storage';
+import {
+  AppStorage,
+  DistributionItem,
+  MetasData,
+  ProgressActivityEvent,
+  ProgressEventModule,
+  ProgressContextTag,
+} from '../services/app-storage';
 import { useToast } from '../hooks/useToast';
 
 interface MetasObjetivosViewProps {
   context: WorkspaceContext;
 }
 
+const MODULE_LABELS: Record<ProgressEventModule, string> = {
+  home: 'Home',
+  clientes: 'Clientes',
+  anuncios: 'Anúncios',
+  prospeccao: 'Prospecção',
+  financeiro: 'Financeiro',
+  metas: 'Metas',
+};
+
+const CONTEXT_TAG_LABELS: Record<ProgressContextTag, { label: string; color: string }> = {
+  fechado: { label: 'Fechado / Concluído', color: '#10B981' },
+  falta_alinhar: { label: 'Falta alinhar', color: '#F59E0B' },
+  prospectar: { label: 'Prospecção', color: '#38BDF8' },
+  continuar_prospectando: { label: 'Follow-up / Prospecção', color: '#38BDF8' },
+  criado: { label: 'Novo registro', color: '#60A5FA' },
+  atualizado: { label: 'Em andamento', color: '#94A3B8' },
+};
+
+function shiftDateKey(dateKey: string, deltaDays: number): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const dt = new Date(y, (m || 1) - 1, d || 1);
+  dt.setDate(dt.getDate() + deltaDays);
+  return AppStorage.getLocalDateKey(dt);
+}
+
+function formatDateKeyBr(dateKey: string): string {
+  const [y, m, d] = dateKey.split('-');
+  if (!y || !m || !d) return dateKey;
+  return `${d}/${m}/${y}`;
+}
+
 export const MetasObjetivosView: React.FC<MetasObjetivosViewProps> = ({ context }) => {
   const [metas, setMetas] = useState<MetasData | null>(null);
+  const [viewMode, setViewMode] = useState<'daily' | 'cycle'>('daily');
+  const [selectedDate, setSelectedDate] = useState<string>(() => AppStorage.getLocalDateKey());
 
   // Active hover states for interactive tooltips
   const [hoveredSliceIndex, setHoveredSliceIndex] = useState<number | null>(null);
   const [isBarHovered, setIsBarHovered] = useState(false);
   const [barHoverPos, setBarHoverPos] = useState({ x: 0, percent: 0 });
 
-  // Modal State: "Lançar Progresso" (when 0%) or "Ajustar Progresso" (when > 0%)
+  // Modal State: "Criar Meta" (when 0%) or "Ajustar Progresso" (when > 0%)
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [formProgress, setFormProgress] = useState<number>(0);
+  const [formDailyTarget, setFormDailyTarget] = useState<number>(5);
   const [formTitle, setFormTitle] = useState('Meta Geral de Atividades');
   const [formCycle, setFormCycle] = useState('Ciclo Q4 2026');
   const [formDeadline, setFormDeadline] = useState('31/12/2026');
@@ -30,14 +71,19 @@ export const MetasObjetivosView: React.FC<MetasObjetivosViewProps> = ({ context 
       const loaded = AppStorage.getMetas(context.type);
       setMetas(loaded);
       setFormProgress(loaded.realizadoTotal);
+      setFormDailyTarget(loaded.dailyTarget || 5);
       setFormTitle(loaded.goalTitle || 'Meta Geral de Atividades');
       setFormCycle(loaded.cycleName || 'Ciclo Q4 2026');
       setFormDeadline(loaded.deadline || '31/12/2026');
     };
     loadMetas();
-    const onCloudSynced = () => loadMetas();
-    window.addEventListener('opensketch:cloud-synced', onCloudSynced);
-    return () => window.removeEventListener('opensketch:cloud-synced', onCloudSynced);
+    const onSync = () => loadMetas();
+    window.addEventListener('opensketch:cloud-synced', onSync);
+    window.addEventListener('opensketch:metas-updated', onSync);
+    return () => {
+      window.removeEventListener('opensketch:cloud-synced', onSync);
+      window.removeEventListener('opensketch:metas-updated', onSync);
+    };
   }, [context.type]);
 
   useEffect(() => {
@@ -51,17 +97,86 @@ export const MetasObjetivosView: React.FC<MetasObjetivosViewProps> = ({ context 
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isModalOpen]);
 
+  const todayKey = AppStorage.getLocalDateKey();
+  const activityLog: ProgressActivityEvent[] = useMemo(
+    () => (Array.isArray(metas?.activityLog) ? metas!.activityLog! : []),
+    [metas]
+  );
+
+  const dayEvents = useMemo(
+    () => activityLog.filter((evt) => evt.date === selectedDate),
+    [activityLog, selectedDate]
+  );
+
+  const activeDistribution: DistributionItem[] = useMemo(() => {
+    if (!metas) return [];
+    const base = metas.distribution;
+    const eventsToUse = viewMode === 'daily' ? dayEvents : activityLog;
+    if (eventsToUse.length === 0) {
+      return base;
+    }
+
+    const counts = { concluidos: 0, andamento: 0, alinhamento: 0, prospeccao: 0 };
+    for (const evt of eventsToUse) {
+      if (evt.stageKey === 'concluidos') counts.concluidos += 1;
+      else if (evt.stageKey === 'prospeccao') counts.prospeccao += 1;
+      else if (evt.stageKey === 'alinhamento') counts.alinhamento += 1;
+      else counts.andamento += 1;
+    }
+
+    const total = eventsToUse.length;
+    const mapped = base.map((item, idx) => {
+      let bucketCount = 0;
+      if (idx === 0) {
+        bucketCount = counts.concluidos;
+      } else if (idx === 1) {
+        bucketCount = base.length === 3 ? counts.prospeccao : counts.andamento;
+      } else if (idx === 2) {
+        bucketCount = base.length === 3 ? counts.andamento + counts.alinhamento : counts.alinhamento;
+      } else {
+        bucketCount = counts.prospeccao;
+      }
+      const pct = Math.round((bucketCount / total) * 100);
+      return {
+        ...item,
+        value: bucketCount,
+        percentage: pct,
+      };
+    });
+
+    // Garantir que soma das fatias feche em 100% para o SVG Donut
+    const sumPct = mapped.reduce((acc, s) => acc + s.percentage, 0);
+    if (sumPct !== 100) {
+      const nonZeroIdx = mapped.findIndex((s) => s.percentage > 0);
+      if (nonZeroIdx >= 0) {
+        mapped[nonZeroIdx] = {
+          ...mapped[nonZeroIdx],
+          percentage: Math.max(0, mapped[nonZeroIdx].percentage + (100 - sumPct)),
+        };
+      }
+    }
+    return mapped;
+  }, [metas, viewMode, dayEvents, activityLog]);
+
   if (!metas) return null;
 
+  const dailyTarget = metas.dailyTarget || 5;
+  const cycleCombinedPercent = Math.min(
+    100,
+    Math.max(0, Math.round(((metas.realizadoTotal + (metas.autoProgressPoints || 0)) / (metas.metaTotal || 100)) * 100))
+  );
+  const dailyPercent =
+    dayEvents.length === 0 ? 0 : Math.min(100, Math.round((dayEvents.length / dailyTarget) * 100));
+
   // Calculate percentage: normalized between 0 and 100
-  const progressPercent = Math.min(100, Math.max(0, Math.round((metas.realizadoTotal / (metas.metaTotal || 100)) * 100)));
+  const progressPercent = viewMode === 'daily' ? dailyPercent : cycleCombinedPercent;
 
   // Generates SVG Donut paths dynamically based on exact data
   let accumulatedAngle = 0;
   const radius = 70;
   const center = 100;
 
-  const donutSlices = metas.distribution.map((item, index) => {
+  const donutSlices = activeDistribution.map((item, index) => {
     const angle = (item.percentage / 100) * 360;
     const startAngle = accumulatedAngle;
     const endAngle = accumulatedAngle + angle;
@@ -76,7 +191,12 @@ export const MetasObjetivosView: React.FC<MetasObjetivosViewProps> = ({ context 
     const y2 = center + radius * Math.sin(endRad);
 
     const largeArc = angle > 180 ? 1 : 0;
-    const pathData = `M ${center} ${center} L ${x1} ${y1} A ${radius} ${radius} 0 ${largeArc} 1 ${x2} ${y2} Z`;
+    const pathData =
+      angle >= 359.9
+        ? `M ${center} ${center - radius} A ${radius} ${radius} 0 1 1 ${center - 0.01} ${center - radius} Z`
+        : angle <= 0
+        ? ''
+        : `M ${center} ${center} L ${x1} ${y1} A ${radius} ${radius} 0 ${largeArc} 1 ${x2} ${y2} Z`;
 
     return {
       ...item,
@@ -86,7 +206,8 @@ export const MetasObjetivosView: React.FC<MetasObjetivosViewProps> = ({ context 
   });
 
   const handleOpenModal = () => {
-    setFormProgress(progressPercent);
+    setFormProgress(metas.realizadoTotal);
+    setFormDailyTarget(metas.dailyTarget || 5);
     setFormTitle(metas.goalTitle || 'Meta Geral de Atividades');
     setFormCycle(metas.cycleName);
     setFormDeadline(metas.deadline);
@@ -100,11 +221,16 @@ export const MetasObjetivosView: React.FC<MetasObjetivosViewProps> = ({ context 
       formProgress,
       formTitle,
       formCycle,
-      formDeadline
+      formDeadline,
+      formDailyTarget
     );
     setMetas(updated);
     setIsModalOpen(false);
-    showToast(formProgress === 0 ? 'Progresso redefinido para 0%.' : `Progresso atualizado para ${formProgress}% com sucesso!`);
+    showToast(
+      formProgress === 0
+        ? `Meta salva! Meta diária definida para ${formDailyTarget} ações/dia.`
+        : `Meta e progresso atualizados (${formProgress}% manual + progresso automático)!`
+    );
   };
 
   const handleResetToZero = () => {
@@ -112,7 +238,7 @@ export const MetasObjetivosView: React.FC<MetasObjetivosViewProps> = ({ context 
     setMetas(updated);
     setFormProgress(0);
     setIsModalOpen(false);
-    showToast('Painel zerado (0%). Agora o botão "Lançar" está disponível!');
+    showToast('Painel zerado (0%). Agora o botão "+ Criar Meta" está disponível!');
   };
 
   const handleBarMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -191,13 +317,62 @@ export const MetasObjetivosView: React.FC<MetasObjetivosViewProps> = ({ context 
           </p>
         </div>
 
-        {/* ================= CONDITIONAL BUTTONS: LANÇAR (0%) VS AJUSTAR (>0%) ================= */}
-        <div>
+        {/* ================= CONDITIONAL BUTTONS: + CRIAR META (0%) VS AJUSTAR (>0%) ================= */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+          <div
+            style={{
+              display: 'inline-flex',
+              backgroundColor: '#121417',
+              border: '1px solid #272C34',
+              borderRadius: '8px',
+              padding: '3px',
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setViewMode('daily');
+                setHoveredSliceIndex(null);
+              }}
+              style={{
+                padding: '6px 12px',
+                borderRadius: '6px',
+                border: 'none',
+                fontSize: '12.5px',
+                fontWeight: 600,
+                cursor: 'pointer',
+                backgroundColor: viewMode === 'daily' ? '#3D5A73' : 'transparent',
+                color: viewMode === 'daily' ? '#FFFFFF' : '#8A96A3',
+              }}
+            >
+              Por Dia
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setViewMode('cycle');
+                setHoveredSliceIndex(null);
+              }}
+              style={{
+                padding: '6px 12px',
+                borderRadius: '6px',
+                border: 'none',
+                fontSize: '12.5px',
+                fontWeight: 600,
+                cursor: 'pointer',
+                backgroundColor: viewMode === 'cycle' ? '#3D5A73' : 'transparent',
+                color: viewMode === 'cycle' ? '#FFFFFF' : '#8A96A3',
+              }}
+            >
+              Ciclo geral
+            </button>
+          </div>
+
           {progressPercent === 0 ? (
             <button
               type="button"
               onClick={handleOpenModal}
-              title="Iniciar acompanhamento de progresso"
+              title="Criar meta e iniciar acompanhamento de progresso"
               style={{
                 padding: '12px 22px',
                 backgroundColor: '#3D5A73',
@@ -213,13 +388,13 @@ export const MetasObjetivosView: React.FC<MetasObjetivosViewProps> = ({ context 
                 gap: '8px',
               }}
             >
-              <span style={{ fontSize: '16px', fontWeight: 700 }}>+</span> Lançar Progresso
+              <span style={{ fontSize: '16px', fontWeight: 700 }}>+</span> Criar Meta
             </button>
           ) : (
             <button
               type="button"
               onClick={handleOpenModal}
-              title="Ajustar ou atualizar o progresso do trabalho"
+              title="Ajustar ou atualizar a meta e o progresso do trabalho"
               style={{
                 padding: '12px 20px',
                 backgroundColor: '#1C1E22',
@@ -248,6 +423,101 @@ export const MetasObjetivosView: React.FC<MetasObjetivosViewProps> = ({ context 
           )}
         </div>
       </div>
+
+      {/* Seletor discreto de data na visão Por Dia */}
+      {viewMode === 'daily' && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '10px',
+            marginBottom: '18px',
+            padding: '10px 16px',
+            backgroundColor: '#1C1E22',
+            border: '1px solid #272C34',
+            borderRadius: '10px',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <button
+              type="button"
+              aria-label="Dia anterior"
+              onClick={() => setSelectedDate((d) => shiftDateKey(d, -1))}
+              style={{
+                padding: '6px 10px',
+                backgroundColor: '#121417',
+                border: '1px solid #272C34',
+                color: '#D9DEE4',
+                borderRadius: '6px',
+                cursor: 'pointer',
+                fontWeight: 700,
+              }}
+            >
+              ‹
+            </button>
+            <input
+              type="date"
+              value={selectedDate}
+              max={todayKey}
+              onChange={(e) => {
+                if (e.target.value) setSelectedDate(e.target.value);
+              }}
+              style={{
+                padding: '5px 10px',
+                backgroundColor: '#121417',
+                border: '1px solid #272C34',
+                color: '#D9DEE4',
+                borderRadius: '6px',
+                fontSize: '13px',
+              }}
+            />
+            <button
+              type="button"
+              aria-label="Próximo dia"
+              disabled={selectedDate >= todayKey}
+              onClick={() => setSelectedDate((d) => (d < todayKey ? shiftDateKey(d, 1) : d))}
+              style={{
+                padding: '6px 10px',
+                backgroundColor: '#121417',
+                border: '1px solid #272C34',
+                color: selectedDate >= todayKey ? '#475569' : '#D9DEE4',
+                borderRadius: '6px',
+                cursor: selectedDate >= todayKey ? 'not-allowed' : 'pointer',
+                fontWeight: 700,
+              }}
+            >
+              ›
+            </button>
+            {selectedDate !== todayKey && (
+              <button
+                type="button"
+                onClick={() => setSelectedDate(todayKey)}
+                style={{
+                  padding: '5px 10px',
+                  backgroundColor: 'transparent',
+                  border: '1px solid #3D5A73',
+                  color: '#93C5FD',
+                  borderRadius: '6px',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                Hoje
+              </button>
+            )}
+          </div>
+          <div style={{ fontSize: '12.5px', color: '#8A96A3' }}>
+            {selectedDate === todayKey ? 'Hoje' : formatDateKeyBr(selectedDate)}:{' '}
+            <strong style={{ color: '#D9DEE4' }}>
+              {dayEvents.length} de {dailyTarget} ações
+            </strong>{' '}
+            da meta diária
+          </div>
+        </div>
+      )}
 
       {/* Main Target Hero Card */}
       <div
@@ -356,12 +626,18 @@ export const MetasObjetivosView: React.FC<MetasObjetivosViewProps> = ({ context 
         <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', fontSize: '13px', color: '#8A96A3' }}>
           <span>
             {progressPercent === 0
-              ? 'Nenhuma etapa lançada ainda. Clique em "+ Lançar Progresso" acima para começar.'
+              ? 'Nenhuma etapa lançada ainda. Clique em "+ Criar Meta" acima ou comece a usar as ferramentas para acompanhar seu progresso.'
               : progressPercent >= 100
-              ? '🎉 Parabéns! Todas as etapas deste período foram 100% cumpridas.'
+              ? viewMode === 'daily'
+                ? '🎉 Parabéns! Meta diária 100% cumprida neste dia.'
+                : '🎉 Parabéns! Todas as etapas deste período foram 100% cumpridas.'
+              : viewMode === 'daily'
+              ? `Progresso de ${selectedDate === todayKey ? 'hoje' : formatDateKeyBr(selectedDate)}: ${dayEvents.length}/${dailyTarget} ações (${progressPercent}%).`
               : `Etapas em andamento: ${progressPercent}% concluído (${100 - progressPercent}% restantes).`}
           </span>
-          <span style={{ fontWeight: 500 }}>Meta: 100% das etapas</span>
+          <span style={{ fontWeight: 500 }}>
+            {viewMode === 'daily' ? `Meta diária: ${dailyTarget} ações` : 'Meta: 100% das etapas'}
+          </span>
         </div>
       </div>
 
@@ -390,6 +666,7 @@ export const MetasObjetivosView: React.FC<MetasObjetivosViewProps> = ({ context 
           <div style={{ position: 'relative', width: '220px', height: '220px', margin: '16px 0' }}>
             <svg viewBox="0 0 200 200" width="100%" height="100%">
               {donutSlices.map((slice) => {
+                if (!slice.pathData) return null;
                 const isHovered = hoveredSliceIndex === slice.index;
                 return (
                   <path
@@ -509,7 +786,7 @@ export const MetasObjetivosView: React.FC<MetasObjetivosViewProps> = ({ context 
             </p>
           </div>
 
-          {metas.distribution.map((item, idx) => {
+          {activeDistribution.map((item, idx) => {
             const isHovered = hoveredSliceIndex === idx;
             return (
               <div
@@ -572,7 +849,98 @@ export const MetasObjetivosView: React.FC<MetasObjetivosViewProps> = ({ context 
         </div>
       </div>
 
-      {/* ================= MODAL ÚNICO E DINÂMICO (LANÇAR OU AJUSTAR) ================= */}
+      {/* Resumo limpo das ações do dia (Visão Por Dia) */}
+      {viewMode === 'daily' && (
+        <div
+          style={{
+            marginTop: '24px',
+            backgroundColor: '#1C1E22',
+            border: '1px solid #272C34',
+            borderRadius: '16px',
+            padding: '24px 28px',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '14px' }}>
+            <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 600, color: '#D9DEE4' }}>
+              Resumo das Ações — {selectedDate === todayKey ? 'Hoje' : formatDateKeyBr(selectedDate)}
+            </h3>
+            <span style={{ fontSize: '12px', color: '#8A96A3' }}>
+              {dayEvents.length} {dayEvents.length === 1 ? 'registro' : 'registros'}
+            </span>
+          </div>
+
+          {dayEvents.length === 0 ? (
+            <div style={{ fontSize: '13px', color: '#8A96A3', padding: '12px 0' }}>
+              Nenhuma atividade registrada nesta data. Crie ou atualize registros em Home, Clientes, Anúncios, Prospecção ou Financeiro para ver o progresso subir automaticamente.
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              {dayEvents.map((evt) => {
+                const tagMeta = CONTEXT_TAG_LABELS[evt.contextTag] || { label: evt.contextTag, color: '#94A3B8' };
+                const timeLabel = (() => {
+                  const dt = new Date(evt.timestamp);
+                  return Number.isNaN(dt.getTime())
+                    ? ''
+                    : dt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+                })();
+                return (
+                  <div
+                    key={evt.id}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      flexWrap: 'wrap',
+                      gap: '10px',
+                      padding: '10px 14px',
+                      backgroundColor: '#121417',
+                      border: '1px solid #272C34',
+                      borderRadius: '8px',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                      {timeLabel && (
+                        <span style={{ fontSize: '12px', color: '#64748B', fontVariantNumeric: 'tabular-nums' }}>
+                          {timeLabel}
+                        </span>
+                      )}
+                      <span
+                        style={{
+                          fontSize: '11px',
+                          fontWeight: 700,
+                          padding: '2px 8px',
+                          borderRadius: '4px',
+                          backgroundColor: '#1C1E22',
+                          border: '1px solid #334155',
+                          color: '#CBD5E1',
+                        }}
+                      >
+                        {MODULE_LABELS[evt.module] || evt.module}
+                      </span>
+                      <span style={{ fontSize: '13px', color: '#D9DEE4' }}>{evt.summary}</span>
+                    </div>
+                    <span
+                      style={{
+                        fontSize: '11px',
+                        fontWeight: 600,
+                        color: tagMeta.color,
+                        backgroundColor: '#1C1E22',
+                        border: `1px solid ${tagMeta.color}44`,
+                        borderRadius: '999px',
+                        padding: '2px 9px',
+                      }}
+                    >
+                      {tagMeta.label}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ================= MODAL ÚNICO E DINÂMICO (CRIAR META OU AJUSTAR) ================= */}
       {isModalOpen && (
         <div style={modalBackdropStyle} onClick={() => setIsModalOpen(false)}>
           <div
@@ -585,7 +953,7 @@ export const MetasObjetivosView: React.FC<MetasObjetivosViewProps> = ({ context 
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
               <h2 id="metas-modal-title" style={{ margin: 0, fontSize: '18px', fontWeight: 600, color: '#D9DEE4' }}>
-                {progressPercent === 0 ? 'Lançar Progresso do Trabalho' : 'Ajustar Progresso do Trabalho'}
+                {progressPercent === 0 ? 'Criar Meta do Trabalho' : 'Ajustar Meta e Progresso'}
               </h2>
               <button
                 type="button"
@@ -683,6 +1051,20 @@ export const MetasObjetivosView: React.FC<MetasObjetivosViewProps> = ({ context 
                   />
                 </div>
 
+                {/* Meta Diária de Ações */}
+                <div>
+                  <label style={modalLabelStyle}>Meta Diária de Ações (para a visão Por Dia)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    required
+                    value={formDailyTarget}
+                    onChange={(e) => setFormDailyTarget(Math.max(1, Math.min(50, Number(e.target.value) || 1)))}
+                    style={modalInputStyle}
+                  />
+                </div>
+
                 {/* Data Limite */}
                 <div>
                   <label style={modalLabelStyle}>Prazo Estimado</label>
@@ -740,7 +1122,7 @@ export const MetasObjetivosView: React.FC<MetasObjetivosViewProps> = ({ context 
                     Cancelar
                   </button>
                   <button type="submit" style={modalSubmitButtonStyle}>
-                    {progressPercent === 0 ? 'Salvar e Lançar' : 'Salvar Alterações'}
+                    {progressPercent === 0 ? 'Salvar Meta' : 'Salvar Alterações'}
                   </button>
                 </div>
               </div>

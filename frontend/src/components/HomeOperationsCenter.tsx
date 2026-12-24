@@ -93,7 +93,11 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
 
   const isCorporate = context.type === 'CORPORATE';
   const activeProfile = AppStorage.getProfile(context.type);
-  const resolvedProfession = resolveProfessionConfig(activeProfile.profession, activeProfile.segment);
+  const resolvedProfession = resolveProfessionConfig(
+    activeProfile.profession,
+    activeProfile.segment,
+    activeProfile.clientRegistrationModeOverride
+  );
   const displayUserName = (activeProfile.fullName || userName || '').trim();
   const activeProfession = (activeProfile.profession || '').trim();
   const activeSubniche = (activeProfile.segment || '').trim();
@@ -357,6 +361,12 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
       };
 
       persistMessages([...currentWithUser, aiReply]);
+      AppStorage.recordProgressEvent(context.type, {
+        module: 'home',
+        actionType: 'ai_interaction',
+        contextTag: 'atualizado',
+        summary: 'Consulta ou tarefa assistida pela Alya na Home',
+      });
     } catch (err) {
       if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV) {
         console.error('OPENsketch AI Error:', err);

@@ -46,6 +46,34 @@ export function normalizeProfessionText(text: string): string {
     .trim();
 }
 
+export function sanitizeCustomProfessionText(raw?: string | null, maxLen = 100): string {
+  return String(raw || '')
+    .replace(/[\u0000-\u001F\u007F<>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+const FULL_REGISTRATION_STEMS: readonly string[] = [
+  // Jurídico & Cartório
+  'advog', 'jurid', 'direito', 'cartor', 'tabeli', 'notar', 'despachant', 'tributar', 'trabalhist', 'previdenciar', 'criminalist', 'mediador',
+  // Contábil, Finanças, Perícia, Auditoria & Seguros
+  'contab', 'contador', 'auditor', 'perit', 'pericia', 'corretor', 'imobil', 'imovei', 'segur', 'consorc', 'financ', 'credit', 'invest', 'previdenc', 'atuar', 'financiament',
+  // Saúde & Clínicas
+  'medic', 'clinic', 'odonto', 'dentist', 'psicol', 'psiquiat', 'terap', 'fisiot', 'nutric', 'fonoaud', 'enferm', 'biomed', 'farmac', 'veterin', 'hospital', 'laborat', 'saude', 'cirurg', 'oftalmo', 'dermato', 'ortoped', 'ortodont', 'podolog', 'osteopat', 'quiroprax',
+  // Engenharia, Arquitetura, Construção & Consultoria Formal
+  'engenh', 'arquitet', 'topograf', 'agrimens', 'construtor', 'incorpor', 'laudo', 'regulariz', 'licenc', 'consultor', 'assessor', 'compliance', 'b2b', 'corporat', 'contrat', 'representac', 'vistoria',
+];
+
+export function classifyCustomClientRegistrationMode(
+  rawProfession?: string | null,
+  rawArea?: string | null
+): ClientRegistrationMode {
+  const combined = normalizeProfessionText(`${rawProfession || ''} ${rawArea || ''}`);
+  if (!combined) return 'rapid';
+  return FULL_REGISTRATION_STEMS.some((stem) => combined.includes(stem)) ? 'full' : 'rapid';
+}
+
 export const PROFESSIONS_CONFIG: ProfessionConfig[] = [
   // =========================================================================
   // GRUPO A — clientRegistrationMode: 'full' (7 profissões)
@@ -769,6 +797,8 @@ export interface ResolvedProfessionContext {
   professionTitle: string;
   areaTitle: string;
   clientRegistrationMode: ClientRegistrationMode;
+  detectedClientRegistrationMode: ClientRegistrationMode;
+  isModeOverridden: boolean;
   homePriorities: HomePriorityKey[];
   aiProfile: ProfessionAiProfile;
   prospeccaoCategory: string;
@@ -779,11 +809,14 @@ export interface ResolvedProfessionContext {
 
 export function resolveProfessionConfig(
   rawProfession?: string | null,
-  rawArea?: string | null
+  rawArea?: string | null,
+  modeOverride?: ClientRegistrationMode | null
 ): ResolvedProfessionContext {
-  const cleanProf = String(rawProfession || '').trim();
-  const cleanArea = String(rawArea || '').trim();
+  const cleanProf = sanitizeCustomProfessionText(rawProfession, 100);
+  const cleanArea = sanitizeCustomProfessionText(rawArea, 120);
   const normProf = normalizeProfessionText(cleanProf);
+  const validOverride: ClientRegistrationMode | null =
+    modeOverride === 'full' || modeOverride === 'rapid' ? modeOverride : null;
 
   let matched: ProfessionConfig | null = null;
   let inferredAreaFromLegacy: string | undefined;
@@ -815,13 +848,29 @@ export function resolveProfessionConfig(
   }
 
   if (matched) {
+    const detectedMode = matched.clientRegistrationMode;
+    const effectiveMode = validOverride || detectedMode;
+    const isOverridden = Boolean(validOverride && validOverride !== detectedMode);
+    const effectiveAiProfile: ProfessionAiProfile = isOverridden
+      ? {
+          objective: matched.aiProfile.objective,
+          documentCollectionFocus: effectiveMode === 'full',
+          instruction:
+            effectiveMode === 'full'
+              ? `Atue como especialista em ${matched.title}. Este perfil usa Ficha Completa de clientes: oriente a coleta organizada de dados (nome, telefone, e-mail, CPF/CNPJ, RG e endereço) para propostas e contratos.`
+              : `Atue como especialista em ${matched.title}. Este perfil usa Ficha Rápida de clientes: priorize agilidade (nome e WhatsApp), sem exigir documentação extensa a menos que o usuário peça.`,
+        }
+      : matched.aiProfile;
+
     return {
       config: matched,
       professionTitle: matched.title,
       areaTitle: cleanArea || inferredAreaFromLegacy || matched.areas[0] || 'Geral',
-      clientRegistrationMode: matched.clientRegistrationMode,
+      clientRegistrationMode: effectiveMode,
+      detectedClientRegistrationMode: detectedMode,
+      isModeOverridden: isOverridden,
       homePriorities: matched.homePriorities,
-      aiProfile: matched.aiProfile,
+      aiProfile: effectiveAiProfile,
       prospeccaoCategory: matched.prospeccaoCategory,
       idealTargetAudiences: matched.idealTargetAudiences,
       adTemplate: matched.adTemplate,
@@ -829,21 +878,36 @@ export function resolveProfessionConfig(
     };
   }
 
-  // Fallback seguro para profissão digitada livremente (padrão 'rapid')
+  // Fallback inteligente para profissão/subnicho digitados livremente com classificação determinística
   const displayProf = cleanProf || 'Atendimento Comercial';
+  const displayArea = cleanArea || displayProf;
+  const detectedMode = classifyCustomClientRegistrationMode(cleanProf, cleanArea);
+  const effectiveMode = validOverride || detectedMode;
+  const isOverridden = Boolean(validOverride && validOverride !== detectedMode);
+  const isFull = effectiveMode === 'full';
+
   return {
     config: null,
     professionTitle: displayProf,
-    areaTitle: cleanArea || 'Geral',
-    clientRegistrationMode: 'rapid',
-    homePriorities: ['metas', 'clientes', 'anuncios', 'prospeccao'],
-    aiProfile: {
-      objective: `Apoiar a rotina comercial, atendimento e resultados em ${displayProf}.`,
-      documentCollectionFocus: false,
-      instruction:
-        'Atue como copiloto comercial prático. Mantenha o cadastro ágil (nome e WhatsApp por padrão), sem exigir documentação extensa a menos que o usuário peça.',
-    },
-    prospeccaoCategory: 'Todas as Profissões',
+    areaTitle: displayArea,
+    clientRegistrationMode: effectiveMode,
+    detectedClientRegistrationMode: detectedMode,
+    isModeOverridden: isOverridden,
+    homePriorities: isFull
+      ? ['clientes', 'metas', 'prospeccao', 'financeiro']
+      : ['metas', 'clientes', 'anuncios', 'prospeccao'],
+    aiProfile: isFull
+      ? {
+          objective: `Apoiar atendimento consultivo, propostas e gestão de clientes em ${displayProf}${cleanArea ? ` (${cleanArea})` : ''}.`,
+          documentCollectionFocus: true,
+          instruction: `Atue como especialista comercial e operacional em ${displayProf}${cleanArea ? ` com foco em ${cleanArea}` : ''}. Como este perfil opera com Ficha Completa, oriente o registro estruturado do cliente (nome, telefone, e-mail, CPF/CNPJ, RG e endereço) quando relevante para contratos e propostas.`,
+        }
+      : {
+          objective: `Apoiar a rotina comercial, atendimento ágil e vendas em ${displayProf}${cleanArea ? ` (${cleanArea})` : ''}.`,
+          documentCollectionFocus: false,
+          instruction: `Atue como copiloto comercial prático especializado em ${displayProf}${cleanArea ? ` (${cleanArea})` : ''}. Mantenha o cadastro ágil (nome e WhatsApp por padrão), sem exigir documentação extensa a menos que o usuário peça.`,
+        },
+    prospeccaoCategory: cleanProf || 'Todas as Profissões',
     idealTargetAudiences: [
       { label: 'Comércio & Varejo', segmentCategory: 'Comércio & Varejo' },
       { label: 'Consultoria & Gestão', segmentCategory: 'Consultoria & Gestão' },
@@ -853,8 +917,7 @@ export function resolveProfessionConfig(
     ],
     adTemplate: {
       title: `Serviços Especializados em ${displayProf}`,
-      caption:
-        'Soluções completas e atendimento ágil com foco em resultados reais para você. Chame no WhatsApp e solicite um orçamento!',
+      caption: `Soluções sob medida em ${displayProf}${cleanArea ? ` (${cleanArea})` : ''} com atendimento ágil e foco em resultados reais. Chame no WhatsApp e solicite um orçamento!`,
     },
     isCustomFreeText: true,
   };

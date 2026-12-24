@@ -149,7 +149,11 @@ export class AiConversationalService {
         }))
       : [];
 
-    const resolvedProf = resolveProfessionConfig(rawProfile.profession, rawProfile.segment);
+    const resolvedProf = resolveProfessionConfig(
+      rawProfile.profession,
+      rawProfile.segment,
+      rawProfile.clientRegistrationModeOverride
+    );
 
     return {
       scope,

@@ -29,6 +29,7 @@ export interface UserProfileData {
   username: string;
   profession: string;
   segment?: string;
+  clientRegistrationModeOverride?: 'full' | 'rapid' | null;
   phone?: string;
   email: string;
   taxRegime?: string;
@@ -87,6 +88,27 @@ export interface DistributionItem {
   description?: string;
 }
 
+export type ProgressEventModule = 'home' | 'clientes' | 'anuncios' | 'prospeccao' | 'financeiro' | 'metas';
+export type ProgressStageKey = 'concluidos' | 'andamento' | 'alinhamento' | 'prospeccao';
+export type ProgressContextTag =
+  | 'fechado'
+  | 'falta_alinhar'
+  | 'prospectar'
+  | 'continuar_prospectando'
+  | 'criado'
+  | 'atualizado';
+
+export interface ProgressActivityEvent {
+  id: string;
+  date: string; // YYYY-MM-DD (local)
+  timestamp: string; // ISO
+  module: ProgressEventModule;
+  actionType: string;
+  contextTag: ProgressContextTag;
+  stageKey: ProgressStageKey;
+  summary: string;
+}
+
 export interface MetasData {
   metaTotal: number;
   realizadoTotal: number;
@@ -94,6 +116,9 @@ export interface MetasData {
   cycleName: string;
   distribution: DistributionItem[];
   goalTitle?: string;
+  dailyTarget?: number;
+  autoProgressPoints?: number;
+  activityLog?: ProgressActivityEvent[];
 }
 
 export type LibraryCategory = 'IMAGE' | 'VIDEO' | 'PDF';
@@ -826,15 +851,22 @@ export class AppStorage {
   public static completeOnboarding(
     scope: ScopeType,
     profession: string,
-    segment?: string
+    segment?: string,
+    clientRegistrationModeOverride?: 'full' | 'rapid' | null
   ): UserProfileData {
     const current = this.getProfile(scope);
-    const cleanProfession = (profession || '').trim();
-    const cleanSegment = (segment && segment.trim()) ? segment.trim() : cleanProfession;
+    const cleanProfession = (profession || '').replace(/[\u0000-\u001F\u007F<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 100);
+    const cleanSegment = (segment && segment.trim())
+      ? segment.replace(/[\u0000-\u001F\u007F<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 120)
+      : cleanProfession;
     const updated: UserProfileData = {
       ...current,
       profession: cleanProfession,
       segment: cleanSegment,
+      clientRegistrationModeOverride:
+        clientRegistrationModeOverride === 'full' || clientRegistrationModeOverride === 'rapid'
+          ? clientRegistrationModeOverride
+          : null,
       onboardingCompleted: Boolean(cleanProfession.length > 0),
     };
     return this.saveProfile(scope, updated);
@@ -1065,12 +1097,34 @@ export class AppStorage {
   public static saveClient(scope: ScopeType, client: ClientRecord): ClientRecord[] {
     const clients = this.getClients(scope);
     const index = clients.findIndex((c) => c.id === client.id);
+    const isNew = index < 0;
     if (index >= 0) {
       clients[index] = client;
     } else {
       clients.unshift(client);
     }
     this.persistClients(scope, clients);
+    if (!this.isHydratingFromCloud) {
+      const notesLower = String(client.notes || '').toLowerCase();
+      let contextTag: ProgressContextTag = isNew ? 'criado' : 'atualizado';
+      let summary = isNew ? 'Novo cliente cadastrado' : 'Cadastro de cliente atualizado';
+      if (client.status === 'ATIVO' && ((client.totalInvoiced || 0) > 0 || /fechad|vend|conclu|assinad/.test(notesLower))) {
+        contextTag = 'fechado';
+        summary = 'Atendimento ou venda concluída em Clientes';
+      } else if (/falta\s*alinhar|alinhar|pendent|retornar/.test(notesLower)) {
+        contextTag = 'falta_alinhar';
+        summary = 'Cliente atualizado (falta alinhar)';
+      } else if (client.status === 'POTENCIAL' && isNew) {
+        contextTag = 'prospectar';
+        summary = 'Novo cliente potencial cadastrado';
+      }
+      this.recordProgressEvent(scope, {
+        module: 'clientes',
+        actionType: isNew ? 'client_created' : 'client_updated',
+        contextTag,
+        summary,
+      });
+    }
     return clients;
   }
 
@@ -1100,6 +1154,7 @@ export class AppStorage {
   public static saveAd(scope: ScopeType, ad: AdItem): AdItem[] {
     const ads = this.getAds(scope);
     const index = ads.findIndex((a) => a.id === ad.id);
+    const isNew = index < 0;
     if (index >= 0) {
       ads[index] = ad;
     } else {
@@ -1125,6 +1180,14 @@ export class AppStorage {
         }
       }
       throw e;
+    }
+    if (!this.isHydratingFromCloud) {
+      this.recordProgressEvent(scope, {
+        module: 'anuncios',
+        actionType: isNew ? 'ad_created' : 'ad_updated',
+        contextTag: isNew ? 'prospectar' : 'atualizado',
+        summary: isNew ? 'Novo anúncio/criativo criado' : 'Anúncio/criativo atualizado',
+      });
     }
     return ads;
   }
@@ -1203,8 +1266,111 @@ export class AppStorage {
     }
   }
 
+  public static getLocalDateKey(date = new Date()): string {
+    const y = date.getFullYear();
+    const m = String(date.getMonth() + 1).padStart(2, '0');
+    const d = String(date.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+
+  public static getActiveScopeFromStorage(): ScopeType {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const raw = localStorage.getItem('opensketch_active_context');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed?.type === 'CORPORATE') return 'CORPORATE';
+          if (parsed?.type === 'PERSONAL') return 'PERSONAL';
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return 'PERSONAL';
+  }
+
+  private static resolveStageKeyForTag(tag: ProgressContextTag, module: ProgressEventModule): ProgressStageKey {
+    if (tag === 'fechado') return 'concluidos';
+    if (tag === 'falta_alinhar') return 'andamento';
+    if (tag === 'prospectar' || tag === 'continuar_prospectando') return 'prospeccao';
+    if (tag === 'criado') {
+      return module === 'clientes' || module === 'anuncios' || module === 'prospeccao' ? 'prospeccao' : 'andamento';
+    }
+    return 'andamento';
+  }
+
+  public static recordProgressEvent(
+    scope: ScopeType,
+    params: {
+      module: ProgressEventModule;
+      actionType: string;
+      contextTag: ProgressContextTag;
+      summary: string;
+    }
+  ): MetasData {
+    const current = this.getMetas(scope);
+    const now = new Date();
+    const nowMs = now.getTime();
+    const existingLog = Array.isArray(current.activityLog) ? current.activityLog : [];
+
+    // Throttle leve para evitar spam em edições contínuas (ex.: Financeiro)
+    const minWindowMs = params.module === 'financeiro' ? 60000 : 12000;
+    const latest = existingLog[0];
+    if (
+      latest &&
+      latest.module === params.module &&
+      latest.actionType === params.actionType &&
+      latest.contextTag === params.contextTag
+    ) {
+      const latestMs = Date.parse(latest.timestamp || '');
+      if (Number.isFinite(latestMs) && nowMs - latestMs < minWindowMs) {
+        return current;
+      }
+    }
+
+    const safeSummary = String(params.summary || 'Atividade registrada')
+      .replace(/\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/g, '[oculto]')
+      .replace(/\b\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}\b/g, '[oculto]')
+      .replace(/[\u0000-\u001F\u007F<>]/g, '')
+      .trim()
+      .slice(0, 110);
+
+    const newEvent: ProgressActivityEvent = {
+      id: `evt_${nowMs}_${Math.random().toString(36).slice(2, 7)}`,
+      date: this.getLocalDateKey(now),
+      timestamp: now.toISOString(),
+      module: params.module,
+      actionType: String(params.actionType || 'action').slice(0, 40),
+      contextTag: params.contextTag,
+      stageKey: this.resolveStageKeyForTag(params.contextTag, params.module),
+      summary: safeSummary,
+    };
+
+    const nextLog = [newEvent, ...existingLog].slice(0, 180);
+    const nextAutoPoints = Math.min(100, (current.autoProgressPoints || 0) + 5);
+    const updated: MetasData = {
+      ...current,
+      dailyTarget: current.dailyTarget || 5,
+      autoProgressPoints: nextAutoPoints,
+      activityLog: nextLog,
+    };
+    const saved = this.saveMetas(scope, updated);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('opensketch:metas-updated', { detail: { scope, event: newEvent } }));
+    }
+    return saved;
+  }
+
   public static saveFinancialSim(scope: ScopeType, sim: Record<string, string>): Record<string, string> {
     this.safeSetItem(this.getKey('finance_sim', scope), JSON.stringify(sim));
+    if (!this.isHydratingFromCloud) {
+      this.recordProgressEvent(scope, {
+        module: 'financeiro',
+        actionType: 'financial_sim_updated',
+        contextTag: 'atualizado',
+        summary: 'Simulação de margem e metas atualizada no Financeiro',
+      });
+    }
     return sim;
   }
 
@@ -1213,19 +1379,29 @@ export class AppStorage {
     newProgressPercent: number,
     goalTitle?: string,
     cycleName?: string,
-    deadline?: string
+    deadline?: string,
+    dailyTarget?: number
   ): MetasData {
     const current = this.getMetas(scope);
     const clamped = Math.max(0, Math.min(100, Math.round(newProgressPercent)));
+    const safeDailyTarget =
+      typeof dailyTarget === 'number' && Number.isFinite(dailyTarget)
+        ? Math.max(1, Math.min(50, Math.round(dailyTarget)))
+        : current.dailyTarget || 5;
     const updated: MetasData = {
       ...current,
       realizadoTotal: clamped,
       metaTotal: 100,
+      dailyTarget: safeDailyTarget,
       goalTitle: goalTitle || current.goalTitle || 'Meta Geral de Atividades',
       cycleName: cycleName || current.cycleName,
       deadline: deadline || current.deadline,
     };
-    return this.saveMetas(scope, updated);
+    const saved = this.saveMetas(scope, updated);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('opensketch:metas-updated', { detail: { scope } }));
+    }
+    return saved;
   }
 
   public static resetProgress(scope: ScopeType): MetasData {
@@ -1233,8 +1409,14 @@ export class AppStorage {
     const updated: MetasData = {
       ...current,
       realizadoTotal: 0,
+      autoProgressPoints: 0,
+      activityLog: [],
     };
-    return this.saveMetas(scope, updated);
+    const saved = this.saveMetas(scope, updated);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('opensketch:metas-updated', { detail: { scope } }));
+    }
+    return saved;
   }
 
   public static addRealizedRevenue(
@@ -1361,12 +1543,34 @@ export class AppStorage {
   public static saveLead(lead: B2BLead): B2BLead[] {
     const leads = this.getLeads();
     const index = leads.findIndex((l) => l.id === lead.id);
+    const isNew = index < 0;
     if (index >= 0) {
       leads[index] = lead;
     } else {
       leads.unshift(lead);
     }
     this.safeSetItem(this.getKey('leads', 'CORPORATE'), JSON.stringify(leads));
+    if (!this.isHydratingFromCloud) {
+      const targetScope = this.getActiveScopeFromStorage();
+      const statusUpper = String(lead.status || '').toUpperCase();
+      const contextTag: ProgressContextTag =
+        statusUpper === 'CONVERTIDO' || statusUpper === 'FECHADO'
+          ? 'fechado'
+          : statusUpper === 'PROPOSTA' || statusUpper === 'EM_CONTATO'
+          ? 'continuar_prospectando'
+          : 'prospectar';
+      this.recordProgressEvent(targetScope, {
+        module: 'prospeccao',
+        actionType: isNew ? 'lead_saved' : 'lead_updated',
+        contextTag,
+        summary:
+          contextTag === 'fechado'
+            ? 'Oportunidade fechada na Prospecção'
+            : isNew
+            ? 'Nova oportunidade adicionada na Prospecção'
+            : 'Oportunidade atualizada na Prospecção',
+      });
+    }
     return leads;
   }
 
@@ -1385,6 +1589,25 @@ export class AppStorage {
         leads[index].notes!.unshift(note);
       }
       this.safeSetItem(this.getKey('leads', 'CORPORATE'), JSON.stringify(leads));
+      if (!this.isHydratingFromCloud) {
+        const targetScope = this.getActiveScopeFromStorage();
+        const statusUpper = String(newStatus || '').toUpperCase();
+        const contextTag: ProgressContextTag =
+          statusUpper === 'CONVERTIDO'
+            ? 'fechado'
+            : statusUpper === 'EM_CONTATO' || statusUpper === 'PROPOSTA'
+            ? 'continuar_prospectando'
+            : 'atualizado';
+        this.recordProgressEvent(targetScope, {
+          module: 'prospeccao',
+          actionType: 'lead_status_changed',
+          contextTag,
+          summary:
+            contextTag === 'fechado'
+              ? 'Lead convertido/fechado na Prospecção'
+              : 'Status de lead atualizado na Prospecção',
+        });
+      }
     }
     return leads;
   }

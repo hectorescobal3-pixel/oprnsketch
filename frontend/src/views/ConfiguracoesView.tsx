@@ -18,6 +18,7 @@ import {
   PROFESSIONS_CONFIG,
   FALLBACK_FREE_PROFESSION_AREAS,
   resolveProfessionConfig,
+  sanitizeCustomProfessionText,
 } from '../config/professionsConfig';
 import { useToast } from '../hooks/useToast';
 import { logClientWarning } from '../utils/safe-log';
@@ -72,6 +73,8 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
   // Toast & Edit Mode State
   const { toastMessage, showToast } = useToast(3200);
   const [isEditing, setIsEditing] = useState<boolean>(false);
+  const [forceCustomProfession, setForceCustomProfession] = useState<boolean>(false);
+  const [forceCustomArea, setForceCustomArea] = useState<boolean>(false);
   const [activeTeamCode, setActiveTeamCode] = useState<string | null>(null);
   const [codeExpiresAt, setCodeExpiresAt] = useState<number | null>(null);
   const [codeRemainingSec, setCodeRemainingSec] = useState<number>(0);
@@ -261,8 +264,12 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
       ...profile,
       fullName: sanitizePlainText(profile.fullName) || (isCorporate ? 'Minha Empresa' : 'Meu Trabalho'),
       username: sanitizePlainText(profile.username) || '@usuario',
-      profession: sanitizePlainText(profile.profession),
-      segment: profile.segment ? sanitizePlainText(profile.segment) : undefined,
+      profession: sanitizeCustomProfessionText(sanitizePlainText(profile.profession), 100),
+      segment: profile.segment ? sanitizeCustomProfessionText(sanitizePlainText(profile.segment), 120) : undefined,
+      clientRegistrationModeOverride:
+        profile.clientRegistrationModeOverride === 'full' || profile.clientRegistrationModeOverride === 'rapid'
+          ? profile.clientRegistrationModeOverride
+          : null,
       phone: profile.phone ? sanitizePhone(profile.phone) : undefined,
       email: sanitizeEmail(profile.email) || userEmail,
       coverImage: normalizedCover,
@@ -276,6 +283,8 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
       window.dispatchEvent(new CustomEvent('opensketch:profile-updated', { detail: sanitizedProfile }));
     }
     void CloudSyncService.pushCurrentWorkspaceNow(context.type);
+    setForceCustomProfession(false);
+    setForceCustomArea(false);
     setIsEditing(false);
     showToast('✓ Perfil atualizado e sincronizado na nuvem!');
   };
@@ -751,17 +760,28 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                   </div>
 
                   {(() => {
-                    const resolvedProf = resolveProfessionConfig(profile.profession, profile.segment);
-                    const catalogMatch = resolvedProf.config;
+                    const resolvedProf = resolveProfessionConfig(
+                      profile.profession,
+                      profile.segment,
+                      profile.clientRegistrationModeOverride
+                    );
+                    const catalogMatch = forceCustomProfession ? null : resolvedProf.config;
                     const availableAreas = catalogMatch?.areas || FALLBACK_FREE_PROFESSION_AREAS;
-                    const isCustomProfession = !catalogMatch && Boolean(profile.profession?.trim());
-                    const selectProfessionValue = catalogMatch ? catalogMatch.title : isCustomProfession ? '__custom__' : '';
+                    const isCustomProfession =
+                      forceCustomProfession || (!catalogMatch && Boolean(profile.profession?.trim()));
+                    const selectProfessionValue = isCustomProfession
+                      ? '__custom__'
+                      : catalogMatch
+                      ? catalogMatch.title
+                      : '';
+                    const matchedArea = availableAreas.find(
+                      (a) => a.toLowerCase() === (profile.segment || '').trim().toLowerCase()
+                    );
                     const isCustomArea =
-                      Boolean(profile.segment?.trim()) &&
-                      !availableAreas.some((a) => a.toLowerCase() === (profile.segment || '').trim().toLowerCase());
+                      forceCustomArea || (Boolean(profile.segment?.trim()) && !matchedArea);
                     const selectAreaValue = isCustomArea
                       ? '__custom_area__'
-                      : availableAreas.find((a) => a.toLowerCase() === (profile.segment || '').trim().toLowerCase()) || '';
+                      : matchedArea || '';
 
                     return (
                       <>
@@ -775,14 +795,22 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                             onChange={(e) => {
                               const val = e.target.value;
                               if (val === '__custom__') {
-                                setProfile({ ...profile, profession: isCustomProfession ? profile.profession : '' });
+                                setForceCustomProfession(true);
+                                setProfile({
+                                  ...profile,
+                                  profession: isCustomProfession ? profile.profession : '',
+                                  clientRegistrationModeOverride: null,
+                                });
                                 return;
                               }
+                              setForceCustomProfession(false);
+                              setForceCustomArea(false);
                               const nextCfg = PROFESSIONS_CONFIG.find((p) => p.title === val);
                               setProfile({
                                 ...profile,
                                 profession: val,
                                 segment: nextCfg?.areas[0] || '',
+                                clientRegistrationModeOverride: null,
                               });
                             }}
                             style={{ ...fieldStyle, marginBottom: isCustomProfession ? '8px' : 0 }}
@@ -793,26 +821,75 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                                 {item.icon} {item.title}
                               </option>
                             ))}
-                            <option value="__custom__">Outro (digitar manualmente)</option>
+                            <option value="__custom__">Outra profissão (digitar manualmente)</option>
                           </select>
-                          {(isCustomProfession || selectProfessionValue === '__custom__' || !catalogMatch) && isEditing && (
+                          {isCustomProfession && (
                             <input
                               type="text"
                               required
+                              maxLength={100}
                               disabled={!isEditing}
                               value={profile.profession}
-                              onChange={(e) => setProfile({ ...profile, profession: e.target.value })}
-                              placeholder={isCorporate ? 'Ex: Comércio, Tecnologia...' : 'Digite sua profissão ou ocupação...'}
+                              onChange={(e) =>
+                                setProfile({
+                                  ...profile,
+                                  profession: e.target.value.slice(0, 100),
+                                })
+                              }
+                              placeholder={
+                                isCorporate
+                                  ? 'Ex: Perícia Contábil, Despachante Imobiliário...'
+                                  : 'Digite sua profissão (ex: Perito Judicial, Barbeiro...)'
+                              }
                               style={{ ...fieldStyle, marginTop: '8px' }}
                             />
                           )}
-                          <div style={{ marginTop: '6px', fontSize: '11.5px', color: mutedText }}>
-                            Modo de cadastro de clientes:{' '}
-                            <strong style={{ color: resolvedProf.clientRegistrationMode === 'full' ? '#93C5FD' : '#6EE7B7' }}>
-                              {resolvedProf.clientRegistrationMode === 'full'
-                                ? 'Ficha Completa (Nome, Tel, E-mail, CPF/CNPJ, RG, Endereço)'
-                                : 'Cadastro Rápido (Nome e Telefone / WhatsApp)'}
-                            </strong>
+                          <div
+                            style={{
+                              marginTop: '8px',
+                              fontSize: '11.5px',
+                              color: mutedText,
+                              display: 'flex',
+                              flexWrap: 'wrap',
+                              alignItems: 'center',
+                              gap: '8px',
+                            }}
+                          >
+                            <span>
+                              Modo de cadastro de clientes:{' '}
+                              <strong style={{ color: resolvedProf.clientRegistrationMode === 'full' ? '#93C5FD' : '#6EE7B7' }}>
+                                {resolvedProf.clientRegistrationMode === 'full'
+                                  ? 'Ficha Completa (Nome, Tel, E-mail, CPF/CNPJ, RG, Endereço)'
+                                  : 'Ficha Rápida (Nome e Telefone / WhatsApp)'}
+                              </strong>{' '}
+                              <span style={{ opacity: 0.8 }}>
+                                ({resolvedProf.isModeOverridden ? 'manual' : 'automático'})
+                              </span>
+                            </span>
+                            {isEditing && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const nextMode = resolvedProf.clientRegistrationMode === 'full' ? 'rapid' : 'full';
+                                  setProfile({
+                                    ...profile,
+                                    clientRegistrationModeOverride:
+                                      nextMode === resolvedProf.detectedClientRegistrationMode ? null : nextMode,
+                                  });
+                                }}
+                                style={{
+                                  background: 'none',
+                                  border: `1px solid ${borderColor}`,
+                                  borderRadius: '6px',
+                                  color: textColor,
+                                  fontSize: '11px',
+                                  padding: '2px 8px',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                Alternar para {resolvedProf.clientRegistrationMode === 'full' ? 'Ficha Rápida' : 'Ficha Completa'}
+                              </button>
+                            )}
                           </div>
                         </div>
 
@@ -826,9 +903,11 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                             onChange={(e) => {
                               const val = e.target.value;
                               if (val === '__custom_area__') {
+                                setForceCustomArea(true);
                                 setProfile({ ...profile, segment: isCustomArea ? profile.segment : '' });
                                 return;
                               }
+                              setForceCustomArea(false);
                               setProfile({ ...profile, segment: val });
                             }}
                             style={fieldStyle}
@@ -841,13 +920,19 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                             ))}
                             <option value="__custom_area__">Outro subnicho (digitar manualmente)</option>
                           </select>
-                          {(isCustomArea || selectAreaValue === '__custom_area__') && (
+                          {isCustomArea && (
                             <input
                               type="text"
                               required
+                              maxLength={120}
                               disabled={!isEditing}
                               value={profile.segment || ''}
-                              onChange={(e) => setProfile({ ...profile, segment: e.target.value })}
+                              onChange={(e) =>
+                                setProfile({
+                                  ...profile,
+                                  segment: e.target.value.slice(0, 120),
+                                })
+                              }
                               placeholder="Digite seu subnicho ou especialidade..."
                               style={{ ...fieldStyle, marginTop: '8px' }}
                             />

@@ -133,7 +133,11 @@ export const ProspeccaoView: React.FC = () => {
       }
       const activeEnvProfile = AppStorage.getProfile(activeCtxType);
       if (activeEnvProfile && activeEnvProfile.profession) {
-        const resolved = resolveProfessionConfig(activeEnvProfile.profession, activeEnvProfile.segment);
+        const resolved = resolveProfessionConfig(
+          activeEnvProfile.profession,
+          activeEnvProfile.segment,
+          activeEnvProfile.clientRegistrationModeOverride
+        );
         const match = PROFESSIONS_LIST.find(
           (p) =>
             p.toLowerCase() === resolved.professionTitle.toLowerCase() ||
@@ -143,7 +147,7 @@ export const ProspeccaoView: React.FC = () => {
         if (match) {
           setSelectedProfession(match);
         } else {
-          setSelectedProfession(resolved.prospeccaoCategory || activeEnvProfile.profession);
+          setSelectedProfession(resolved.professionTitle || activeEnvProfile.profession);
         }
       }
     };
@@ -472,7 +476,11 @@ export const ProspeccaoView: React.FC = () => {
     const companyToTarget = explicitCompany || (!isCustomTextNotEmpty && selectedOpp ? selectedOpp.name : undefined);
 
     try {
-      const resolvedUserProf = resolveProfessionConfig(userProfession, userSpecialty);
+      const resolvedUserProf = resolveProfessionConfig(
+        userProfession,
+        userSpecialty,
+        activeProfile.clientRegistrationModeOverride
+      );
       const phrases = await AiConversationalService.generateProspectingPhrases({
         profession: selectedProfession,
         area: selectedProfession === 'Todas as Profissões' ? 'Geral' : selectedProfession,
@@ -486,6 +494,12 @@ export const ProspeccaoView: React.FC = () => {
         aiProfile: resolvedUserProf.aiProfile,
       });
       setGeneratedPhrases(phrases);
+      AppStorage.recordProgressEvent(AppStorage.getActiveScopeFromStorage(), {
+        module: 'prospeccao',
+        actionType: 'generate_phrases',
+        contextTag: 'prospectar',
+        summary: 'Abordagens comerciais geradas na Prospecção',
+      });
     } catch (err) {
       if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV) {
         console.error('Erro ao gerar frases:', err);

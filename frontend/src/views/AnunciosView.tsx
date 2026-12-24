@@ -32,7 +32,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
   const currentProfession = profile.profession || (scope === 'CORPORATE' ? 'Minha Empresa' : 'Meu Trabalho');
 
   const getTailoredAdTemplate = (prof: string) => {
-    const resolved = resolveProfessionConfig(prof, profile.segment);
+    const resolved = resolveProfessionConfig(prof, profile.segment, profile.clientRegistrationModeOverride);
     return resolved.adTemplate;
   };
 

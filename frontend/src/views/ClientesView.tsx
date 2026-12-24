@@ -29,7 +29,11 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
   const [profileTick, setProfileTick] = useState(0);
 
   const activeProfile = AppStorage.getProfile(context.type);
-  const resolvedProfession = resolveProfessionConfig(activeProfile.profession, activeProfile.segment);
+  const resolvedProfession = resolveProfessionConfig(
+    activeProfile.profession,
+    activeProfile.segment,
+    activeProfile.clientRegistrationModeOverride
+  );
   const isFullRegistrationMode = resolvedProfession.clientRegistrationMode === 'full';
   void profileTick;
 

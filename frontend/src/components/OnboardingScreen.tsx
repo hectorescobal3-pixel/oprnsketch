@@ -8,7 +8,9 @@ import {
   FALLBACK_FREE_PROFESSION_AREAS,
   normalizeProfessionText,
   resolveProfessionConfig,
+  sanitizeCustomProfessionText,
   ProfessionConfig,
+  ClientRegistrationMode,
 } from '../config/professionsConfig';
 
 interface OnboardingScreenProps {
@@ -37,6 +39,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
   const [professionInput, setProfessionInput] = useState('');
   const [selectedProfession, setSelectedProfession] = useState('');
   const [areaInput, setAreaInput] = useState('');
+  const [modeOverride, setModeOverride] = useState<ClientRegistrationMode | null>(null);
   const [isInputFocused, setIsInputFocused] = useState(false);
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -63,10 +66,11 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
     });
   }, [professionInput]);
 
-  const currentCatalogMatch = useMemo(() => {
-    const resolved = resolveProfessionConfig(selectedProfession || professionInput);
-    return resolved.config;
-  }, [selectedProfession, professionInput]);
+  const resolvedPreview = useMemo(() => {
+    return resolveProfessionConfig(selectedProfession || professionInput, areaInput, modeOverride);
+  }, [selectedProfession, professionInput, areaInput, modeOverride]);
+
+  const currentCatalogMatch = resolvedPreview.config;
 
   const availableAreas = useMemo(() => {
     return currentCatalogMatch?.areas || FALLBACK_FREE_PROFESSION_AREAS;
@@ -76,12 +80,14 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
     setProfessionInput(title);
     setSelectedProfession(title);
     setAreaInput('');
+    setModeOverride(null);
   };
 
   const handleContinueToStep2 = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    const chosen = (professionInput || selectedProfession).trim();
+    const chosen = sanitizeCustomProfessionText(professionInput || selectedProfession, 100);
     if (!chosen) return;
+    setProfessionInput(chosen);
     setSelectedProfession(chosen);
     setStep(2);
   };
@@ -89,13 +95,13 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
   const handleFinish = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (isSubmitting) return;
-    const finalProfession = (selectedProfession || professionInput).trim();
-    const finalArea = areaInput.trim() || availableAreas[0] || 'Geral';
+    const finalProfession = sanitizeCustomProfessionText(selectedProfession || professionInput, 100);
+    const finalArea = sanitizeCustomProfessionText(areaInput, 120) || availableAreas[0] || finalProfession;
     if (!finalProfession || !finalArea) return;
 
     setIsSubmitting(true);
     try {
-      AppStorage.completeOnboarding(context.type, finalProfession, finalArea);
+      AppStorage.completeOnboarding(context.type, finalProfession, finalArea, modeOverride);
 
       const authUid = getFirebaseAuthClient()?.currentUser?.uid;
       if (authUid) {
@@ -265,10 +271,12 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                 id="profession-input"
                 ref={professionInputRef}
                 type="text"
+                maxLength={100}
                 value={professionInput}
                 onChange={(e) => {
-                  setProfessionInput(e.target.value);
-                  setSelectedProfession(e.target.value);
+                  const val = e.target.value.slice(0, 100);
+                  setProfessionInput(val);
+                  setSelectedProfession(val);
                 }}
                 onFocus={() => setIsInputFocused(true)}
                 onBlur={() => setIsInputFocused(false)}
@@ -324,15 +332,43 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
             >
               <div
                 style={{
-                  fontSize: '11px',
-                  textTransform: 'uppercase',
-                  letterSpacing: '0.06em',
-                  fontWeight: 600,
-                  color: '#8A96A3',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
                   padding: '6px 10px',
                 }}
               >
-                Catálogo de Profissões ({filteredProfessions.length})
+                <span
+                  style={{
+                    fontSize: '11px',
+                    textTransform: 'uppercase',
+                    letterSpacing: '0.06em',
+                    fontWeight: 600,
+                    color: '#8A96A3',
+                  }}
+                >
+                  Catálogo de Profissões ({filteredProfessions.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfessionInput('');
+                    setSelectedProfession('');
+                    setModeOverride(null);
+                    professionInputRef.current?.focus();
+                  }}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    color: '#7DD3FC',
+                    fontSize: '11.5px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    padding: 0,
+                  }}
+                >
+                  ✏️ Outra profissão (digitar manualmente)
+                </button>
               </div>
 
               {filteredProfessions.length === 0 ? (
@@ -497,8 +533,9 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                 id="area-input"
                 ref={areaInputRef}
                 type="text"
+                maxLength={120}
                 value={areaInput}
-                onChange={(e) => setAreaInput(e.target.value)}
+                onChange={(e) => setAreaInput(e.target.value.slice(0, 120))}
                 onFocus={() => setIsInputFocused(true)}
                 onBlur={() => setIsInputFocused(false)}
                 placeholder="Selecione uma pílula abaixo ou digite sua área específica..."
@@ -581,7 +618,70 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                     </button>
                   );
                 })}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAreaInput('');
+                    areaInputRef.current?.focus();
+                  }}
+                  style={{
+                    padding: '8px 14px',
+                    borderRadius: '999px',
+                    fontSize: '13px',
+                    fontWeight: 600,
+                    backgroundColor: 'transparent',
+                    color: '#7DD3FC',
+                    border: '1px dashed #38BDF8',
+                    cursor: 'pointer',
+                  }}
+                >
+                  ✏️ Outro subnicho (digitar manualmente)
+                </button>
               </div>
+            </div>
+
+            <div
+              style={{
+                marginBottom: '18px',
+                padding: '10px 14px',
+                borderRadius: '10px',
+                backgroundColor: '#16191E',
+                border: '1px solid #272C34',
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '8px',
+                fontSize: '12px',
+                color: '#94A3B8',
+              }}
+            >
+              <span>
+                Cadastro de clientes detectado:{' '}
+                <strong style={{ color: resolvedPreview.clientRegistrationMode === 'full' ? '#93C5FD' : '#6EE7B7' }}>
+                  {resolvedPreview.clientRegistrationMode === 'full' ? 'Ficha Completa' : 'Ficha Rápida'}
+                </strong>{' '}
+                ({resolvedPreview.isModeOverridden ? 'manual' : 'automático'})
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const nextMode: ClientRegistrationMode =
+                    resolvedPreview.clientRegistrationMode === 'full' ? 'rapid' : 'full';
+                  setModeOverride(nextMode === resolvedPreview.detectedClientRegistrationMode ? null : nextMode);
+                }}
+                style={{
+                  background: 'none',
+                  border: '1px solid #334155',
+                  borderRadius: '6px',
+                  color: '#E2E8F0',
+                  fontSize: '11.5px',
+                  padding: '3px 9px',
+                  cursor: 'pointer',
+                }}
+              >
+                Alternar para {resolvedPreview.clientRegistrationMode === 'full' ? 'Ficha Rápida' : 'Ficha Completa'}
+              </button>
             </div>
 
             <button
