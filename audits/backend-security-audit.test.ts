@@ -693,7 +693,7 @@ describe('SUÍTE MESTRE UNIFICADA: Auditoria e Blindagem de Cibersegurança do B
         const validBody = JSON.stringify({
           reference_id: `${USER_A_ID}:pro_lifetime:chk-valid-1`,
           status: 'PAID',
-          charges: [{ status: 'PAID', amount: { value: 11999 } }],
+          charges: [{ status: 'PAID', amount: { value: 11990 } }],
           customer: { email: 'comprador@escorp.systems', name: 'Comprador' },
         });
         const validSig = crypto

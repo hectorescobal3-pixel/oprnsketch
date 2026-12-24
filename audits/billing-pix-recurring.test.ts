@@ -20,9 +20,17 @@ describe('Assinatura Mensal PIX Avulso 30 Dias e Régua de Cobrança', () => {
     process.env = { ...originalEnv };
   });
 
-  it('rejeita CREDIT_CARD para essential_monthly (exclusivo PIX avulso de 30 dias)', async () => {
+  it('aplica tabela oficial server-side por método de pagamento (PIX vs Cartão)', async () => {
     const service = new PagBankBillingService();
-    const res = await service.createCheckout({
+    const resMonthlyPix = await service.createCheckout({
+      uid: 'user-monthly-1',
+      plan: 'essential_monthly',
+      customerEmail: 'mensal@escorp.systems',
+      customerName: 'Assinante Mensal',
+      customerTaxId: '52998224725',
+      paymentMethod: 'PIX',
+    });
+    const resMonthlyCard = await service.createCheckout({
       uid: 'user-monthly-1',
       plan: 'essential_monthly',
       customerEmail: 'mensal@escorp.systems',
@@ -31,9 +39,29 @@ describe('Assinatura Mensal PIX Avulso 30 Dias e Régua de Cobrança', () => {
       paymentMethod: 'CREDIT_CARD',
       encryptedCard: 'enc-dummy',
     });
+    const resLifetimePix = await service.createCheckout({
+      uid: 'user-life-1',
+      plan: 'pro_lifetime',
+      customerEmail: 'life@escorp.systems',
+      customerName: 'Cliente Vitalício',
+      customerTaxId: '52998224725',
+      paymentMethod: 'PIX',
+    });
+    const resLifetimeCard = await service.createCheckout({
+      uid: 'user-life-1',
+      plan: 'pro_lifetime',
+      customerEmail: 'life@escorp.systems',
+      customerName: 'Cliente Vitalício',
+      customerTaxId: '52998224725',
+      paymentMethod: 'CREDIT_CARD',
+      encryptedCard: 'enc-dummy',
+      installments: 3,
+    });
 
-    expect(res.mode).toBe('pagbank_api_error');
-    expect(res.message).toMatch(/exclusivamente via PIX/i);
+    expect(resMonthlyPix.amountCents).toBe(3990);
+    expect(resMonthlyCard.amountCents).toBe(4290);
+    expect(resLifetimePix.amountCents).toBe(11990);
+    expect(resLifetimeCard.amountCents).toBe(12990);
   });
 
   it('aprovação de PIX via webhook libera essential_monthly imediatamente, grava renovação para +30 dias e envia e-mail com ferramentas liberadas', async () => {
@@ -58,7 +86,7 @@ describe('Assinatura Mensal PIX Avulso 30 Dias e Régua de Cobrança', () => {
     const webhookBody = JSON.stringify({
       reference_id: 'uid_monthly_pix_1:essential_monthly:chk_pix_30d',
       status: 'PAID',
-      charges: [{ status: 'PAID', amount: { value: 3999 } }],
+      charges: [{ status: 'PAID', amount: { value: 3990 } }],
       customer: { email: 'cliente.pix@escorp.systems', name: 'Cliente PIX' },
     });
     const sig = crypto

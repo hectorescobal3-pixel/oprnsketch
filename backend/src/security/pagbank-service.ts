@@ -138,6 +138,7 @@ export const PAGBANK_PLAN_CATALOG: Record<
     name: string;
     description: string;
     amountCents: number;
+    cardAmountCents: number;
     billingCycle: 'MONTHLY' | 'ONE_TIME';
   }
 > = {
@@ -145,14 +146,16 @@ export const PAGBANK_PLAN_CATALOG: Record<
     id: 'essential_monthly',
     name: 'opensketch Plano Essencial (Mensal)',
     description: 'Desbloqueia 100% do ambiente Meu Trabalho incluindo Prospecção B2B e Biblioteca & Playbooks.',
-    amountCents: 3999,
+    amountCents: 3990,
+    cardAmountCents: 4290,
     billingCycle: 'MONTHLY',
   },
   pro_lifetime: {
     id: 'pro_lifetime',
     name: 'opensketch Plano Completo Vitalício',
     description: 'Desbloqueia Meu Trabalho + Minha Empresa + Centro de Inteligência Financeira & Margem + atualizações.',
-    amountCents: 11999,
+    amountCents: 11990,
+    cardAmountCents: 12990,
     billingCycle: 'ONE_TIME',
   },
 };
@@ -605,17 +608,12 @@ export class PagBankBillingService {
       };
     }
     const paymentMethod = params.paymentMethod === 'CREDIT_CARD' ? 'CREDIT_CARD' : 'PIX';
-    if (planSpec.id === 'essential_monthly' && paymentMethod === 'CREDIT_CARD') {
-      return {
-        mode: 'pagbank_api_error' as const,
-        checkoutId,
-        referenceId: '',
-        plan: planSpec.id,
-        amountCents: planSpec.amountCents,
-        checkoutUrl: null,
-        message: 'O Plano Essencial Mensal opera exclusivamente via PIX avulso de 30 dias.',
-      };
-    }
+    const effectiveAmountCents =
+      paymentMethod === 'CREDIT_CARD' ? planSpec.cardAmountCents : planSpec.amountCents;
+    const effectiveInstallments =
+      planSpec.id === 'essential_monthly'
+        ? 1
+        : Math.max(1, Math.min(3, Number(params.installments) || 1));
     const isAnonymous = !params.uid || params.uid === 'anon' || params.uid === 'guest';
     const refOwner = isAnonymous ? 'anon' : params.uid;
     const referenceId = `${refOwner}:${planSpec.id}:${checkoutId}`;
@@ -670,7 +668,7 @@ export class PagBankBillingService {
         checkoutId,
         referenceId,
         plan: planSpec.id,
-        amountCents: planSpec.amountCents,
+        amountCents: effectiveAmountCents,
         checkoutUrl: null,
         message: 'CPF ou CNPJ inválido para o PagBank. Verifique os dígitos informados e tente novamente.',
       };
@@ -709,7 +707,7 @@ export class PagBankBillingService {
         checkoutId,
         referenceId,
         plan: planSpec.id,
-        amountCents: planSpec.amountCents,
+        amountCents: effectiveAmountCents,
         checkoutUrl: null,
         message: 'Cartão criptografado (encryptedCard) é obrigatório para pagamento com Cartão de Crédito.',
       };
@@ -730,7 +728,7 @@ export class PagBankBillingService {
               reference_id: planSpec.id,
               name: planSpec.name,
               quantity: 1,
-              unit_amount: planSpec.amountCents,
+              unit_amount: effectiveAmountCents,
             },
           ],
           notification_urls: [notificationUrl],
@@ -742,12 +740,12 @@ export class PagBankBillingService {
               reference_id: `chg_${checkoutId}`,
               description: planSpec.name,
               amount: {
-                value: planSpec.amountCents,
+                value: effectiveAmountCents,
                 currency: 'BRL',
               },
               payment_method: {
                 type: 'CREDIT_CARD',
-                installments: Math.max(1, Math.min(12, Number(params.installments) || 1)),
+                installments: effectiveInstallments,
                 capture: true,
                 card: {
                   encrypted: params.encryptedCard!.trim(),
@@ -765,7 +763,7 @@ export class PagBankBillingService {
               reference_id: `chg_${checkoutId}`,
               description: planSpec.name,
               amount: {
-                value: planSpec.amountCents,
+                value: effectiveAmountCents,
                 currency: 'BRL',
               },
               payment_method: {
@@ -899,7 +897,7 @@ export class PagBankBillingService {
               ...(updatedUserPlan ? { userPlan: updatedUserPlan } : {}),
               referenceId,
               plan: planSpec.id,
-              amountCents: planSpec.amountCents,
+              amountCents: effectiveAmountCents,
               checkoutUrl: null,
             };
           }
@@ -952,7 +950,7 @@ export class PagBankBillingService {
               checkoutId,
               referenceId,
               plan: planSpec.id,
-              amountCents: planSpec.amountCents,
+              amountCents: effectiveAmountCents,
               checkoutUrl: null,
               message: 'O PagBank não retornou o código PIX para este pedido. Tente novamente em instantes.',
             };
@@ -965,7 +963,7 @@ export class PagBankBillingService {
             chargeId: firstCharge?.id || null,
             referenceId,
             plan: planSpec.id,
-            amountCents: planSpec.amountCents,
+            amountCents: effectiveAmountCents,
             checkoutUrl: null,
             pixCopyPaste,
             pixQrCodeUrl: resolvedQrUrl,
@@ -994,12 +992,12 @@ export class PagBankBillingService {
               String(em?.parameter_name || '').toLowerCase() === 'customer.tax_id' ||
               String(em?.description || '').toLowerCase().includes('tax_id')
           );
-          return {
+            return {
             mode: 'pagbank_api_error' as const,
             checkoutId,
             referenceId,
             plan: planSpec.id,
-            amountCents: planSpec.amountCents,
+            amountCents: effectiveAmountCents,
             checkoutUrl: null,
             message: hasTaxIdError
               ? 'CPF ou CNPJ inválido para o PagBank. Verifique os dígitos informados e tente novamente.'
@@ -1013,7 +1011,7 @@ export class PagBankBillingService {
           checkoutId,
           referenceId,
           plan: planSpec.id,
-          amountCents: planSpec.amountCents,
+          amountCents: effectiveAmountCents,
           checkoutUrl: null,
           message: 'Falha de comunicação ou tempo esgotado ao conectar com o PagBank. Tente novamente em instantes.',
         };
@@ -1025,7 +1023,7 @@ export class PagBankBillingService {
       checkoutId,
       referenceId,
       plan: planSpec.id,
-      amountCents: planSpec.amountCents,
+      amountCents: effectiveAmountCents,
       checkoutUrl: null,
       message: 'Pedido preparado no servidor. Configure PAGBANK_TOKEN para gerar o PIX no PagBank.',
     };

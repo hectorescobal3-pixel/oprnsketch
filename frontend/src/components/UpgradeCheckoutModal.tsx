@@ -514,9 +514,9 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
               onChange={(e) => setInstallments(Number(e.target.value) || 1)}
               style={{ padding: '9px 11px', borderRadius: '8px', border: '1px solid #2A2F38', backgroundColor: '#11151C', color: '#F8FAFC', fontSize: '13px' }}
             >
-              <option value={1}>1x sem juros</option>
-              <option value={2}>2x</option>
-              <option value={3}>3x</option>
+              <option value={1}>1x de R$ 129,90 sem juros (Vitalício)</option>
+              <option value={2}>2x de R$ 64,95 sem juros (Vitalício)</option>
+              <option value={3}>3x de R$ 43,30 sem juros (Vitalício)</option>
             </select>
           </div>
         )}
@@ -539,15 +539,49 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
               flexDirection: 'column',
             }}
           >
-            <div style={{ fontSize: '11px', fontWeight: 700, color: '#94A3B8', textTransform: 'uppercase', marginBottom: '6px' }}>
-              {paymentMethod === 'CREDIT_CARD'
-                ? 'Plano Essencial • Assinatura 30 Dias • Cartão'
-                : 'Plano Essencial • PIX Avulso 30 Dias'}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
+              <div style={{ fontSize: '11px', fontWeight: 700, color: '#94A3B8', textTransform: 'uppercase' }}>
+                {paymentMethod === 'CREDIT_CARD'
+                  ? 'Plano Essencial • Assinatura 30 Dias • Cartão'
+                  : 'Plano Essencial • PIX Avulso 30 Dias'}
+              </div>
+              {paymentMethod === 'PIX' && (
+                <span
+                  style={{
+                    fontSize: '10.5px',
+                    fontWeight: 700,
+                    color: '#34D399',
+                    backgroundColor: 'rgba(16, 185, 129, 0.14)',
+                    border: '1px solid rgba(16, 185, 129, 0.35)',
+                    borderRadius: '999px',
+                    padding: '2px 8px',
+                  }}
+                >
+                  Economia no PIX
+                </span>
+              )}
             </div>
-            <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px', marginBottom: '10px' }}>
-              <span style={{ fontSize: '30px', fontWeight: 800, color: '#F8FAFC' }}>R$ 39,99</span>
-              <span style={{ fontSize: '13px', color: '#94A3B8' }}>/30 dias</span>
-            </div>
+            {paymentMethod === 'PIX' ? (
+              <div style={{ marginBottom: '10px' }}>
+                <div style={{ fontSize: '12.5px', color: '#64748B', textDecoration: 'line-through' }}>
+                  de R$ 42,90
+                </div>
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px' }}>
+                  <span style={{ fontSize: '30px', fontWeight: 800, color: '#F8FAFC' }}>R$ 39,90</span>
+                  <span style={{ fontSize: '13px', color: '#94A3B8' }}>/30 dias no PIX</span>
+                </div>
+              </div>
+            ) : (
+              <div style={{ marginBottom: '10px' }}>
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px' }}>
+                  <span style={{ fontSize: '30px', fontWeight: 800, color: '#F8FAFC' }}>R$ 42,90</span>
+                  <span style={{ fontSize: '13px', color: '#94A3B8' }}>1x no cartão</span>
+                </div>
+                <div style={{ fontSize: '12px', color: '#34D399', marginTop: '3px' }}>
+                  No PIX à vista: R$ 39,90 (economize R$ 3,00)
+                </div>
+              </div>
+            )}
             <p style={{ margin: '0 0 14px 0', fontSize: '13px', color: '#94A3B8', lineHeight: 1.5 }}>
               Destrava 100% do ambiente <strong style={{ color: '#F8FAFC' }}>Meu Trabalho</strong>{' '}
               {paymentMethod === 'CREDIT_CARD' ? 'no cartão de crédito (1x)' : 'via PIX avulso'}, incluindo os 2 módulos extras:
@@ -576,19 +610,27 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
             >
               {currentPlan === 'essential_monthly'
                 ? paymentMethod === 'CREDIT_CARD'
-                  ? 'Renovar +30 dias no Cartão (R$ 39,99)'
-                  : 'Renovar por +30 dias via PIX (R$ 39,99)'
+                  ? 'Renovar +30 dias no Cartão (R$ 42,90)'
+                  : 'Renovar por +30 dias via PIX (R$ 39,90)'
                 : loadingPlan === 'essential_monthly'
                 ? paymentMethod === 'CREDIT_CARD'
                   ? 'Processando Cartão...'
                   : 'Gerando PIX PagBank...'
                 : paymentMethod === 'CREDIT_CARD'
-                ? 'Pagar Plano Essencial no Cartão (R$ 39,99)'
-                : 'Pagar Plano Essencial via PIX (R$ 39,99)'}
+                ? 'Pagar Plano Essencial no Cartão (R$ 42,90)'
+                : 'Pagar Plano Essencial via PIX (R$ 39,90)'}
             </button>
           </div>
 
           {/* Plano Completo Vitalício */}
+          {(() => {
+            const lifetimeInstallmentLabel =
+              installments === 3
+                ? '3x de R$ 43,30'
+                : installments === 2
+                ? '2x de R$ 64,95'
+                : '1x de R$ 129,90';
+            return (
           <div
             style={{
               backgroundColor: '#090B0E',
@@ -600,15 +642,51 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
               boxShadow: '0 0 28px rgba(74, 114, 150, 0.22)',
             }}
           >
-            <div style={{ fontSize: '11px', fontWeight: 700, color: '#4A7296', textTransform: 'uppercase', marginBottom: '6px' }}>
-              {paymentMethod === 'CREDIT_CARD'
-                ? `Plano Completo Vitalício • Cartão (${installments}x)`
-                : 'Plano Completo Vitalício • Pagamento Único PIX'}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
+              <div style={{ fontSize: '11px', fontWeight: 700, color: '#4A7296', textTransform: 'uppercase' }}>
+                {paymentMethod === 'CREDIT_CARD'
+                  ? `Plano Completo Vitalício • Cartão (${installments}x)`
+                  : 'Plano Completo Vitalício • Pagamento Único PIX'}
+              </div>
+              {paymentMethod === 'PIX' && (
+                <span
+                  style={{
+                    fontSize: '10.5px',
+                    fontWeight: 700,
+                    color: '#34D399',
+                    backgroundColor: 'rgba(16, 185, 129, 0.14)',
+                    border: '1px solid rgba(16, 185, 129, 0.35)',
+                    borderRadius: '999px',
+                    padding: '2px 8px',
+                  }}
+                >
+                  Economia no PIX
+                </span>
+              )}
             </div>
-            <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px', marginBottom: '10px' }}>
-              <span style={{ fontSize: '30px', fontWeight: 800, color: '#F8FAFC' }}>R$ 119,99</span>
-              <span style={{ fontSize: '13px', color: '#94A3B8' }}>único</span>
-            </div>
+            {paymentMethod === 'PIX' ? (
+              <div style={{ marginBottom: '10px' }}>
+                <div style={{ fontSize: '12.5px', color: '#64748B', textDecoration: 'line-through' }}>
+                  de R$ 129,90
+                </div>
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px' }}>
+                  <span style={{ fontSize: '30px', fontWeight: 800, color: '#F8FAFC' }}>R$ 119,90</span>
+                  <span style={{ fontSize: '13px', color: '#94A3B8' }}>único no PIX</span>
+                </div>
+              </div>
+            ) : (
+              <div style={{ marginBottom: '10px' }}>
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px', flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: '26px', fontWeight: 800, color: '#F8FAFC' }}>{lifetimeInstallmentLabel}</span>
+                  {installments > 1 && (
+                    <span style={{ fontSize: '12.5px', color: '#94A3B8' }}>(R$ 129,90 total)</span>
+                  )}
+                </div>
+                <div style={{ fontSize: '12px', color: '#34D399', marginTop: '3px' }}>
+                  No PIX à vista: R$ 119,90 (economize R$ 10,00)
+                </div>
+              </div>
+            )}
             <p style={{ margin: '0 0 14px 0', fontSize: '13px', color: '#94A3B8', lineHeight: 1.5 }}>
               Libera tudo sem mensalidade: <strong style={{ color: '#F8FAFC' }}>Meu Trabalho completo + Minha Empresa completo</strong>.
             </p>
@@ -642,10 +720,12 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
                   ? 'Processando Cartão...'
                   : 'Gerando PIX PagBank...'
                 : paymentMethod === 'CREDIT_CARD'
-                ? `Pagar Vitalício no Cartão (${installments}x • R$ 119,99)`
-                : 'Pagar Vitalício via PIX (R$ 119,99)'}
+                ? `Pagar Vitalício no Cartão (${lifetimeInstallmentLabel})`
+                : 'Pagar Vitalício via PIX (R$ 119,90)'}
             </button>
           </div>
+            );
+          })()}
         </div>
       </div>
 
