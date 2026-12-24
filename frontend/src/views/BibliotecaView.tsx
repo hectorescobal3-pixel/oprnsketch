@@ -6,7 +6,7 @@ import { AiConversationalService } from '../services/ai-conversational-service';
 import { SubscriptionPlan } from '../services/user-plan-service';
 import { useToast } from '../hooks/useToast';
 import { compressRasterImageDataUrl } from '../security/document-upload-validator';
-import { getDynamicPlaybooksForProfile } from '../config/playbooksConfig';
+import { getDynamicPlaybooksForProfile, PlaybookItem } from '../config/playbooksConfig';
 import { sanitizeCustomProfessionText } from '../config/professionsConfig';
 
 interface BibliotecaViewProps {
@@ -40,6 +40,8 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
   // Playbooks Comerciais & IA State
   const [playbookTopic, setPlaybookTopic] = useState('');
   const [generatedPlaybook, setGeneratedPlaybook] = useState<string | null>(null);
+  const [customPlaybookCards, setCustomPlaybookCards] = useState<PlaybookItem[] | null>(null);
+  const [activeScenarioLabel, setActiveScenarioLabel] = useState<string | null>(null);
   const [playbookError, setPlaybookError] = useState<string | null>(null);
   const [isGeneratingPlaybook, setIsGeneratingPlaybook] = useState(false);
   const [profileTick, setProfileTick] = useState(0);
@@ -53,6 +55,8 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
     () => getDynamicPlaybooksForProfile(activeProfile.profession, activeProfile.segment),
     [activeProfile.profession, activeProfile.segment]
   );
+
+  const displayedPlaybooks = customPlaybookCards || dynamicPlaybooks.playbooks;
 
   const handleGeneratePlaybook = async () => {
     const topic = sanitizePlainText(playbookTopic).trim().slice(0, 500);
@@ -73,6 +77,8 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
         setPlaybookError(result.error);
         return;
       }
+      setCustomPlaybookCards(result.cards);
+      setActiveScenarioLabel(topic.length > 48 ? `${topic.slice(0, 48)}...` : topic);
       setGeneratedPlaybook(result.text);
       AppStorage.recordProgressEvent(context.type, {
         module: 'biblioteca',
@@ -89,6 +95,10 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
 
   useEffect(() => {
     setDocuments(AppStorage.getDocuments(context.type));
+    setCustomPlaybookCards(null);
+    setActiveScenarioLabel(null);
+    setGeneratedPlaybook(null);
+    setPlaybookError(null);
     setProfileTick((t) => t + 1);
     const onCloudSynced = () => {
       setDocuments(AppStorage.getDocuments(context.type));
@@ -966,23 +976,50 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
               Copie roteiros adaptados ao seu segmento ou peça à Lana • Vendas um novo script personalizado.
             </p>
           </div>
-          <span
-            style={{
-              fontSize: '11.5px',
-              fontWeight: 600,
-              color: '#93C5FD',
-              backgroundColor: '#121417',
-              border: '1px solid #2C4863',
-              borderRadius: '999px',
-              padding: '4px 10px',
-            }}
-          >
-            Adaptado para: {dynamicPlaybooks.profileDisplay}
-          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <span
+              style={{
+                fontSize: '11.5px',
+                fontWeight: 600,
+                color: activeScenarioLabel ? '#6EE7B7' : '#93C5FD',
+                backgroundColor: '#121417',
+                border: `1px solid ${activeScenarioLabel ? '#059669' : '#2C4863'}`,
+                borderRadius: '999px',
+                padding: '4px 10px',
+              }}
+            >
+              {activeScenarioLabel
+                ? `Cenário ativo: ${activeScenarioLabel}`
+                : `Adaptado para: ${dynamicPlaybooks.profileDisplay}`}
+            </span>
+            {customPlaybookCards && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCustomPlaybookCards(null);
+                  setActiveScenarioLabel(null);
+                  setGeneratedPlaybook(null);
+                  setPlaybookError(null);
+                }}
+                style={{
+                  background: 'none',
+                  border: '1px solid #334155',
+                  borderRadius: '999px',
+                  color: '#94A3B8',
+                  fontSize: '11px',
+                  fontWeight: 600,
+                  padding: '4px 10px',
+                  cursor: 'pointer',
+                }}
+              >
+                Voltar ao padrão
+              </button>
+            )}
+          </div>
         </div>
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 250px), 1fr))', gap: '12px', marginBottom: '18px' }}>
-          {dynamicPlaybooks.playbooks.map((pb) => (
+          {displayedPlaybooks.map((pb) => (
             <div
               key={pb.id}
               style={{

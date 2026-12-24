@@ -1585,14 +1585,22 @@ Estou aqui para ajudar você na sua rotina em **${snapshot.profile.profession}**
 
   /**
    * Gerador dedicado de Playbook / Script Comercial Personalizado (Biblioteca & Playbooks).
-   * Não depende de clientes cadastrados e nunca aciona a trava de onboarding de "0 clientes" da Home.
+   * Entrega 3 variações curtas e estratégicas para WhatsApp (Quebra Direta, Valor/Oportunidade e Follow-up),
+   * sem depender de clientes cadastrados e sem acionar a trava de onboarding de "0 clientes" da Home.
    */
   public static async generateCustomPlaybookScript(params: {
     topic: string;
     scope: 'PERSONAL' | 'CORPORATE';
     profession?: string;
     segment?: string;
-  }): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+  }): Promise<
+    | {
+        ok: true;
+        text: string;
+        cards: Array<{ id: string; title: string; agent: string; text: string }>;
+      }
+    | { ok: false; error: string }
+  > {
     const neutralizeSanitizerPunctuation = (raw: string, maxLen: number): string =>
       String(raw || '')
         .replace(/;/g, ',')
@@ -1615,15 +1623,126 @@ Estou aqui para ajudar você na sua rotina em **${snapshot.profile.profession}**
         .replace(/^["“]|["”]$/g, '')
         .trim();
 
+    const buildFallbackCards = (): Array<{ id: string; title: string; agent: string; text: string }> => {
+      const norm = `${cleanTopic} ${cleanProf} ${cleanSeg}`
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+
+      const isThinkObjection =
+        norm.includes('pensar') ||
+        norm.includes('ver depois') ||
+        norm.includes('decidir') ||
+        norm.includes('indecis') ||
+        norm.includes('duvida');
+      const isPriceObjection =
+        norm.includes('preco') ||
+        norm.includes('caro') ||
+        norm.includes('desconto') ||
+        norm.includes('valor') ||
+        norm.includes('caucao');
+      const isRental =
+        norm.includes('alug') ||
+        norm.includes('locac') ||
+        norm.includes('casa') ||
+        norm.includes('imovel') ||
+        norm.includes('apartamento') ||
+        norm.includes('inquilin');
+
+      if (isThinkObjection) {
+        return [
+          {
+            id: 'pb-ai-1',
+            title: 'Quebra Direta da Objeção',
+            agent: 'Lana • Vendas',
+            text: isRental
+              ? `Faz total sentido avaliar com calma. Só para eu te ajudar de verdade: o que ainda ficou em aberto para você decidir — algum detalhe do imóvel, o valor ou a garantia? Se me disser agora, já resolvo esse ponto com você.`
+              : `Faz total sentido avaliar com calma. Só para eu te ajudar com transparência: o que ainda está travando sua decisão hoje — o escopo, o prazo ou o investimento? Me diga esse ponto que ajustamos juntos agora.`,
+          },
+          {
+            id: 'pb-ai-2',
+            title: 'Valor & Oportunidade Sem Baixar Preço',
+            agent: 'Lana • Vendas + Mike',
+            text: isRental
+              ? `Sem pressa, mas já temos outras visitas agendadas para esse imóvel esta semana. Como você gostou da opção, consigo segurar a prioridade da sua análise até amanhã ao meio-dia mantendo todas as condições. Quer garantir essa reserva?`
+              : `Sem pressão, mas nossa agenda de atendimento em ${contextLabel} está quase fechada para esta semana. Mantendo o valor cheio, consigo priorizar sua vaga e facilitar a entrada se confirmarmos até amanhã. Faz sentido para você?`,
+          },
+          {
+            id: 'pb-ai-3',
+            title: 'Follow-up Curto de Retomada',
+            agent: 'Lana • Vendas',
+            text: `Oi! Passando rapidinho sobre o que conversamos (${cleanTopic}). Ficou alguma dúvida que eu possa esclarecer em 2 minutos para você bater o martelo com segurança?`,
+          },
+        ];
+      }
+
+      if (isPriceObjection) {
+        return [
+          {
+            id: 'pb-ai-1',
+            title: 'Quebra Direta da Objeção',
+            agent: 'Lana • Vendas',
+            text: `Entendo sua cautela com o investimento. Quando você compara o valor, o ponto principal é o total fechado ou o valor da entrada agora? Me falando isso, desenho a melhor condição sem perder qualidade.`,
+          },
+          {
+            id: 'pb-ai-2',
+            title: 'Valor & Oportunidade Sem Baixar Preço',
+            agent: 'Lana • Vendas + Mike',
+            text: isRental
+              ? `O valor mensal já está alinhado ao padrão da região, por isso não conseguimos baixar o aluguel. Em compensação, posso verificar uma condição facilitada na entrada ou garantia para você fechar ainda esta semana. Avançamos assim?`
+              : `Nosso preço em ${contextLabel} já inclui acompanhamento completo e garantia real de resultado. Em vez de cortar qualidade para dar desconto, consigo facilitar o parcelamento se fecharmos hoje. Qual formato fica leve para você?`,
+          },
+          {
+            id: 'pb-ai-3',
+            title: 'Follow-up Curto de Retomada',
+            agent: 'Lana • Vendas',
+            text: `Oi! Conseguiu avaliar a condição que montei para você sobre "${cleanTopic}"? Se fizer sentido, já deixo tudo pronto para começarmos ainda esta semana.`,
+          },
+        ];
+      }
+
+      return [
+        {
+          id: 'pb-ai-1',
+          title: 'Quebra Direta da Objeção',
+          agent: 'Lana • Vendas',
+          text: `Entendo perfeitamente esse ponto sobre "${cleanTopic}". Para eu te direcionar da melhor forma: o que precisa estar resolvido hoje para você se sentir seguro(a) em avançar? Me fala que já alinhamos agora.`,
+        },
+        {
+          id: 'pb-ai-2',
+          title: 'Valor & Oportunidade Sem Baixar Preço',
+          agent: 'Lana • Vendas + Mike',
+          text: `Em ${contextLabel}, nosso foco é resolver exatamente esse cenário com segurança e sem surpresas depois. Consigo segurar a prioridade de atendimento para esta semana se confirmarmos hoje. Quer que eu já reserve?`,
+        },
+        {
+          id: 'pb-ai-3',
+          title: 'Follow-up Curto de Retomada',
+          agent: 'Lana • Vendas',
+          text: `Oi! Passando rápido para retomar o que falamos sobre "${cleanTopic}". Prefere que eu te envie o próximo passo por aqui ou alinhamos em 3 minutos ainda hoje?`,
+        },
+      ];
+    };
+
     const snapshot = this.collectActiveWorkspaceSnapshot(params.scope);
     const prompt = [
-      `Lana, crie apenas um script comercial pronto para enviar no WhatsApp para o cenário abaixo.`,
-      `Segmento de atuação: ${contextLabel}.`,
-      `Cenário: ${cleanTopic}.`,
-      `Responda em português natural, direto e cordial. Entregue somente o texto da mensagem pronta para enviar, sem introduções, sem asteriscos de negrito, sem títulos e sem mencionar cadastro no sistema.`,
+      `Lana, crie exatamente 3 scripts curtos de WhatsApp para o cenário abaixo.`,
+      `Segmento: ${contextLabel}.`,
+      `Cenário exato do cliente: ${cleanTopic}.`,
+      `Regras obrigatórias:`,
+      `1. Ataque 100% a objeção real descrita no cenário sem inventar outros assuntos.`,
+      `2. Cada script deve ter de 2 a 4 linhas diretas (220 a 360 caracteres), tom assertivo e consultivo.`,
+      `3. Em cada script: valide em poucas palavras, faça uma pergunta estratégica para descobrir o que trava a decisão, gere senso de oportunidade sem parecer desesperado e feche com um próximo passo claro.`,
+      `4. Responda em português natural, sem asteriscos de negrito, sem ponto e vírgula e sem mencionar cadastro no sistema.`,
+      `Use exatamente este formato:`,
+      `[OPCAO 1]`,
+      `texto da Quebra Direta da Objeção`,
+      `[OPCAO 2]`,
+      `texto de Valor e Oportunidade sem Baixar Preço`,
+      `[OPCAO 3]`,
+      `texto de Follow-up Curto de Retomada`,
     ]
       .join('\n')
-      .slice(0, 1400);
+      .slice(0, 1450);
 
     try {
       const backendRes = (await this.callBackendAiProxy(prompt, snapshot, [])) as
@@ -1637,76 +1756,42 @@ Estou aqui para ajudar você na sua rotina em **${snapshot.profile.profession}**
         backendRes.text.trim().length > 15 &&
         !backendRes.text.toLowerCase().includes('não há nenhum cliente cadastrado')
       ) {
-        return { ok: true, text: cleanScriptOutput(backendRes.text) };
+        const rawText = backendRes.text;
+        const m1 = rawText.match(/\[OP[CÇ][AÃ]O\s*1\]\s*([\s\S]*?)(?=\[OP[CÇ][AÃ]O\s*2\]|$)/i);
+        const m2 = rawText.match(/\[OP[CÇ][AÃ]O\s*2\]\s*([\s\S]*?)(?=\[OP[CÇ][AÃ]O\s*3\]|$)/i);
+        const m3 = rawText.match(/\[OP[CÇ][AÃ]O\s*3\]\s*([\s\S]*?)$/i);
+
+        const opt1 = m1?.[1] ? cleanScriptOutput(m1[1]) : '';
+        const opt2 = m2?.[1] ? cleanScriptOutput(m2[1]) : '';
+        const opt3 = m3?.[1] ? cleanScriptOutput(m3[1]) : '';
+
+        if (opt1 && opt2 && opt3) {
+          const cards = [
+            { id: 'pb-ai-1', title: 'Quebra Direta da Objeção', agent: 'Lana • Vendas', text: opt1 },
+            { id: 'pb-ai-2', title: 'Valor & Oportunidade Sem Baixar Preço', agent: 'Lana • Vendas + Mike', text: opt2 },
+            { id: 'pb-ai-3', title: 'Follow-up Curto de Retomada', agent: 'Lana • Vendas', text: opt3 },
+          ];
+          return { ok: true, text: opt1, cards };
+        }
+
+        const singleClean = cleanScriptOutput(rawText);
+        const fallback = buildFallbackCards();
+        const cards = [
+          { id: 'pb-ai-1', title: 'Quebra Direta da Objeção', agent: 'Lana • Vendas', text: singleClean },
+          fallback[1],
+          fallback[2],
+        ];
+        return { ok: true, text: singleClean, cards };
       }
     } catch {
-      // Fallback dedicado de playbook abaixo
+      // Fallback dedicado abaixo
     }
 
-    const norm = `${cleanTopic} ${cleanProf} ${cleanSeg}`
-      .toLowerCase()
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '');
-
-    const isRental =
-      norm.includes('alug') ||
-      norm.includes('locac') ||
-      norm.includes('casa') ||
-      norm.includes('imovel') ||
-      norm.includes('apartamento') ||
-      norm.includes('inquilin');
-    const isTimingUndecided =
-      norm.includes('quando') ||
-      norm.includes('nao sabe') ||
-      norm.includes('depois') ||
-      norm.includes('pensar') ||
-      norm.includes('sem pressa') ||
-      norm.includes('data');
-    const isPriceObjection =
-      norm.includes('preco') ||
-      norm.includes('caro') ||
-      norm.includes('desconto') ||
-      norm.includes('valor') ||
-      norm.includes('caucao');
-
-    if (isRental && isTimingUndecided) {
-      return {
-        ok: true,
-        text: `Olá! Sem problema algum, entendo perfeitamente que você ainda esteja definindo a melhor data. Para te ajudar a se planejar com calma, você imagina mudar ainda neste mês ou mais para o próximo? Se quiser, já podemos agendar uma visita rápida sem compromisso para você conhecer o imóvel pessoalmente e, caso goste, alinhamos a data de entrada que ficar melhor para você.`,
-      };
-    }
-
-    if (isRental && isPriceObjection) {
-      return {
-        ok: true,
-        text: `Olá! Entendo sua preocupação com o valor. O aluguel já está bem alinhado ao padrão da região, mas podemos avaliar juntos uma condição facilitada na entrada ou na modalidade de garantia (caução ou seguro-fiança) para caber no seu planejamento. Quer que eu te passe as opções para fecharmos com tranquilidade?`,
-      };
-    }
-
-    if (isRental) {
-      return {
-        ok: true,
-        text: `Olá! Tudo bem? Sobre o que você comentou (${cleanTopic}), consigo te ajudar a resolver isso com facilidade. Se fizer sentido, podemos alinhar os detalhes agora ou agendar uma visita rápida para você conhecer o imóvel e decidirmos a melhor condição de locação para você.`,
-      };
-    }
-
-    if (isTimingUndecided) {
-      return {
-        ok: true,
-        text: `Olá! Entendo perfeitamente que você ainda esteja definindo o melhor momento para avançar em ${contextLabel}. Para eu te ajudar sem pressão: você prefere retomar essa conversa na próxima semana ou já quer deixar um orçamento ou horário pré-alinhado para quando decidir? Fico à disposição no seu tempo.`,
-      };
-    }
-
-    if (isPriceObjection) {
-      return {
-        ok: true,
-        text: `Olá! Entendo sua preocupação com o investimento em ${contextLabel}. Nosso valor já inclui atendimento dedicado e garantia completa de entrega. Em vez de reduzir a qualidade, consigo verificar uma condição facilitada de pagamento para ficar confortável para você começar. Faz sentido analisarmos essa opção?`,
-      };
-    }
-
+    const fallbackCards = buildFallbackCards();
     return {
       ok: true,
-      text: `Olá! Tudo bem? Pensando no que você comentou sobre "${cleanTopic}", preparei um caminho simples para resolvermos isso da melhor forma em ${contextLabel}. Se fizer sentido para você, posso te passar os detalhes agora ou agendarmos uma conversa rápida de 5 minutos para alinhar tudo. Como prefere seguir?`,
+      text: fallbackCards[0].text,
+      cards: fallbackCards,
     };
   }
 }
