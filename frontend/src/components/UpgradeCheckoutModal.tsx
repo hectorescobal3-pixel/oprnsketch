@@ -38,6 +38,7 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
   const [cardExpYear, setCardExpYear] = useState('');
   const [cardCvv, setCardCvv] = useState('');
   const [installments, setInstallments] = useState(1);
+  const [invalidFields, setInvalidFields] = useState<Record<string, boolean>>({});
 
   const formatCpfOrCnpj = (value: string): string => {
     const d = value.replace(/\D/g, '').slice(0, 14);
@@ -58,6 +59,7 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
     if (!isOpen) {
       setPixData(null);
       setStatusMessage(null);
+      setInvalidFields({});
     }
   }, [isOpen]);
 
@@ -79,28 +81,42 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
     const cleanEmail = customerEmail.trim().toLowerCase();
     const cleanName = (customerName || userName || '').trim();
 
+    const nextInvalid: Record<string, boolean> = {};
     if (isAnonymous && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      setStatusMessage('Informe um e-mail válido para receber a confirmação e liberar seu acesso.');
-      return;
+      nextInvalid.email = true;
     }
-
     if (cleanCpf.length !== 11 && cleanCpf.length !== 14) {
-      setStatusMessage('Informe seu CPF (11 dígitos) ou CNPJ (14 dígitos) para emitir a cobrança no PagBank.');
+      nextInvalid.cpf = true;
+    }
+
+    const effectiveMethod = paymentMethod;
+    if (effectiveMethod === 'CREDIT_CARD') {
+      if (!cardHolder.trim()) nextInvalid.cardHolder = true;
+      if (cardNumber.replace(/\D/g, '').length < 13) nextInvalid.cardNumber = true;
+      if (cardExpMonth.replace(/\D/g, '').length !== 2) nextInvalid.cardExpMonth = true;
+      if (cardExpYear.replace(/\D/g, '').length !== 4) nextInvalid.cardExpYear = true;
+      if (cardCvv.replace(/\D/g, '').length < 3) nextInvalid.cardCvv = true;
+    }
+
+    if (Object.keys(nextInvalid).length > 0) {
+      setInvalidFields(nextInvalid);
+      if (nextInvalid.email) {
+        setStatusMessage('Informe um e-mail válido para receber a confirmação e liberar seu acesso.');
+      } else if (nextInvalid.cpf) {
+        setStatusMessage('Informe seu CPF (11 dígitos) ou CNPJ (14 dígitos) para emitir a cobrança no PagBank.');
+      } else {
+        setStatusMessage('Preencha corretamente todos os campos destacados do cartão de crédito para continuar.');
+      }
       return;
     }
 
+    setInvalidFields({});
     setLoadingPlan(plan);
     setStatusMessage(null);
     setPixData(null);
     try {
       let result;
-      const effectiveMethod = plan === 'essential_monthly' ? 'PIX' : paymentMethod;
       if (effectiveMethod === 'CREDIT_CARD') {
-        if (!cardHolder.trim() || !cardNumber.trim() || !cardExpMonth.trim() || !cardExpYear.trim() || !cardCvv.trim()) {
-          setStatusMessage('Preencha todos os dados do cartão de crédito para continuar.');
-          setLoadingPlan(null);
-          return;
-        }
         const encrypted = encryptCardWithPagBankSdk({
           holder: cardHolder,
           number: cardNumber,
@@ -108,6 +124,7 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
           expYear: cardExpYear,
           securityCode: cardCvv,
         });
+        const effectiveInstallments = plan === 'essential_monthly' ? 1 : installments;
         result = await startUnifiedPagBankCheckout(plan, {
           name: cleanName || undefined,
           email: isAnonymous ? cleanEmail : undefined,
@@ -115,7 +132,7 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
           paymentMethod: 'CREDIT_CARD',
           encryptedCard: encrypted.encryptedCard,
           cardHolderName: encrypted.holderName,
-          installments,
+          installments: effectiveInstallments,
         });
         setCardNumber('');
         setCardCvv('');
@@ -296,14 +313,17 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
                 <input
                   type="email"
                   value={customerEmail}
-                  onChange={(e) => setCustomerEmail(e.target.value)}
+                  onChange={(e) => {
+                    setCustomerEmail(e.target.value);
+                    if (invalidFields.email) setInvalidFields((prev) => ({ ...prev, email: false }));
+                  }}
                   placeholder="seu@email.com"
                   style={{
                     width: '100%',
                     boxSizing: 'border-box',
                     padding: '10px 12px',
                     borderRadius: '8px',
-                    border: '1px solid #334155',
+                    border: `1px solid ${invalidFields.email ? '#EF4444' : '#334155'}`,
                     backgroundColor: '#090B0E',
                     color: '#F8FAFC',
                     fontSize: '13.5px',
@@ -357,14 +377,17 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
               type="text"
               inputMode="numeric"
               value={customerCpf}
-              onChange={(e) => setCustomerCpf(formatCpfOrCnpj(e.target.value))}
+              onChange={(e) => {
+                setCustomerCpf(formatCpfOrCnpj(e.target.value));
+                if (invalidFields.cpf) setInvalidFields((prev) => ({ ...prev, cpf: false }));
+              }}
               placeholder="000.000.000-00"
               style={{
                 width: '100%',
                 boxSizing: 'border-box',
                 padding: '10px 12px',
                 borderRadius: '8px',
-                border: '1px solid #334155',
+                border: `1px solid ${invalidFields.cpf ? '#EF4444' : '#334155'}`,
                 backgroundColor: '#090B0E',
                 color: '#F8FAFC',
                 fontSize: '13.5px',
@@ -426,8 +449,11 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
               aria-label="Nome impresso no cartão"
               placeholder="Nome impresso no cartão"
               value={cardHolder}
-              onChange={(e) => setCardHolder(e.target.value)}
-              style={{ padding: '9px 11px', borderRadius: '8px', border: '1px solid #2A2F38', backgroundColor: '#11151C', color: '#F8FAFC', fontSize: '13px' }}
+              onChange={(e) => {
+                setCardHolder(e.target.value);
+                if (invalidFields.cardHolder) setInvalidFields((prev) => ({ ...prev, cardHolder: false }));
+              }}
+              style={{ padding: '9px 11px', borderRadius: '8px', border: `1px solid ${invalidFields.cardHolder ? '#EF4444' : '#2A2F38'}`, backgroundColor: '#11151C', color: '#F8FAFC', fontSize: '13px' }}
             />
             <input
               type="text"
@@ -435,8 +461,11 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
               aria-label="Número do cartão"
               placeholder="Número do cartão"
               value={cardNumber}
-              onChange={(e) => setCardNumber(e.target.value)}
-              style={{ padding: '9px 11px', borderRadius: '8px', border: '1px solid #2A2F38', backgroundColor: '#11151C', color: '#F8FAFC', fontSize: '13px' }}
+              onChange={(e) => {
+                setCardNumber(e.target.value);
+                if (invalidFields.cardNumber) setInvalidFields((prev) => ({ ...prev, cardNumber: false }));
+              }}
+              style={{ padding: '9px 11px', borderRadius: '8px', border: `1px solid ${invalidFields.cardNumber ? '#EF4444' : '#2A2F38'}`, backgroundColor: '#11151C', color: '#F8FAFC', fontSize: '13px' }}
             />
             <div style={{ display: 'flex', gap: '8px' }}>
               <input
@@ -446,8 +475,11 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
                 placeholder="MM"
                 maxLength={2}
                 value={cardExpMonth}
-                onChange={(e) => setCardExpMonth(e.target.value)}
-                style={{ flex: 1, minWidth: 0, padding: '9px 10px', borderRadius: '8px', border: '1px solid #2A2F38', backgroundColor: '#11151C', color: '#F8FAFC', fontSize: '13px' }}
+                onChange={(e) => {
+                  setCardExpMonth(e.target.value);
+                  if (invalidFields.cardExpMonth) setInvalidFields((prev) => ({ ...prev, cardExpMonth: false }));
+                }}
+                style={{ flex: 1, minWidth: 0, padding: '9px 10px', borderRadius: '8px', border: `1px solid ${invalidFields.cardExpMonth ? '#EF4444' : '#2A2F38'}`, backgroundColor: '#11151C', color: '#F8FAFC', fontSize: '13px' }}
               />
               <input
                 type="text"
@@ -456,8 +488,11 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
                 placeholder="AAAA"
                 maxLength={4}
                 value={cardExpYear}
-                onChange={(e) => setCardExpYear(e.target.value)}
-                style={{ flex: 1.3, minWidth: 0, padding: '9px 10px', borderRadius: '8px', border: '1px solid #2A2F38', backgroundColor: '#11151C', color: '#F8FAFC', fontSize: '13px' }}
+                onChange={(e) => {
+                  setCardExpYear(e.target.value);
+                  if (invalidFields.cardExpYear) setInvalidFields((prev) => ({ ...prev, cardExpYear: false }));
+                }}
+                style={{ flex: 1.3, minWidth: 0, padding: '9px 10px', borderRadius: '8px', border: `1px solid ${invalidFields.cardExpYear ? '#EF4444' : '#2A2F38'}`, backgroundColor: '#11151C', color: '#F8FAFC', fontSize: '13px' }}
               />
               <input
                 type="password"
@@ -466,8 +501,11 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
                 placeholder="CVV"
                 maxLength={4}
                 value={cardCvv}
-                onChange={(e) => setCardCvv(e.target.value)}
-                style={{ flex: 1, minWidth: 0, padding: '9px 10px', borderRadius: '8px', border: '1px solid #2A2F38', backgroundColor: '#11151C', color: '#F8FAFC', fontSize: '13px' }}
+                onChange={(e) => {
+                  setCardCvv(e.target.value);
+                  if (invalidFields.cardCvv) setInvalidFields((prev) => ({ ...prev, cardCvv: false }));
+                }}
+                style={{ flex: 1, minWidth: 0, padding: '9px 10px', borderRadius: '8px', border: `1px solid ${invalidFields.cardCvv ? '#EF4444' : '#2A2F38'}`, backgroundColor: '#11151C', color: '#F8FAFC', fontSize: '13px' }}
               />
             </div>
             <select
@@ -502,14 +540,17 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
             }}
           >
             <div style={{ fontSize: '11px', fontWeight: 700, color: '#94A3B8', textTransform: 'uppercase', marginBottom: '6px' }}>
-              Plano Essencial • PIX Avulso 30 Dias
+              {paymentMethod === 'CREDIT_CARD'
+                ? 'Plano Essencial • Assinatura 30 Dias • Cartão'
+                : 'Plano Essencial • PIX Avulso 30 Dias'}
             </div>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px', marginBottom: '10px' }}>
               <span style={{ fontSize: '30px', fontWeight: 800, color: '#F8FAFC' }}>R$ 39,99</span>
               <span style={{ fontSize: '13px', color: '#94A3B8' }}>/30 dias</span>
             </div>
             <p style={{ margin: '0 0 14px 0', fontSize: '13px', color: '#94A3B8', lineHeight: 1.5 }}>
-              Destrava 100% do ambiente <strong style={{ color: '#F8FAFC' }}>Meu Trabalho</strong> via PIX avulso, incluindo os 2 módulos extras:
+              Destrava 100% do ambiente <strong style={{ color: '#F8FAFC' }}>Meu Trabalho</strong>{' '}
+              {paymentMethod === 'CREDIT_CARD' ? 'no cartão de crédito (1x)' : 'via PIX avulso'}, incluindo os 2 módulos extras:
             </p>
             <ul style={{ margin: '0 0 20px 0', paddingLeft: '18px', fontSize: '13px', color: '#E2E8F0', lineHeight: 1.8, flex: 1 }}>
               <li>Prospecção & Mercado B2B (leads + IA)</li>
@@ -534,9 +575,15 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
               }}
             >
               {currentPlan === 'essential_monthly'
-                ? 'Renovar por +30 dias via PIX (R$ 39,99)'
+                ? paymentMethod === 'CREDIT_CARD'
+                  ? 'Renovar +30 dias no Cartão (R$ 39,99)'
+                  : 'Renovar por +30 dias via PIX (R$ 39,99)'
                 : loadingPlan === 'essential_monthly'
-                ? 'Gerando PIX PagBank...'
+                ? paymentMethod === 'CREDIT_CARD'
+                  ? 'Processando Cartão...'
+                  : 'Gerando PIX PagBank...'
+                : paymentMethod === 'CREDIT_CARD'
+                ? 'Pagar Plano Essencial no Cartão (R$ 39,99)'
                 : 'Pagar Plano Essencial via PIX (R$ 39,99)'}
             </button>
           </div>
@@ -554,7 +601,9 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
             }}
           >
             <div style={{ fontSize: '11px', fontWeight: 700, color: '#4A7296', textTransform: 'uppercase', marginBottom: '6px' }}>
-              Plano Completo Vitalício • Pagamento Único
+              {paymentMethod === 'CREDIT_CARD'
+                ? `Plano Completo Vitalício • Cartão (${installments}x)`
+                : 'Plano Completo Vitalício • Pagamento Único PIX'}
             </div>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px', marginBottom: '10px' }}>
               <span style={{ fontSize: '30px', fontWeight: 800, color: '#F8FAFC' }}>R$ 119,99</span>
@@ -589,8 +638,12 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
               {currentPlan === 'pro_lifetime'
                 ? 'Plano Vitalício Ativo'
                 : loadingPlan === 'pro_lifetime'
-                ? 'Gerando checkout PagBank...'
-                : 'Desbloquear Vitalício (R$ 119,99)'}
+                ? paymentMethod === 'CREDIT_CARD'
+                  ? 'Processando Cartão...'
+                  : 'Gerando PIX PagBank...'
+                : paymentMethod === 'CREDIT_CARD'
+                ? `Pagar Vitalício no Cartão (${installments}x • R$ 119,99)`
+                : 'Pagar Vitalício via PIX (R$ 119,99)'}
             </button>
           </div>
         </div>
