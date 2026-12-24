@@ -542,8 +542,8 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
               <div style={{ fontSize: '11px', fontWeight: 700, color: '#94A3B8', textTransform: 'uppercase' }}>
                 {paymentMethod === 'CREDIT_CARD'
-                  ? 'Plano Essencial • Assinatura 30 Dias • Cartão'
-                  : 'Plano Essencial • PIX Avulso 30 Dias'}
+                  ? 'Plano Essencial • Acesso Avulso 30 Dias • Cartão'
+                  : 'Plano Essencial • Acesso Avulso 30 Dias • PIX'}
               </div>
               {paymentMethod === 'PIX' && (
                 <span
@@ -583,8 +583,9 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
               </div>
             )}
             <p style={{ margin: '0 0 14px 0', fontSize: '13px', color: '#94A3B8', lineHeight: 1.5 }}>
+              <strong style={{ color: '#F8FAFC' }}>Acesso avulso por 30 dias • sem renovação automática.</strong>{' '}
               Destrava 100% do ambiente <strong style={{ color: '#F8FAFC' }}>Meu Trabalho</strong>{' '}
-              {paymentMethod === 'CREDIT_CARD' ? 'no cartão de crédito (1x)' : 'via PIX avulso'}, incluindo os 2 módulos extras:
+              {paymentMethod === 'CREDIT_CARD' ? 'no cartão de crédito (1x)' : 'via PIX'}, incluindo os 2 módulos extras:
             </p>
             <ul style={{ margin: '0 0 20px 0', paddingLeft: '18px', fontSize: '13px', color: '#E2E8F0', lineHeight: 1.8, flex: 1 }}>
               <li>Prospecção & Mercado B2B (leads + IA)</li>
