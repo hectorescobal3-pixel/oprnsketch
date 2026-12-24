@@ -39,7 +39,6 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
 
   // Playbooks Comerciais & IA State
   const [playbookTopic, setPlaybookTopic] = useState('');
-  const [generatedPlaybook, setGeneratedPlaybook] = useState<string | null>(null);
   const [customPlaybookCards, setCustomPlaybookCards] = useState<PlaybookItem[] | null>(null);
   const [activeScenarioLabel, setActiveScenarioLabel] = useState<string | null>(null);
   const [playbookError, setPlaybookError] = useState<string | null>(null);
@@ -63,7 +62,6 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
     if (!topic) return;
     setIsGeneratingPlaybook(true);
     setPlaybookError(null);
-    setGeneratedPlaybook(null);
     try {
       const cleanProf = sanitizeCustomProfessionText(activeProfile.profession, 100);
       const cleanArea = sanitizeCustomProfessionText(activeProfile.segment, 120);
@@ -79,7 +77,7 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
       }
       setCustomPlaybookCards(result.cards);
       setActiveScenarioLabel(topic.length > 48 ? `${topic.slice(0, 48)}...` : topic);
-      setGeneratedPlaybook(result.text);
+      showToast('✓ 3 scripts atualizados nos cards acima!');
       AppStorage.recordProgressEvent(context.type, {
         module: 'biblioteca',
         actionType: 'playbook_ai_generated',
@@ -97,7 +95,6 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
     setDocuments(AppStorage.getDocuments(context.type));
     setCustomPlaybookCards(null);
     setActiveScenarioLabel(null);
-    setGeneratedPlaybook(null);
     setPlaybookError(null);
     setProfileTick((t) => t + 1);
     const onCloudSynced = () => {
@@ -998,7 +995,6 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
                 onClick={() => {
                   setCustomPlaybookCards(null);
                   setActiveScenarioLabel(null);
-                  setGeneratedPlaybook(null);
                   setPlaybookError(null);
                 }}
                 style={{
@@ -1123,57 +1119,6 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
             }}
           >
             ⚠️ {playbookError}
-          </div>
-        )}
-
-        {generatedPlaybook && !playbookError && (
-          <div
-            style={{
-              marginTop: '14px',
-              backgroundColor: '#121417',
-              border: '1px solid #3B5B78',
-              borderRadius: '10px',
-              padding: '14px',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '12px',
-            }}
-          >
-            <div
-              style={{
-                fontSize: '13px',
-                color: '#E2E8F0',
-                lineHeight: 1.6,
-                whiteSpace: 'pre-wrap',
-              }}
-            >
-              {generatedPlaybook}
-            </div>
-            <div>
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    await navigator.clipboard?.writeText(generatedPlaybook);
-                    showToast('✓ Script copiado para a área de transferência!');
-                  } catch {
-                    showToast('Não foi possível copiar automaticamente. Selecione o texto manualmente.');
-                  }
-                }}
-                style={{
-                  padding: '6px 12px',
-                  borderRadius: '6px',
-                  border: '1px solid #3B5B78',
-                  backgroundColor: '#1E293B',
-                  color: '#F8FAFC',
-                  fontSize: '12px',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
-              >
-                Copiar Script
-              </button>
-            </div>
           </div>
         )}
       </div>

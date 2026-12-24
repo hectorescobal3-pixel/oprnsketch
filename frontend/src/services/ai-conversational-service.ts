@@ -1585,8 +1585,8 @@ Estou aqui para ajudar você na sua rotina em **${snapshot.profile.profession}**
 
   /**
    * Gerador dedicado de Playbook / Script Comercial Personalizado (Biblioteca & Playbooks).
-   * Entrega 3 variações curtas e estratégicas para WhatsApp (Quebra Direta, Valor/Oportunidade e Follow-up),
-   * sem depender de clientes cadastrados e sem acionar a trava de onboarding de "0 clientes" da Home.
+   * Entrega 3 variações curtas e humanas vindas exclusivamente da IA do backend
+   * (Diagnóstico Direto, Tensão & Prioridade e Retomada Curta), sem templates fixos nem trava de "0 clientes".
    */
   public static async generateCustomPlaybookScript(params: {
     topic: string;
@@ -1596,7 +1596,6 @@ Estou aqui para ajudar você na sua rotina em **${snapshot.profile.profession}**
   }): Promise<
     | {
         ok: true;
-        text: string;
         cards: Array<{ id: string; title: string; agent: string; text: string }>;
       }
     | { ok: false; error: string }
@@ -1614,132 +1613,31 @@ Estou aqui para ajudar você na sua rotina em **${snapshot.profile.profession}**
     const cleanSeg = neutralizeSanitizerPunctuation(params.segment || '', 120);
     const contextLabel = cleanProf
       ? `${cleanProf}${cleanSeg && cleanSeg.toLowerCase() !== cleanProf.toLowerCase() ? ` (${cleanSeg})` : ''}`
-      : 'atendimento comercial';
+      : 'vendas consultivas';
 
     const cleanScriptOutput = (raw: string): string =>
       String(raw || '')
         .replace(/\*\*([^*]+)\*\*/g, '$1')
         .replace(/^#{1,6}\s+/gm, '')
+        .replace(/^(Diagn[oó]stico\s+direto|Tens[aã]o\s*[e&\/]\s*prioridade|Retomada\s+curta)\s*:\s*/i, '')
         .replace(/^["“]|["”]$/g, '')
         .trim();
 
-    const buildFallbackCards = (): Array<{ id: string; title: string; agent: string; text: string }> => {
-      const norm = `${cleanTopic} ${cleanProf} ${cleanSeg}`
-        .toLowerCase()
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '');
-
-      const isThinkObjection =
-        norm.includes('pensar') ||
-        norm.includes('ver depois') ||
-        norm.includes('decidir') ||
-        norm.includes('indecis') ||
-        norm.includes('duvida');
-      const isPriceObjection =
-        norm.includes('preco') ||
-        norm.includes('caro') ||
-        norm.includes('desconto') ||
-        norm.includes('valor') ||
-        norm.includes('caucao');
-      const isRental =
-        norm.includes('alug') ||
-        norm.includes('locac') ||
-        norm.includes('casa') ||
-        norm.includes('imovel') ||
-        norm.includes('apartamento') ||
-        norm.includes('inquilin');
-
-      if (isThinkObjection) {
-        return [
-          {
-            id: 'pb-ai-1',
-            title: 'Quebra Direta da Objeção',
-            agent: 'Lana • Vendas',
-            text: isRental
-              ? `Faz total sentido avaliar com calma. Só para eu te ajudar de verdade: o que ainda ficou em aberto para você decidir — algum detalhe do imóvel, o valor ou a garantia? Se me disser agora, já resolvo esse ponto com você.`
-              : `Faz total sentido avaliar com calma. Só para eu te ajudar com transparência: o que ainda está travando sua decisão hoje — o escopo, o prazo ou o investimento? Me diga esse ponto que ajustamos juntos agora.`,
-          },
-          {
-            id: 'pb-ai-2',
-            title: 'Valor & Oportunidade Sem Baixar Preço',
-            agent: 'Lana • Vendas + Mike',
-            text: isRental
-              ? `Sem pressa, mas já temos outras visitas agendadas para esse imóvel esta semana. Como você gostou da opção, consigo segurar a prioridade da sua análise até amanhã ao meio-dia mantendo todas as condições. Quer garantir essa reserva?`
-              : `Sem pressão, mas nossa agenda de atendimento em ${contextLabel} está quase fechada para esta semana. Mantendo o valor cheio, consigo priorizar sua vaga e facilitar a entrada se confirmarmos até amanhã. Faz sentido para você?`,
-          },
-          {
-            id: 'pb-ai-3',
-            title: 'Follow-up Curto de Retomada',
-            agent: 'Lana • Vendas',
-            text: `Oi! Passando rapidinho sobre o que conversamos (${cleanTopic}). Ficou alguma dúvida que eu possa esclarecer em 2 minutos para você bater o martelo com segurança?`,
-          },
-        ];
-      }
-
-      if (isPriceObjection) {
-        return [
-          {
-            id: 'pb-ai-1',
-            title: 'Quebra Direta da Objeção',
-            agent: 'Lana • Vendas',
-            text: `Entendo sua cautela com o investimento. Quando você compara o valor, o ponto principal é o total fechado ou o valor da entrada agora? Me falando isso, desenho a melhor condição sem perder qualidade.`,
-          },
-          {
-            id: 'pb-ai-2',
-            title: 'Valor & Oportunidade Sem Baixar Preço',
-            agent: 'Lana • Vendas + Mike',
-            text: isRental
-              ? `O valor mensal já está alinhado ao padrão da região, por isso não conseguimos baixar o aluguel. Em compensação, posso verificar uma condição facilitada na entrada ou garantia para você fechar ainda esta semana. Avançamos assim?`
-              : `Nosso preço em ${contextLabel} já inclui acompanhamento completo e garantia real de resultado. Em vez de cortar qualidade para dar desconto, consigo facilitar o parcelamento se fecharmos hoje. Qual formato fica leve para você?`,
-          },
-          {
-            id: 'pb-ai-3',
-            title: 'Follow-up Curto de Retomada',
-            agent: 'Lana • Vendas',
-            text: `Oi! Conseguiu avaliar a condição que montei para você sobre "${cleanTopic}"? Se fizer sentido, já deixo tudo pronto para começarmos ainda esta semana.`,
-          },
-        ];
-      }
-
-      return [
-        {
-          id: 'pb-ai-1',
-          title: 'Quebra Direta da Objeção',
-          agent: 'Lana • Vendas',
-          text: `Entendo perfeitamente esse ponto sobre "${cleanTopic}". Para eu te direcionar da melhor forma: o que precisa estar resolvido hoje para você se sentir seguro(a) em avançar? Me fala que já alinhamos agora.`,
-        },
-        {
-          id: 'pb-ai-2',
-          title: 'Valor & Oportunidade Sem Baixar Preço',
-          agent: 'Lana • Vendas + Mike',
-          text: `Em ${contextLabel}, nosso foco é resolver exatamente esse cenário com segurança e sem surpresas depois. Consigo segurar a prioridade de atendimento para esta semana se confirmarmos hoje. Quer que eu já reserve?`,
-        },
-        {
-          id: 'pb-ai-3',
-          title: 'Follow-up Curto de Retomada',
-          agent: 'Lana • Vendas',
-          text: `Oi! Passando rápido para retomar o que falamos sobre "${cleanTopic}". Prefere que eu te envie o próximo passo por aqui ou alinhamos em 3 minutos ainda hoje?`,
-        },
-      ];
-    };
-
     const snapshot = this.collectActiveWorkspaceSnapshot(params.scope);
     const prompt = [
-      `Lana, crie exatamente 3 scripts curtos de WhatsApp para o cenário abaixo.`,
+      `Lana, escreva 3 mensagens curtas e reais de WhatsApp de um vendedor brasileiro experiente para o cenário abaixo.`,
       `Segmento: ${contextLabel}.`,
-      `Cenário exato do cliente: ${cleanTopic}.`,
-      `Regras obrigatórias:`,
-      `1. Ataque 100% a objeção real descrita no cenário sem inventar outros assuntos.`,
-      `2. Cada script deve ter de 2 a 4 linhas diretas (220 a 360 caracteres), tom assertivo e consultivo.`,
-      `3. Em cada script: valide em poucas palavras, faça uma pergunta estratégica para descobrir o que trava a decisão, gere senso de oportunidade sem parecer desesperado e feche com um próximo passo claro.`,
-      `4. Responda em português natural, sem asteriscos de negrito, sem ponto e vírgula e sem mencionar cadastro no sistema.`,
-      `Use exatamente este formato:`,
+      `Cenário: ${cleanTopic}.`,
+      `Estilo obrigatório: humano, direto, levemente firme e persuasivo, 2 a 3 frases curtas por mensagem (máximo 280 caracteres cada), puxando a objeção escondida (preço, garantia, concorrente ou decisão de terceiro).`,
+      `PROIBIDO usar frases de IA ou clichês: nunca escreva "faz total sentido", "só para eu te ajudar", "passando rapidinho", "bater o martelo", "com segurança", "sem pressa", "avaliar com calma", "espero que esteja bem", "fico à disposição", nem repita literalmente o enunciado do cenário.`,
+      `Não use asteriscos, não use ponto e vírgula e não mencione cadastro ou sistema.`,
+      `Entregue exatamente neste formato:`,
       `[OPCAO 1]`,
-      `texto da Quebra Direta da Objeção`,
+      `mensagem de diagnóstico direto que puxa o motivo real por trás da hesitação com pergunta seca e respeitosa`,
       `[OPCAO 2]`,
-      `texto de Valor e Oportunidade sem Baixar Preço`,
+      `mensagem de tensão e prioridade avisando com naturalidade que a condição ou vaga não fica travada para sempre sem parecer desesperado`,
       `[OPCAO 3]`,
-      `texto de Follow-up Curto de Retomada`,
+      `mensagem de retomada curta provocando um sim ou não rápido para tirar o contato do vácuo`,
     ]
       .join('\n')
       .slice(0, 1450);
@@ -1751,47 +1649,55 @@ Estou aqui para ajudar você na sua rotina em **${snapshot.profile.profession}**
       if (backendRes?.errorCode) {
         return { ok: false, error: backendRes.text };
       }
-      if (
-        backendRes?.text &&
-        backendRes.text.trim().length > 15 &&
-        !backendRes.text.toLowerCase().includes('não há nenhum cliente cadastrado')
-      ) {
-        const rawText = backendRes.text;
-        const m1 = rawText.match(/\[OP[CÇ][AÃ]O\s*1\]\s*([\s\S]*?)(?=\[OP[CÇ][AÃ]O\s*2\]|$)/i);
-        const m2 = rawText.match(/\[OP[CÇ][AÃ]O\s*2\]\s*([\s\S]*?)(?=\[OP[CÇ][AÃ]O\s*3\]|$)/i);
-        const m3 = rawText.match(/\[OP[CÇ][AÃ]O\s*3\]\s*([\s\S]*?)$/i);
-
-        const opt1 = m1?.[1] ? cleanScriptOutput(m1[1]) : '';
-        const opt2 = m2?.[1] ? cleanScriptOutput(m2[1]) : '';
-        const opt3 = m3?.[1] ? cleanScriptOutput(m3[1]) : '';
-
-        if (opt1 && opt2 && opt3) {
-          const cards = [
-            { id: 'pb-ai-1', title: 'Quebra Direta da Objeção', agent: 'Lana • Vendas', text: opt1 },
-            { id: 'pb-ai-2', title: 'Valor & Oportunidade Sem Baixar Preço', agent: 'Lana • Vendas + Mike', text: opt2 },
-            { id: 'pb-ai-3', title: 'Follow-up Curto de Retomada', agent: 'Lana • Vendas', text: opt3 },
-          ];
-          return { ok: true, text: opt1, cards };
-        }
-
-        const singleClean = cleanScriptOutput(rawText);
-        const fallback = buildFallbackCards();
-        const cards = [
-          { id: 'pb-ai-1', title: 'Quebra Direta da Objeção', agent: 'Lana • Vendas', text: singleClean },
-          fallback[1],
-          fallback[2],
-        ];
-        return { ok: true, text: singleClean, cards };
+      if (!backendRes?.text || backendRes.text.trim().length < 20) {
+        return {
+          ok: false,
+          error: 'Não foi possível gerar os scripts com a IA neste momento. Tente novamente em alguns segundos.',
+        };
       }
-    } catch {
-      // Fallback dedicado abaixo
-    }
 
-    const fallbackCards = buildFallbackCards();
-    return {
-      ok: true,
-      text: fallbackCards[0].text,
-      cards: fallbackCards,
-    };
+      const rawText = backendRes.text.trim();
+      const m1 = rawText.match(/\[OP[CÇ][AÃ]O\s*1\]\s*([\s\S]*?)(?=\[OP[CÇ][AÃ]O\s*2\]|$)/i);
+      const m2 = rawText.match(/\[OP[CÇ][AÃ]O\s*2\]\s*([\s\S]*?)(?=\[OP[CÇ][AÃ]O\s*3\]|$)/i);
+      const m3 = rawText.match(/\[OP[CÇ][AÃ]O\s*3\]\s*([\s\S]*?)$/i);
+
+      let opt1 = m1?.[1] ? cleanScriptOutput(m1[1]) : '';
+      let opt2 = m2?.[1] ? cleanScriptOutput(m2[1]) : '';
+      let opt3 = m3?.[1] ? cleanScriptOutput(m3[1]) : '';
+
+      // Fallback de parser caso a IA retorne numerado (1., 2., 3.) ou em 3 blocos separados
+      if (!opt1 || !opt2 || !opt3) {
+        const blocks = rawText
+          .split(/\n{2,}/)
+          .map((b) => cleanScriptOutput(b.replace(/^\d+[\)\.\-]\s*/, '')))
+          .filter((b) => b.length >= 20);
+        if (blocks.length >= 3) {
+          opt1 = opt1 || blocks[0];
+          opt2 = opt2 || blocks[1];
+          opt3 = opt3 || blocks[2];
+        }
+      }
+
+      if (!opt1 || !opt2 || !opt3) {
+        return {
+          ok: false,
+          error: 'A IA não retornou as 3 variações completas agora. Clique em "Gerar Playbook com IA" novamente.',
+        };
+      }
+
+      return {
+        ok: true,
+        cards: [
+          { id: 'pb-ai-1', title: 'Diagnóstico Direto', agent: 'Lana • Vendas', text: opt1 },
+          { id: 'pb-ai-2', title: 'Tensão & Prioridade', agent: 'Lana • Vendas + Mike', text: opt2 },
+          { id: 'pb-ai-3', title: 'Retomada Curta', agent: 'Lana • Vendas', text: opt3 },
+        ],
+      };
+    } catch {
+      return {
+        ok: false,
+        error: 'Sem conexão com o servidor de IA no momento. Verifique sua rede e tente novamente.',
+      };
+    }
   }
 }
