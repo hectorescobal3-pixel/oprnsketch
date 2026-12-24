@@ -40,6 +40,7 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
   // Playbooks Comerciais & IA State
   const [playbookTopic, setPlaybookTopic] = useState('');
   const [generatedPlaybook, setGeneratedPlaybook] = useState<string | null>(null);
+  const [playbookError, setPlaybookError] = useState<string | null>(null);
   const [isGeneratingPlaybook, setIsGeneratingPlaybook] = useState(false);
   const [profileTick, setProfileTick] = useState(0);
 
@@ -57,16 +58,22 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
     const topic = sanitizePlainText(playbookTopic).trim().slice(0, 500);
     if (!topic) return;
     setIsGeneratingPlaybook(true);
+    setPlaybookError(null);
+    setGeneratedPlaybook(null);
     try {
       const cleanProf = sanitizeCustomProfessionText(activeProfile.profession, 100);
       const cleanArea = sanitizeCustomProfessionText(activeProfile.segment, 120);
-      const scriptText = await AiConversationalService.generateCustomPlaybookScript({
+      const result = await AiConversationalService.generateCustomPlaybookScript({
         topic,
         scope: context.type,
         profession: cleanProf,
         segment: cleanArea,
       });
-      setGeneratedPlaybook(scriptText);
+      if (!result.ok) {
+        setPlaybookError(result.error);
+        return;
+      }
+      setGeneratedPlaybook(result.text);
       AppStorage.recordProgressEvent(context.type, {
         module: 'biblioteca',
         actionType: 'playbook_ai_generated',
@@ -1064,7 +1071,25 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
           </button>
         </div>
 
-        {generatedPlaybook && (
+        {playbookError && (
+          <div
+            role="alert"
+            style={{
+              marginTop: '14px',
+              backgroundColor: 'rgba(239, 68, 68, 0.12)',
+              border: '1px solid rgba(239, 68, 68, 0.35)',
+              borderRadius: '10px',
+              padding: '12px 14px',
+              fontSize: '13px',
+              color: '#FCA5A5',
+              lineHeight: 1.5,
+            }}
+          >
+            ⚠️ {playbookError}
+          </div>
+        )}
+
+        {generatedPlaybook && !playbookError && (
           <div
             style={{
               marginTop: '14px',
