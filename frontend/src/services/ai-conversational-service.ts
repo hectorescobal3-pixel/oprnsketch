@@ -1580,4 +1580,100 @@ Estou aqui para ajudar você na sua rotina em **${snapshot.profile.profession}**
       },
     ];
   }
+
+  /**
+   * Gerador dedicado de Playbook / Script Comercial Personalizado (Biblioteca & Playbooks).
+   * Não depende de clientes cadastrados e nunca aciona a trava de onboarding de "0 clientes" da Home.
+   */
+  public static async generateCustomPlaybookScript(params: {
+    topic: string;
+    scope: 'PERSONAL' | 'CORPORATE';
+    profession?: string;
+    segment?: string;
+  }): Promise<string> {
+    const cleanTopic = String(params.topic || '').trim().slice(0, 500);
+    const cleanProf = String(params.profession || '').trim().slice(0, 100);
+    const cleanSeg = String(params.segment || '').trim().slice(0, 120);
+    const contextLabel = cleanProf
+      ? `${cleanProf}${cleanSeg && cleanSeg.toLowerCase() !== cleanProf.toLowerCase() ? ` (${cleanSeg})` : ''}`
+      : 'atendimento comercial';
+
+    const cleanScriptOutput = (raw: string): string =>
+      String(raw || '')
+        .replace(/\*\*([^*]+)\*\*/g, '$1')
+        .replace(/^#{1,6}\s+/gm, '')
+        .replace(/^["“]|["”]$/g, '')
+        .trim();
+
+    const snapshot = this.collectActiveWorkspaceSnapshot(params.scope);
+    const prompt = [
+      `Lana • Vendas, escreva APENAS um script comercial pronto para copiar e enviar no WhatsApp para o cenário abaixo.`,
+      `Negócio/Segmento: ${contextLabel}.`,
+      `Cenário: ${cleanTopic}.`,
+      `Regras obrigatórias: responda em português natural, direto e cordial; entregue apenas o texto da mensagem pronta (sem introduções, sem asteriscos **, sem títulos markdown e sem mencionar cadastro de clientes no sistema).`,
+    ]
+      .join('\n')
+      .slice(0, 1400);
+
+    try {
+      const backendRes = await this.callBackendAiProxy(prompt, snapshot, []);
+      if (
+        backendRes?.text &&
+        backendRes.text.trim().length > 15 &&
+        !backendRes.text.toLowerCase().includes('não há nenhum cliente cadastrado')
+      ) {
+        return cleanScriptOutput(backendRes.text);
+      }
+    } catch {
+      // Fallback dedicado de playbook abaixo
+    }
+
+    const norm = `${cleanTopic} ${cleanProf} ${cleanSeg}`
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+
+    const isRental =
+      norm.includes('alug') ||
+      norm.includes('locac') ||
+      norm.includes('casa') ||
+      norm.includes('imovel') ||
+      norm.includes('apartamento') ||
+      norm.includes('inquilin');
+    const isTimingUndecided =
+      norm.includes('quando') ||
+      norm.includes('nao sabe') ||
+      norm.includes('depois') ||
+      norm.includes('pensar') ||
+      norm.includes('sem pressa') ||
+      norm.includes('data');
+    const isPriceObjection =
+      norm.includes('preco') ||
+      norm.includes('caro') ||
+      norm.includes('desconto') ||
+      norm.includes('valor') ||
+      norm.includes('caucao');
+
+    if (isRental && isTimingUndecided) {
+      return `Olá! Sem problema algum, entendo perfeitamente que você ainda esteja definindo a melhor data. Para te ajudar a se planejar com calma, você imagina mudar ainda neste mês ou mais para o próximo? Se quiser, já podemos agendar uma visita rápida sem compromisso para você conhecer o imóvel pessoalmente e, caso goste, alinhamos a data de entrada que ficar melhor para você.`;
+    }
+
+    if (isRental && isPriceObjection) {
+      return `Olá! Entendo sua preocupação com o valor. O aluguel já está bem alinhado ao padrão da região, mas podemos avaliar juntos uma condição facilitada na entrada ou na modalidade de garantia (caução ou seguro-fiança) para caber no seu planejamento. Quer que eu te passe as opções para fecharmos com tranquilidade?`;
+    }
+
+    if (isRental) {
+      return `Olá! Tudo bem? Sobre o que você comentou (${cleanTopic}), consigo te ajudar a resolver isso com facilidade. Se fizer sentido, podemos alinhar os detalhes agora ou agendar uma visita rápida para você conhecer o imóvel e decidirmos a melhor condição de locação para você.`;
+    }
+
+    if (isTimingUndecided) {
+      return `Olá! Entendo perfeitamente que você ainda esteja definindo o melhor momento para avançar em ${contextLabel}. Para eu te ajudar sem pressão: você prefere retomar essa conversa na próxima semana ou já quer deixar um orçamento/horário pré-alinhado para quando decidir? Fico à disposição no seu tempo.`;
+    }
+
+    if (isPriceObjection) {
+      return `Olá! Entendo sua preocupação com o investimento em ${contextLabel}. Nosso valor já inclui atendimento dedicado e garantia completa de entrega. Em vez de reduzir a qualidade, consigo verificar uma condição facilitada de pagamento para ficar confortável para você começar. Faz sentido analisarmos essa opção?`;
+    }
+
+    return `Olá! Tudo bem? Pensando no que você comentou sobre "${cleanTopic}", preparei um caminho simples para resolvermos isso da melhor forma em ${contextLabel}. Se fizer sentido para você, posso te passar os detalhes agora ou agendarmos uma conversa rápida de 5 minutos para alinhar tudo. Como prefere seguir?`;
+  }
 }
