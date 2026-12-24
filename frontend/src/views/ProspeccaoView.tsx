@@ -487,7 +487,9 @@ export const ProspeccaoView: React.FC = () => {
       });
       setGeneratedPhrases(phrases);
     } catch (err) {
-      console.error('Erro ao gerar frases:', err);
+      if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV) {
+        console.error('Erro ao gerar frases:', err);
+      }
     } finally {
       setIsGeneratingPhrases(false);
     }

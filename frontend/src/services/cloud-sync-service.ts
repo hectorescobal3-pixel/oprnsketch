@@ -1,5 +1,10 @@
 import { deleteDoc, doc, getDoc, onSnapshot, setDoc } from 'firebase/firestore';
-import { getFirebaseAuthClient, getFirebaseFirestoreDb } from './firebase-client';
+import {
+  fetchWithAuthRetry,
+  getFirebaseAuthClient,
+  getFirebaseFirestoreDb,
+} from './firebase-client';
+import { getApiBaseUrl } from './user-plan-service';
 import {
   ActiveWorkspace,
   AdItem,
@@ -30,9 +35,10 @@ export interface WorkspaceCloudPayload {
   updatedAtMs: number;
   updatedByDevice: string;
   perfil?: UserProfileData;
-  clientes?: ClientRecord[];
+  clientes?: Array<Omit<ClientRecord, 'documentTaxId' | 'rg'> & { documentTaxId?: string; rg?: string }>;
   anuncios?: AdItem[];
   metas?: MetasData;
+  financeSim?: Record<string, string>;
   biblioteca?: LibraryDocument[];
   equipe?: TeamMemberRecord[];
   leads?: B2BLead[];
@@ -51,9 +57,10 @@ function buildSafeCloudPayload(uid: string, env: ActiveWorkspace): WorkspaceClou
     updatedAtMs: now,
     updatedByDevice: DEVICE_ID,
     perfil: AppStorage.getProfile(env),
-    clientes: AppStorage.getClients(env),
+    clientes: AppStorage.getClients(env).map(({ documentTaxId: _tax, rg: _rg, ...rest }) => rest),
     anuncios: AppStorage.getAds(env),
     metas: AppStorage.getMetas(env),
+    financeSim: AppStorage.getFinancialSim(env),
     biblioteca: AppStorage.getDocuments(env),
     ...(env === 'empresa'
       ? {
@@ -269,6 +276,48 @@ class CloudSyncManager {
     return this.pushWorkspaceNow(authUid, env);
   }
 
+  private async pushEncryptedClientSensitiveFields(env: ActiveWorkspace): Promise<void> {
+    try {
+      const apiBase = getApiBaseUrl();
+      if (!apiBase || !getFirebaseAuthClient()?.currentUser) return;
+      const records = AppStorage.getClients(env)
+        .filter((c) => Boolean(c.documentTaxId?.trim() || c.rg?.trim()))
+        .map((c) => ({
+          id: c.id,
+          ...(c.documentTaxId?.trim() ? { documentTaxId: c.documentTaxId.trim() } : {}),
+          ...(c.rg?.trim() ? { rg: c.rg.trim() } : {}),
+        }));
+      await fetchWithAuthRetry(`${apiBase}/api/clients/sensitive-fields`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ env, records }),
+      });
+    } catch (err: unknown) {
+      logClientWarning('CloudSyncService.pushSensitiveClientFields', err);
+    }
+  }
+
+  private async pullEncryptedClientSensitiveFields(
+    env: ActiveWorkspace
+  ): Promise<Record<string, { documentTaxId?: string; rg?: string }> | undefined> {
+    try {
+      const apiBase = getApiBaseUrl();
+      if (!apiBase || !getFirebaseAuthClient()?.currentUser) return undefined;
+      const res = await fetchWithAuthRetry(`${apiBase}/api/clients/sensitive-fields?env=${encodeURIComponent(env)}`);
+      if (!res.ok) return undefined;
+      const json = (await res.json()) as {
+        ok?: boolean;
+        records?: Record<string, { documentTaxId?: string; rg?: string }>;
+      };
+      return json?.records;
+    } catch (err: unknown) {
+      logClientWarning('CloudSyncService.pullSensitiveClientFields', err);
+      return undefined;
+    }
+  }
+
   public async pushWorkspaceNow(uid: string, env: ActiveWorkspace): Promise<boolean> {
     if (!this.isSyncableUid(uid)) return false;
     if (this.isWorkspaceClosed(uid, env)) return false;
@@ -279,6 +328,7 @@ class CloudSyncManager {
       const payload = buildSafeCloudPayload(uid, env);
       const ref = doc(db, 'users', uid, 'workspaces', env);
       await setDoc(ref, payload, { merge: true });
+      void this.pushEncryptedClientSensitiveFields(env);
       this.lastSyncedAtMs.set(`${uid}:${env}`, payload.updatedAtMs);
       return true;
     } catch (err) {
@@ -325,7 +375,8 @@ class CloudSyncManager {
           return false;
         }
         this.lastSyncedAtMs.set(syncKey, remoteMs || Date.now());
-        AppStorage.hydrateWorkspaceFromCloud(uid, env, data);
+        const sensitiveMap = await this.pullEncryptedClientSensitiveFields(env);
+        AppStorage.hydrateWorkspaceFromCloud(uid, env, data, sensitiveMap);
         if (typeof window !== 'undefined') {
           window.dispatchEvent(
             new CustomEvent('opensketch:cloud-synced', {
@@ -382,14 +433,16 @@ class CloudSyncManager {
           const lastMs = this.lastSyncedAtMs.get(syncKey) || 0;
           if (remoteMs > 0 && remoteMs <= lastMs) return;
           this.lastSyncedAtMs.set(syncKey, remoteMs || Date.now());
-          AppStorage.hydrateWorkspaceFromCloud(uid, env, data);
-          if (typeof window !== 'undefined') {
-            window.dispatchEvent(
-              new CustomEvent('opensketch:cloud-synced', {
-                detail: { uid, env, source: 'snapshot', updatedAtMs: data.updatedAtMs || Date.now() },
-              })
-            );
-          }
+          void this.pullEncryptedClientSensitiveFields(env).then((sensitiveMap) => {
+            AppStorage.hydrateWorkspaceFromCloud(uid, env, data, sensitiveMap);
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(
+                new CustomEvent('opensketch:cloud-synced', {
+                  detail: { uid, env, source: 'snapshot', updatedAtMs: data.updatedAtMs || Date.now() },
+                })
+              );
+            }
+          });
         },
         (err: unknown) => logClientWarning('CloudSyncService.onSnapshot_1', err)
       );

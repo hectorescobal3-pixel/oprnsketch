@@ -100,7 +100,7 @@ export const aiChatBodySchema = {
   properties: {
     prompt: { type: 'string', minLength: 1, maxLength: MAX_AI_INPUT_CHARS },
     agentId: { type: 'string', maxLength: 80 },
-    workspaceSnapshot: { type: 'object', additionalProperties: true },
+    workspaceSnapshot: { type: 'object', additionalProperties: true, maxProperties: 40 },
     attachment: {
       type: 'object',
       additionalProperties: false,
@@ -136,7 +136,16 @@ export const extractDocumentBodySchema = {
     fileName: { type: 'string', maxLength: 160 },
     mimeType: {
       type: 'string',
-      enum: ['image/jpeg', 'image/png', 'image/webp', 'application/pdf', 'text/plain'],
+      enum: [
+        'image/jpeg',
+        'image/png',
+        'image/webp',
+        'application/pdf',
+        'text/plain',
+        'text/csv',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      ],
     },
     base64Data: { type: 'string', minLength: 1, maxLength: 7500000 },
   },
@@ -184,6 +193,7 @@ export const activationStatusQuerySchema = {
   properties: {
     token: { type: 'string', maxLength: 256 },
     ref: { type: 'string', maxLength: 256 },
+    pollSecret: { type: 'string', maxLength: 128 },
   },
 } as const;
 
@@ -196,5 +206,56 @@ export const completeActivationBodySchema = {
     uid: { type: 'string', maxLength: 160 },
     email: { type: 'string', maxLength: 160 },
     name: { type: 'string', maxLength: 160 },
+  },
+} as const;
+
+export const teamLinkGenerateBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    companyUsername: { type: 'string', maxLength: 60 },
+    companyName: { type: 'string', maxLength: 120 },
+  },
+} as const;
+
+export const teamLinkRedeemBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['companyUsername', 'code'],
+  properties: {
+    companyUsername: { type: 'string', minLength: 1, maxLength: 60 },
+    code: { type: 'string', minLength: 4, maxLength: 32 },
+  },
+} as const;
+
+export const clientSensitiveFieldsBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['env', 'records'],
+  properties: {
+    env: { type: 'string', enum: ['individual', 'empresa'] },
+    records: {
+      type: 'array',
+      maxItems: 5000,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['id'],
+        properties: {
+          id: { type: 'string', minLength: 1, maxLength: 120 },
+          documentTaxId: { type: 'string', maxLength: 64 },
+          rg: { type: 'string', maxLength: 64 },
+        },
+      },
+    },
+  },
+} as const;
+
+export const bindCpfBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['cpf'],
+  properties: {
+    cpf: { type: 'string', minLength: 11, maxLength: 25 },
   },
 } as const;

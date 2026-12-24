@@ -1,4 +1,5 @@
 import React from 'react';
+import { logClientWarning } from '../utils/safe-log';
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -19,7 +20,12 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo): void {
-    console.error('[OPENsketch ErrorBoundary]', error, info.componentStack);
+    const isDev = Boolean((import.meta as { env?: { DEV?: boolean } }).env?.DEV);
+    if (isDev) {
+      console.error('[OPENsketch ErrorBoundary]', error, info.componentStack);
+    } else {
+      logClientWarning('ErrorBoundary.render', error);
+    }
   }
 
   render(): React.ReactNode {

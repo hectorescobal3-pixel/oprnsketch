@@ -116,7 +116,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
       style={{
         display: 'flex',
         flexDirection: 'column',
-        minHeight: '100vh',
+        minHeight: '100dvh',
         backgroundColor: '#121417',
         color: '#D9DEE4',
         padding: '28px 20px',

@@ -16,6 +16,19 @@ import { isSafeMediaUrl } from '../frontend/src/security/sanitizer';
 import { validateAndParseWorkspaceContext } from '../frontend/src/security/session-validator';
 
 describe('SUÍTE MESTRE UNIFICADA: Auditoria e Blindagem de Cibersegurança do Back-end (OWASP API Top 10)', () => {
+  let prevSessionSecret: string | undefined;
+  beforeAll(() => {
+    prevSessionSecret = process.env.SESSION_SECRET;
+    process.env.SESSION_SECRET = 'vitest_prod_session_secret_non_default_1234567890';
+  });
+  afterAll(() => {
+    if (prevSessionSecret === undefined) {
+      delete process.env.SESSION_SECRET;
+    } else {
+      process.env.SESSION_SECRET = prevSessionSecret;
+    }
+  });
+
   // Mock Data & Identifiers
   const USER_A_ID = '11111111-1111-1111-1111-111111111111'; // Usuário "Meu Trabalho"
   const USER_B_ID = '22222222-2222-2222-2222-222222222222'; // Outro usuário pessoal

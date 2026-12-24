@@ -32,6 +32,18 @@ export function getErrorMessage(err: unknown, fallback = 'Erro inesperado'): str
   return fallback;
 }
 
+export function toFriendlyNetworkErrorMessage(
+  err: unknown,
+  fallback = 'Ocorreu um erro inesperado. Tente novamente.'
+): string {
+  const msg = getErrorMessage(err, '').trim();
+  if (!msg) return fallback;
+  if (/failed to fetch|networkerror|load failed|network request failed|err_internet_disconnected/i.test(msg)) {
+    return 'Sem conexão com a internet. Verifique sua rede e tente novamente.';
+  }
+  return msg;
+}
+
 export function logClientWarning(context: string, err: unknown): void {
   const safeMsg = redactClientSecrets(getErrorMessage(err)).slice(0, 240);
   console.warn(`[OPENsketch][${context}] ${safeMsg}`);

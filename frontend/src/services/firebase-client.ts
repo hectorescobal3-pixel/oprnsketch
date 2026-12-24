@@ -77,7 +77,7 @@ export function getFirebaseFirestoreDb(): Firestore | null {
   return cachedDb;
 }
 
-export async function getCurrentFirebaseIdToken(): Promise<string | null> {
+export async function getCurrentFirebaseIdToken(forceRefresh = false): Promise<string | null> {
   const auth = getFirebaseAuthClient();
   if (!auth) return lastIdToken;
   try {
@@ -87,13 +87,43 @@ export async function getCurrentFirebaseIdToken(): Promise<string | null> {
   }
   if (auth.currentUser) {
     try {
-      lastIdToken = await auth.currentUser.getIdToken();
+      lastIdToken = await auth.currentUser.getIdToken(forceRefresh);
       return lastIdToken;
     } catch {
       return lastIdToken;
     }
   }
   return lastIdToken;
+}
+
+export async function fetchWithAuthRetry(
+  input: RequestInfo | URL,
+  init: RequestInit = {}
+): Promise<Response> {
+  const buildInit = (token: string | null): RequestInit => {
+    const headers = new Headers(init.headers || {});
+    if (token) {
+      headers.set('Authorization', `Bearer ${token}`);
+    }
+    return {
+      ...init,
+      headers,
+      credentials: init.credentials ?? 'include',
+    };
+  };
+
+  const initialToken = await getCurrentFirebaseIdToken(false);
+  const firstRes = await fetch(input, buildInit(initialToken));
+  if (firstRes.status !== 401) {
+    return firstRes;
+  }
+
+  const refreshedToken = await getCurrentFirebaseIdToken(true);
+  if (!refreshedToken || refreshedToken === initialToken) {
+    return firstRes;
+  }
+
+  return fetch(input, buildInit(refreshedToken));
 }
 
 export function subscribeFirebaseAuthState(

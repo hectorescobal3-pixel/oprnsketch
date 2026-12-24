@@ -65,6 +65,8 @@ export function toUserPlanDTO(u: UserPlanRecord) {
     planStatus: u.planStatus,
     lifetimeAccess: u.lifetimeAccess,
     unlimitedQuota: u.unlimitedQuota,
+    hasCpfBound: Boolean(u.hasCpfBound || u.cpfHash),
+    ...(u.cpfLast4 ? { cpfLast4: u.cpfLast4 } : {}),
     updatedAt: u.updatedAt,
   };
 }

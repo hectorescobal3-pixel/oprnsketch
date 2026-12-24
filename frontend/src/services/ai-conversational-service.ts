@@ -6,7 +6,7 @@
 
 import { AppStorage, ScopeType, normalizeWorkspaceEnv } from './app-storage';
 import { applyAuthenticatedPlanState, getActiveRuntimePlan, getApiBaseUrl, isActiveOwner } from './user-plan-service';
-import { getCurrentFirebaseIdToken } from './firebase-client';
+import { fetchWithAuthRetry, getCurrentFirebaseIdToken } from './firebase-client';
 import { getByokGeminiKey, hasByokGeminiKey } from './byok-key-store';
 import {
   ClientRegistrationMode,
@@ -454,14 +454,11 @@ ${leadsSummary}
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 10000);
       try {
-        const idToken = await getCurrentFirebaseIdToken();
-        const res = await fetch(`${getApiBaseUrl()}/api/ai/quota`, {
+        const res = await fetchWithAuthRetry(`${getApiBaseUrl()}/api/ai/quota`, {
           method: 'GET',
           headers: {
             ...this.getAiSecurityHeaders(),
-            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
           },
-          credentials: 'include',
           signal: controller.signal,
         });
         if (res.ok) {
@@ -533,34 +530,48 @@ ${leadsSummary}
       return null;
     }
 
-    const fetchImpl = customFetch || (typeof window !== 'undefined' ? window.fetch.bind(window) : fetch);
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 24000);
 
     try {
-      const idToken = await getCurrentFirebaseIdToken();
-      const response = await fetchImpl(`${getApiBaseUrl()}/api/ai/chat`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Workspace-Context': snapshot?.isCorporate ? 'corporate' : 'personal',
-          ...this.getAiSecurityHeaders(),
-          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
-        },
-        credentials: 'include',
-        body: JSON.stringify({
-          prompt: query.slice(0, 1500),
-          workspaceSnapshot: snapshot,
-          attachment: attachment
-            ? {
-                fileName: attachment.fileName,
-                mimeType: attachment.mimeType,
-                base64Data: attachment.base64Data,
-              }
-            : undefined,
-        }),
-        signal: controller.signal,
+      const chatUrl = `${getApiBaseUrl()}/api/ai/chat`;
+      const chatHeaders: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Workspace-Context': snapshot?.isCorporate ? 'corporate' : 'personal',
+        ...this.getAiSecurityHeaders(),
+      };
+      const chatBody = JSON.stringify({
+        prompt: query.slice(0, 1500),
+        workspaceSnapshot: snapshot,
+        attachment: attachment
+          ? {
+              fileName: attachment.fileName,
+              mimeType: attachment.mimeType,
+              base64Data: attachment.base64Data,
+            }
+          : undefined,
       });
+
+      const response = customFetch
+        ? await (async () => {
+            const idToken = await getCurrentFirebaseIdToken();
+            return customFetch(chatUrl, {
+              method: 'POST',
+              headers: {
+                ...chatHeaders,
+                ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+              },
+              credentials: 'include',
+              body: chatBody,
+              signal: controller.signal,
+            });
+          })()
+        : await fetchWithAuthRetry(chatUrl, {
+            method: 'POST',
+            headers: chatHeaders,
+            body: chatBody,
+            signal: controller.signal,
+          });
 
       if (!response.ok) {
         let errCode = '';
@@ -1414,15 +1425,12 @@ Estou aqui para ajudar você na sua rotina em **${snapshot.profile.profession}**
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 10000);
       try {
-        const idToken = await getCurrentFirebaseIdToken();
-        const response = await fetch(`${getApiBaseUrl()}/api/prospecting/generate-phrases`, {
+        const response = await fetchWithAuthRetry(`${getApiBaseUrl()}/api/prospecting/generate-phrases`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             ...this.getAiSecurityHeaders(),
-            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
           },
-          credentials: 'include',
           body: JSON.stringify({
             profession: params.profession,
             state: params.state,

@@ -92,7 +92,9 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
       setFormImagePreview(compressedDataUrl);
       showToast('✓ Imagem validada e protegida com sucesso.');
     } catch (err: unknown) {
-      console.warn('OPENsketch File Armor: Upload bloqueado por segurança:', err);
+      if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV) {
+        console.warn('OPENsketch File Armor: Upload bloqueado por segurança:', err);
+      }
       const errMsg = err instanceof Error && err.message ? err.message : 'Arquivo não permitido ou inválido. Envie apenas fotos JPG, PNG ou WEBP.';
       showToast(errMsg, 4500);
       setFormImagePreview(null);
@@ -146,7 +148,9 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
           : '✓ Novo anúncio adicionado à sua lista com sucesso!'
       );
     } catch (error) {
-      console.error('Falha ao salvar anúncio:', error);
+      if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV) {
+        console.error('Falha ao salvar anúncio:', error);
+      }
       setIsSaving(false);
       showToast('Não foi possível salvar o anúncio. Tente novamente sem a imagem.', 4500);
     }

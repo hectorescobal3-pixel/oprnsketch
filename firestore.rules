@@ -47,6 +47,7 @@ service cloud.firestore {
     //   - leads: list (optional, <= 5000 items)
     //
     // Collection: usage/{uid} - read-only for owner; backend-only writes
+    // Collection: cpf_registry/{cpfHash} - backend-only
     // Collection: paid_activations/{token} - backend-only
     //
     // ===============================================================
@@ -107,14 +108,25 @@ service cloud.firestore {
         && (!('lifetimeAccess' in request.resource.data) || request.resource.data.lifetimeAccess == false);
     }
 
+    function matchesPendingDateField(pending, field) {
+      let expected = pending.get(field, null);
+      return (expected == null)
+        ? (!(field in request.resource.data) || request.resource.data[field] == null)
+        : (field in request.resource.data && request.resource.data[field] == expected);
+    }
+
     function isValidPendingSubscriptionClaim() {
+      let pending = get(/databases/$(database)/documents/pending_subscriptions/$(request.auth.token.email)).data;
       return request.auth.token.email != null
         && request.auth.token.email_verified == true
         && exists(/databases/$(database)/documents/pending_subscriptions/$(request.auth.token.email))
         && request.resource.data.plan in ['essential_monthly', 'pro_lifetime']
-        && request.resource.data.plan == get(/databases/$(database)/documents/pending_subscriptions/$(request.auth.token.email)).data.plan
+        && request.resource.data.plan == pending.plan
         && (!('lifetimeAccess' in request.resource.data)
-            || request.resource.data.lifetimeAccess == (request.resource.data.plan == 'pro_lifetime'));
+            || request.resource.data.lifetimeAccess == (request.resource.data.plan == 'pro_lifetime'))
+        && matchesPendingDateField(pending, 'planStartedAt')
+        && matchesPendingDateField(pending, 'planExpiresAt')
+        && matchesPendingDateField(pending, 'nextBillingDate');
     }
 
     function isValidWorkspacesStatusUpdate(uid) {
@@ -213,6 +225,11 @@ service cloud.firestore {
     match /usage/{uid} {
       allow read: if isOwner(uid);
       allow write: if false;
+    }
+
+    // Índice único de CPF por conta: acesso exclusivo do backend via Admin/ADC.
+    match /cpf_registry/{cpfHash} {
+      allow read, write: if false;
     }
 
     // Ativações pagas via checkout anônimo: acesso exclusivo do backend via Admin/ADC.

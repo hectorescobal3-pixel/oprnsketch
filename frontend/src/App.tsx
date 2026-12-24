@@ -6,38 +6,36 @@ import { Sidebar, NavigationModuleId } from './components/Sidebar';
 import { HomeOperationsCenter } from './components/HomeOperationsCenter';
 import { EnvironmentTransitionOverlay } from './components/EnvironmentTransitionOverlay';
 import type { PublicPageRoute, PlanType } from './components/LandingPage';
-import type { PixPaymentData } from './components/PixPaymentModal';
 
 const AuthScreen = React.lazy(() => import('./components/AuthScreen').then((m) => ({ default: m.AuthScreen })));
 const RegisterScreen = React.lazy(() => import('./components/RegisterScreen').then((m) => ({ default: m.RegisterScreen })));
 const OnboardingScreen = React.lazy(() => import('./components/OnboardingScreen').then((m) => ({ default: m.OnboardingScreen })));
+const CpfBindingScreen = React.lazy(() => import('./components/CpfBindingScreen').then((m) => ({ default: m.CpfBindingScreen })));
 const SplitViewScreen = React.lazy(() => import('./components/SplitViewScreen').then((m) => ({ default: m.SplitViewScreen })));
 const PublicLegalPage = React.lazy(() => import('./components/LegalModal').then((m) => ({ default: m.PublicLegalPage })));
 const LandingPage = React.lazy(() => import('./components/LandingPage').then((m) => ({ default: m.LandingPage })));
 const UpgradeCheckoutModal = React.lazy(() => import('./components/UpgradeCheckoutModal').then((m) => ({ default: m.UpgradeCheckoutModal })));
-const PixPaymentModal = React.lazy(() => import('./components/PixPaymentModal').then((m) => ({ default: m.PixPaymentModal })));
 import {
   SubscriptionPlan,
   clearCachedOwnerState,
   clearCachedPlanForUid,
-  createAnonymousPagBankCheckout,
   getApiBaseUrl,
   getCachedOwnerUnlockState,
   getCachedPlanForUid,
   initDefaultFreeUserPlan,
-  isMasterOwnerEmail,
   subscribeUserPlanRealtime,
   terminateCurrentUserAccount,
   validatePaidActivation,
 } from './services/user-plan-service';
 import {
-  getCurrentFirebaseIdToken,
+  fetchWithAuthRetry,
   getFirebaseAuthClient,
   signOutFirebase,
   subscribeFirebaseAuthState,
 } from './services/firebase-client';
 import { CloudSyncService } from './services/cloud-sync-service';
 import { useToast } from './hooks/useToast';
+import { prepareDocumentOrImageForUpload } from './security/document-upload-validator';
 
 // Import Native Independent Views for each Module (Eliminating all generic placeholders)
 const ClientesView = React.lazy(() => import('./views/ClientesView').then((m) => ({ default: m.ClientesView })));
@@ -183,15 +181,10 @@ export const App: React.FC = () => {
   });
 
   const [isOwner, setIsOwner] = useState<boolean>(() => {
-    if (getCachedOwnerUnlockState()) return true;
-    return isMasterOwnerEmail(currentUser?.email) || isMasterOwnerEmail(getFirebaseAuthClient()?.currentUser?.email);
+    return getCachedOwnerUnlockState();
   });
   const [userPlan, setUserPlan] = useState<SubscriptionPlan>(() => {
-    if (
-      getCachedOwnerUnlockState() ||
-      isMasterOwnerEmail(currentUser?.email) ||
-      isMasterOwnerEmail(getFirebaseAuthClient()?.currentUser?.email)
-    ) {
+    if (getCachedOwnerUnlockState()) {
       return 'pro_lifetime';
     }
     try {
@@ -203,6 +196,7 @@ export const App: React.FC = () => {
       return 'free';
     }
   });
+  const [hasCpfBound, setHasCpfBound] = useState<boolean | null>(null);
 
   const [upgradeModal, setUpgradeModal] = useState<{
     isOpen: boolean;
@@ -222,43 +216,15 @@ export const App: React.FC = () => {
   };
 
   const PENDING_ANON_PIX_STORAGE_KEY = 'opensketch_pending_pix_checkout';
-  const [landingCheckoutLoading, setLandingCheckoutLoading] = useState<PlanType | null>(null);
-  const [landingCheckoutError, setLandingCheckoutError] = useState<string | null>(null);
-  const [landingPixData, setLandingPixData] = useState<PixPaymentData | null>(null);
-  const [landingPixEmail, setLandingPixEmail] = useState<string>('');
-  const [anonCheckoutForm, setAnonCheckoutForm] = useState<{
+  const [landingUpgradeModal, setLandingUpgradeModal] = useState<{
     isOpen: boolean;
-    plan: 'essential_monthly' | 'pro_lifetime';
-    email: string;
-    cpf: string;
-    name: string;
-    error: string | null;
+    highlightPlan: 'essential_monthly' | 'pro_lifetime';
   }>({
     isOpen: false,
-    plan: 'essential_monthly',
-    email: '',
-    cpf: '',
-    name: '',
-    error: null,
+    highlightPlan: 'pro_lifetime',
   });
 
-  const formatAnonCpfCnpj = (value: string): string => {
-    const d = value.replace(/\D/g, '').slice(0, 14);
-    if (d.length <= 11) {
-      return d
-        .replace(/^(\d{3})(\d)/, '$1.$2')
-        .replace(/^(\d{3})\.(\d{3})(\d)/, '$1.$2.$3')
-        .replace(/\.(\d{3})(\d)/, '.$1-$2');
-    }
-    return d
-      .replace(/^(\d{2})(\d)/, '$1.$2')
-      .replace(/^(\d{2})\.(\d{3})(\d)/, '$1.$2.$3')
-      .replace(/\.(\d{3})(\d)/, '.$1/$2')
-      .replace(/(\d{4})(\d)/, '$1-$2');
-  };
-
   const handleLandingPlanSelect = (plan: PlanType) => {
-    setLandingCheckoutError(null);
     if (plan === 'gratuito') {
       try {
         localStorage.removeItem('opensketch_pending_checkout_plan');
@@ -272,97 +238,14 @@ export const App: React.FC = () => {
     const mapped: 'essential_monthly' | 'pro_lifetime' =
       plan === 'essencial' ? 'essential_monthly' : 'pro_lifetime';
 
-    setAnonCheckoutForm((prev) => ({
-      ...prev,
+    setLandingUpgradeModal({
       isOpen: true,
-      plan: mapped,
-      error: null,
-    }));
-  };
-
-  const handleAnonPrePixSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanEmail = anonCheckoutForm.email.trim().toLowerCase();
-    const cleanCpf = anonCheckoutForm.cpf.replace(/\D/g, '');
-    const cleanName = anonCheckoutForm.name.trim();
-
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      setAnonCheckoutForm((prev) => ({
-        ...prev,
-        error: 'Informe um e-mail válido para receber a confirmação e liberar seu acesso.',
-      }));
-      return;
-    }
-    if (cleanCpf.length !== 11 && cleanCpf.length !== 14) {
-      setAnonCheckoutForm((prev) => ({
-        ...prev,
-        error: 'Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido para gerar o PIX no PagBank.',
-      }));
-      return;
-    }
-
-    const planTypeForLoading: PlanType =
-      anonCheckoutForm.plan === 'essential_monthly' ? 'essencial' : 'vitalicio';
-    setLandingCheckoutLoading(planTypeForLoading);
-    setAnonCheckoutForm((prev) => ({ ...prev, error: null }));
-
-    try {
-      const result = await createAnonymousPagBankCheckout(anonCheckoutForm.plan, {
-        email: cleanEmail,
-        name: cleanName || undefined,
-        cpf: cleanCpf,
-        paymentMethod: 'PIX',
-      });
-      if (result.pixCopyPaste) {
-        try {
-          if (typeof sessionStorage !== 'undefined') {
-            sessionStorage.setItem(
-              PENDING_ANON_PIX_STORAGE_KEY,
-              JSON.stringify({
-                referenceId: result.referenceId,
-                email: cleanEmail,
-                plan: result.plan,
-                createdAt: Date.now(),
-              })
-            );
-          }
-        } catch (err: unknown) {
-          logClientWarning('App.savePendingAnonPix', err);
-        }
-        setAnonCheckoutForm((prev) => ({ ...prev, isOpen: false, error: null }));
-        setLandingPixEmail(cleanEmail);
-        setLandingPixData({
-          plan: result.plan,
-          amountCents: result.amountCents,
-          referenceId: result.referenceId,
-          orderId: result.orderId || result.checkoutId,
-          pixCopyPaste: result.pixCopyPaste,
-          pixQrCodeUrl: result.pixQrCodeUrl || null,
-          pixExpiresAt: result.pixExpiresAt || null,
-        });
-        return;
-      }
-      if (result.checkoutUrl) {
-        window.location.href = result.checkoutUrl;
-        return;
-      }
-      const msg = result.message || 'Não foi possível gerar o pagamento PIX no PagBank.';
-      setAnonCheckoutForm((prev) => ({ ...prev, error: msg }));
-      setLandingCheckoutError(msg);
-      showToast(msg, 5000);
-    } catch (rawErr: unknown) {
-      const err = asErrorLike(rawErr);
-      const msg = err.message || 'Erro ao iniciar o checkout do PagBank.';
-      setAnonCheckoutForm((prev) => ({ ...prev, error: msg }));
-      setLandingCheckoutError(msg);
-      showToast(msg, 5000);
-    } finally {
-      setLandingCheckoutLoading(null);
-    }
+      highlightPlan: mapped,
+    });
   };
 
   useEffect(() => {
-    if (currentUser || landingPixData) return;
+    if (currentUser || landingUpgradeModal.isOpen) return;
     if (typeof window === 'undefined' || typeof sessionStorage === 'undefined') return;
 
     let cancelled = false;
@@ -372,6 +255,7 @@ export const App: React.FC = () => {
         if (!raw) return;
         const parsed = JSON.parse(raw) as {
           referenceId?: string;
+          pollSecret?: string;
           email?: string;
           createdAt?: number;
         };
@@ -380,7 +264,10 @@ export const App: React.FC = () => {
           sessionStorage.removeItem(PENDING_ANON_PIX_STORAGE_KEY);
           return;
         }
-        const status = await validatePaidActivation({ ref: parsed.referenceId });
+        const status = await validatePaidActivation({
+          ref: parsed.referenceId,
+          pollSecret: parsed.pollSecret || null,
+        });
         if (!cancelled && status.valid && status.activationToken) {
           sessionStorage.removeItem(PENDING_ANON_PIX_STORAGE_KEY);
           const qs = new URLSearchParams({ token: status.activationToken });
@@ -410,7 +297,7 @@ export const App: React.FC = () => {
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('focus', handleFocus);
     };
-  }, [currentUser, landingPixData]);
+  }, [currentUser, landingUpgradeModal.isOpen]);
 
   useEffect(() => {
     const handlePopState = () => {
@@ -421,17 +308,6 @@ export const App: React.FC = () => {
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
-
-  useEffect(() => {
-    if (!anonCheckoutForm.isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && landingCheckoutLoading === null) {
-        setAnonCheckoutForm((prev) => ({ ...prev, isOpen: false }));
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [anonCheckoutForm.isOpen, landingCheckoutLoading]);
 
   useEffect(() => {
     if (typeof document === 'undefined' || currentUser) return;
@@ -501,9 +377,9 @@ export const App: React.FC = () => {
         (window.location.search.includes('token=') || window.location.search.includes('ref='));
       if (isActivatingPaid) return;
       const wsStatus = await CloudSyncService.fetchWorkspacesStatus(fbUser.uid);
-      const isMasterFbUser = isMasterOwnerEmail(fbUser.email);
+      const isMasterFbUser = getCachedOwnerUnlockState();
       if (isMasterFbUser) {
-        AppStorage.seedMasterAccountDefaults(fbUser.uid);
+        AppStorage.seedMasterAccountDefaults(fbUser.uid, fbUser.email || undefined);
         setIsOwner(true);
         setUserPlan('pro_lifetime');
         if (wsStatus.corporate !== 'closed') {
@@ -573,7 +449,10 @@ export const App: React.FC = () => {
 
   // Listener em tempo real (Firestore onSnapshot + SSE) em users/{uid}
   useEffect(() => {
-    if (!currentUser?.email) return;
+    if (!currentUser?.email) {
+      setHasCpfBound(null);
+      return;
+    }
     const isActivatingPaid =
       typeof window !== 'undefined' &&
       (window.location.pathname.includes('/criar-conta') || window.location.pathname.includes('/ativar-conta')) &&
@@ -589,6 +468,9 @@ export const App: React.FC = () => {
         const ownerActive = Boolean(doc.isOwner || doc.role === 'owner');
         setIsOwner(ownerActive);
         if (ownerActive) {
+          AppStorage.seedMasterAccountDefaults(resolvedUid, doc.email || currentUser.email);
+          setHasCpfBound(true);
+          setIsOnboardingActive(false);
           try {
             localStorage.removeItem('opensketch_user_plan');
             localStorage.removeItem('opensketch_ai_quota_snapshot');
@@ -596,6 +478,8 @@ export const App: React.FC = () => {
           } catch (err: unknown) {
       logClientWarning('App.op_16568', err);
     }
+        } else if (typeof doc.hasCpfBound === 'boolean') {
+          setHasCpfBound(doc.hasCpfBound);
         }
         const nextPlan = ownerActive ? 'pro_lifetime' : doc.plan;
         setUserPlan((prev) => {
@@ -610,6 +494,11 @@ export const App: React.FC = () => {
       const ownerActive = Boolean(doc.isOwner || doc.role === 'owner');
       const resolved = ownerActive ? 'pro_lifetime' : doc.plan;
       setIsOwner(ownerActive);
+      if (ownerActive) {
+        setHasCpfBound(true);
+      } else if (typeof doc.hasCpfBound === 'boolean') {
+        setHasCpfBound(doc.hasCpfBound);
+      }
       setUserPlan((prev) => {
         if (prev !== resolved && resolved !== 'free') {
           setUpgradeModal((m) => ({ ...m, isOpen: false }));
@@ -678,7 +567,7 @@ export const App: React.FC = () => {
 
   const [isOnboardingActive, setIsOnboardingActive] = useState<boolean>(() => {
     try {
-      if (isMasterOwnerEmail(currentUser?.email) || isOwner) return false;
+      if (isOwner || getCachedOwnerUnlockState()) return false;
       const activeCtx = validateAndParseWorkspaceContext(localStorage.getItem('opensketch_active_context'));
       const envSelected = localStorage.getItem('opensketch_environment_selected') === 'true';
       if (envSelected && activeCtx) {
@@ -831,7 +720,7 @@ export const App: React.FC = () => {
   const handleSelectEnvironment = (selectedContext: WorkspaceContext) => {
     const resolvedUid = currentUser?.uid || getFirebaseAuthClient()?.currentUser?.uid;
     const isClosed = CloudSyncService.isWorkspaceClosed(resolvedUid, selectedContext.type);
-    const masterActive = isMasterOwnerEmail(currentUser?.email) || isOwner;
+    const masterActive = isOwner;
     if (isClosed) {
       saveWorkspaceContext({ type: selectedContext.type });
       setIsOnboardingActive(true);
@@ -862,7 +751,7 @@ export const App: React.FC = () => {
   const handleSwitchContext = (newContext: WorkspaceContext) => {
     const resolvedUid = currentUser?.uid || getFirebaseAuthClient()?.currentUser?.uid;
     const isClosed = CloudSyncService.isWorkspaceClosed(resolvedUid, newContext.type);
-    const masterActive = isMasterOwnerEmail(currentUser?.email) || isOwner;
+    const masterActive = isOwner;
     if (isClosed) {
       saveWorkspaceContext({ type: newContext.type });
       if (newContext.type === 'PERSONAL' && (activeModule === 'prospeccao' || activeModule === 'equipe')) {
@@ -890,7 +779,7 @@ export const App: React.FC = () => {
 
   const handleTransitionOverlayFinished = () => {
     const resolvedUid = currentUser?.uid || getFirebaseAuthClient()?.currentUser?.uid;
-    const masterActive = isMasterOwnerEmail(currentUser?.email) || isOwner;
+    const masterActive = isOwner;
     const targetCtx = pendingContext || { type: 'CORPORATE' as const };
     const isClosed = CloudSyncService.isWorkspaceClosed(resolvedUid, targetCtx.type);
     saveWorkspaceContext(targetCtx);
@@ -912,7 +801,7 @@ export const App: React.FC = () => {
     const otherType = currentType === 'CORPORATE' ? 'PERSONAL' : 'CORPORATE';
     const currentLabel = currentType === 'CORPORATE' ? 'Minha Empresa' : 'Meu Trabalho';
     const otherLabel = otherType === 'CORPORATE' ? 'Minha Empresa' : 'Meu Trabalho';
-    const masterActive = isMasterOwnerEmail(currentUser?.email) || isOwner;
+    const masterActive = isOwner;
 
     // Limpa os dados locais e onboarding do ambiente atual e remove da nuvem
     AppStorage.clearEnvironmentData(currentType);
@@ -980,36 +869,29 @@ export const App: React.FC = () => {
 
   // Document upload / paste real extraction via /api/clients/extract-document
   const handleFileReceived = async (file: File) => {
-    if (file.size > 5 * 1024 * 1024) {
-      showToast('Arquivo muito grande. O limite máximo para digitalização é de 5 MB.');
-      return;
-    }
-
     setUploadProgress(25);
     const timer = setInterval(() => {
       setUploadProgress((prev) => (prev >= 85 ? 85 : prev + 15));
     }, 180);
 
     try {
-      const base64Data = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ''));
-        reader.onerror = () => reject(new Error('Falha ao ler o arquivo selecionado.'));
-        reader.readAsDataURL(file);
-      });
+      const prepared = await prepareDocumentOrImageForUpload(file);
+      if (!prepared.ok) {
+        clearInterval(timer);
+        setUploadProgress(0);
+        showToast(prepared.reason);
+        return;
+      }
 
-      const idToken = await getCurrentFirebaseIdToken();
-      const res = await fetch(`${getApiBaseUrl()}/api/clients/extract-document`, {
+      const res = await fetchWithAuthRetry(`${getApiBaseUrl()}/api/clients/extract-document`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
         },
-        credentials: 'include',
         body: JSON.stringify({
           fileName: file.name,
-          mimeType: file.type || 'image/png',
-          base64Data,
+          mimeType: prepared.mimeType,
+          base64Data: prepared.base64Data,
         }),
       });
 
@@ -1251,7 +1133,9 @@ export const App: React.FC = () => {
               localStorage.setItem('opensketch_theme', newTheme);
             }}
             userEmail={currentUser?.email || 'usuario@opensketch.app'}
+            userPlan={userPlan}
             isOwner={isOwner}
+            onRequestUpgrade={openUpgradeModal}
             onDeactivateCurrentProfile={handleDeactivateCurrentProfile}
             onTerminateFullAccount={handleTerminateFullAccount}
           />
@@ -1467,8 +1351,8 @@ export const App: React.FC = () => {
             <AuthScreen
             onLoginSuccess={(user) => {
               saveUserSession(user);
-              if (isMasterOwnerEmail(user.email)) {
-                AppStorage.seedMasterAccountDefaults(user.uid);
+              if (getCachedOwnerUnlockState()) {
+                AppStorage.seedMasterAccountDefaults(user.uid, user.email);
                 setIsOwner(true);
                 setUserPlan('pro_lifetime');
                 setIsOnboardingActive(false);
@@ -1510,242 +1394,87 @@ export const App: React.FC = () => {
           currentRoute={landingRoute}
           onNavigate={navigatePublic}
           onSelectPlan={handleLandingPlanSelect}
-          checkoutLoadingPlan={landingCheckoutLoading}
-          checkoutError={landingCheckoutError}
         />
         </React.Suspense>
-        {anonCheckoutForm.isOpen && (
-          <div
-            onClick={() => !landingCheckoutLoading && setAnonCheckoutForm((prev) => ({ ...prev, isOpen: false }))}
-            style={{
-              position: 'fixed',
-              inset: 0,
-              backgroundColor: 'rgba(5, 7, 10, 0.84)',
-              backdropFilter: 'blur(8px)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              zIndex: 3400,
-              padding: '16px',
-            }}
-          >
-            <form
-              className="responsive-modal-card"
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="anon-checkout-title"
-              onSubmit={handleAnonPrePixSubmit}
-              onClick={(e) => e.stopPropagation()}
-              style={{
-                backgroundColor: '#11151C',
-                border: '1px solid #3B5B78',
-                borderRadius: '18px',
-                maxWidth: '440px',
-                width: '100%',
-                maxHeight: '92vh',
-                overflowY: 'auto',
-                padding: '26px',
-                boxShadow: '0 24px 64px rgba(0, 0, 0, 0.8)',
-                color: '#F8FAFC',
-                boxSizing: 'border-box',
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px', marginBottom: '14px' }}>
-                <div>
-                  <div
-                    style={{
-                      display: 'inline-block',
-                      fontSize: '11px',
-                      fontWeight: 700,
-                      textTransform: 'uppercase',
-                      letterSpacing: '0.06em',
-                      color: '#93C5FD',
-                      backgroundColor: 'rgba(59, 91, 120, 0.25)',
-                      border: '1px solid #3B5B78',
-                      padding: '3px 10px',
-                      borderRadius: '999px',
-                      marginBottom: '8px',
-                    }}
-                  >
-                    Checkout Seguro PagBank • PIX
-                  </div>
-                  <h2 id="anon-checkout-title" style={{ margin: 0, fontSize: '20px', fontWeight: 700, color: '#F8FAFC' }}>
-                    {anonCheckoutForm.plan === 'pro_lifetime'
-                      ? 'Plano Completo Vitalício (R$ 119,99)'
-                      : 'Plano Essencial Mensal (R$ 39,99/mês)'}
-                  </h2>
-                </div>
-                <button
-                  type="button"
-                  disabled={landingCheckoutLoading !== null}
-                  onClick={() => setAnonCheckoutForm((prev) => ({ ...prev, isOpen: false }))}
-                  aria-label="Fechar"
-                  style={{
-                    background: '#1C1E22',
-                    border: '1px solid #2D3540',
-                    color: '#94A3B8',
-                    borderRadius: '8px',
-                    width: '34px',
-                    height: '34px',
-                    cursor: 'pointer',
-                    fontSize: '16px',
-                    flexShrink: 0,
-                  }}
-                >
-                  ✕
-                </button>
-              </div>
-              <p style={{ margin: '0 0 16px 0', fontSize: '13px', color: '#94A3B8', lineHeight: 1.5 }}>
-                Informe seu e-mail e CPF para vincular o plano automaticamente após o pagamento (via senha ou botão Google) e enviar a confirmação por e-mail.
-              </p>
-
-              {anonCheckoutForm.error && (
-                <div
-                  style={{
-                    marginBottom: '14px',
-                    padding: '10px 12px',
-                    borderRadius: '8px',
-                    backgroundColor: 'rgba(239, 68, 68, 0.14)',
-                    border: '1px solid rgba(239, 68, 68, 0.45)',
-                    color: '#FCA5A5',
-                    fontSize: '12.5px',
-                    lineHeight: 1.45,
-                  }}
-                >
-                  {anonCheckoutForm.error}
-                </div>
-              )}
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginBottom: '18px' }}>
-                <div>
-                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#CBD5E1', marginBottom: '5px' }}>
-                    E-mail para acesso *
-                  </label>
-                  <input
-                    type="email"
-                    required
-                    autoFocus
-                    value={anonCheckoutForm.email}
-                    onChange={(e) => setAnonCheckoutForm((prev) => ({ ...prev, email: e.target.value }))}
-                    placeholder="seu@email.com"
-                    style={{
-                      width: '100%',
-                      boxSizing: 'border-box',
-                      padding: '10px 12px',
-                      borderRadius: '8px',
-                      border: '1px solid #2D3540',
-                      backgroundColor: '#090B0E',
-                      color: '#F8FAFC',
-                      fontSize: '14px',
-                    }}
-                  />
-                </div>
-                <div>
-                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#CBD5E1', marginBottom: '5px' }}>
-                    CPF ou CNPJ *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    inputMode="numeric"
-                    value={anonCheckoutForm.cpf}
-                    onChange={(e) =>
-                      setAnonCheckoutForm((prev) => ({ ...prev, cpf: formatAnonCpfCnpj(e.target.value) }))
-                    }
-                    placeholder="000.000.000-00"
-                    style={{
-                      width: '100%',
-                      boxSizing: 'border-box',
-                      padding: '10px 12px',
-                      borderRadius: '8px',
-                      border: '1px solid #2D3540',
-                      backgroundColor: '#090B0E',
-                      color: '#F8FAFC',
-                      fontSize: '14px',
-                    }}
-                  />
-                </div>
-                <div>
-                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#CBD5E1', marginBottom: '5px' }}>
-                    Nome completo (opcional)
-                  </label>
-                  <input
-                    type="text"
-                    value={anonCheckoutForm.name}
-                    onChange={(e) => setAnonCheckoutForm((prev) => ({ ...prev, name: e.target.value }))}
-                    placeholder="Como deseja ser chamado(a)"
-                    style={{
-                      width: '100%',
-                      boxSizing: 'border-box',
-                      padding: '10px 12px',
-                      borderRadius: '8px',
-                      border: '1px solid #2D3540',
-                      backgroundColor: '#090B0E',
-                      color: '#F8FAFC',
-                      fontSize: '14px',
-                    }}
-                  />
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={landingCheckoutLoading !== null}
-                style={{
-                  width: '100%',
-                  padding: '12px',
-                  borderRadius: '10px',
-                  border: '1px solid #4A7296',
-                  backgroundColor: '#2C4863',
-                  color: '#FFFFFF',
-                  fontSize: '14px',
-                  fontWeight: 700,
-                  cursor: landingCheckoutLoading ? 'wait' : 'pointer',
-                  opacity: landingCheckoutLoading ? 0.72 : 1,
-                }}
-              >
-                {landingCheckoutLoading ? 'Gerando QR Code PIX PagBank...' : 'Gerar QR Code PIX agora'}
-              </button>
-            </form>
-          </div>
-        )}
+        {landingUpgradeModal.isOpen && (() => {
+          const fbUser = getFirebaseAuthClient()?.currentUser;
+          const isLandingAnonymous = !currentUser && !fbUser;
+          return (
+            <React.Suspense fallback={null}>
+              <UpgradeCheckoutModal
+                isOpen={landingUpgradeModal.isOpen}
+                currentPlan={isLandingAnonymous ? 'free' : userPlan}
+                initialHighlightPlan={landingUpgradeModal.highlightPlan}
+                userName={fbUser?.displayName || undefined}
+                isAnonymous={isLandingAnonymous}
+                onClose={() => setLandingUpgradeModal((prev) => ({ ...prev, isOpen: false }))}
+                onActivationConfirmed={
+                  isLandingAnonymous
+                    ? (activationToken, email) => {
+                        setLandingUpgradeModal((prev) => ({ ...prev, isOpen: false }));
+                        const resolvedEmail = (email || '').trim();
+                        const qs = new URLSearchParams({ token: activationToken });
+                        if (resolvedEmail) qs.set('email', resolvedEmail);
+                        if (typeof window !== 'undefined') {
+                          window.history.pushState({}, '', `/criar-conta?${qs.toString()}`);
+                        }
+                        setPublicRoute('/criar-conta');
+                      }
+                    : undefined
+                }
+              />
+            </React.Suspense>
+          );
+        })()}
         {renderFloatingToast()}
-        {Boolean(landingPixData) && (
-          <React.Suspense fallback={null}>
-            <PixPaymentModal
-          isOpen={Boolean(landingPixData)}
-          data={landingPixData}
-          isAnonymous={true}
-          onClose={() => {
-            setLandingPixData(null);
-            try {
-              if (typeof sessionStorage !== 'undefined') {
-                sessionStorage.removeItem(PENDING_ANON_PIX_STORAGE_KEY);
+      </>
+    );
+  }
+
+  const handleLogout = () => {
+    const apiBase = getApiBaseUrl();
+    if (apiBase) {
+      fetch(`${apiBase}/api/auth/logout`, {
+        method: 'POST',
+        credentials: 'include',
+      }).catch((err: unknown) => logClientWarning('App.handlePlanActivated', err));
+    }
+    CloudSyncService.stopRealtimeSync();
+    signOutFirebase();
+    AppStorage.clearAllLocalSessionData();
+    AppStorage.setActiveUserUid('anon');
+    clearCachedOwnerState();
+    clearCachedPlanForUid(currentUser?.uid);
+    setIsOwner(false);
+    setHasCpfBound(null);
+    setUserPlan('free');
+    setIsOnboardingActive(false);
+    setIsEnvironmentSelected(false);
+    setActiveModule('inicio');
+    setChatResetKey((k) => k + 1);
+    saveUserSession(null);
+    navigatePublic('/');
+  };
+
+  // 2.5. Gate obrigatório de vínculo único de CPF para contas autenticadas sem CPF vinculado
+  if (!isOwner && hasCpfBound === false) {
+    return (
+      <>
+        <React.Suspense fallback={<ModuleLoadingFallback />}>
+          <CpfBindingScreen
+            userEmail={currentUser.email}
+            userName={currentUser.name}
+            onBound={(doc) => {
+              setHasCpfBound(true);
+              if (doc.plan) {
+                setUserPlan(doc.plan);
               }
-            } catch (err: unknown) {
-              logClientWarning('App.clearPendingAnonPixOnClose', err);
-            }
-          }}
-          onActivationConfirmed={(activationToken, email) => {
-            setLandingPixData(null);
-            try {
-              if (typeof sessionStorage !== 'undefined') {
-                sessionStorage.removeItem(PENDING_ANON_PIX_STORAGE_KEY);
-              }
-            } catch (err: unknown) {
-              logClientWarning('App.clearPendingAnonPixOnConfirm', err);
-            }
-            const resolvedEmail = (email || landingPixEmail || '').trim();
-            const qs = new URLSearchParams({ token: activationToken });
-            if (resolvedEmail) qs.set('email', resolvedEmail);
-            if (typeof window !== 'undefined') {
-              window.history.pushState({}, '', `/criar-conta?${qs.toString()}`);
-            }
-            setPublicRoute('/criar-conta');
-          }}
-        />
-          </React.Suspense>
-        )}
+              showToast('✓ CPF vinculado com segurança à sua conta!');
+            }}
+            onLogout={handleLogout}
+          />
+        </React.Suspense>
+        {renderFloatingToast()}
       </>
     );
   }
@@ -1753,7 +1482,7 @@ export const App: React.FC = () => {
   // 3. Guided Onboarding (Passo 3: Questionário de 2 passos exibido APENAS NO PRIMEIRO ACESSO do perfil, nunca para conta mestre)
   const onboardingUid = currentUser?.uid || getFirebaseAuthClient()?.currentUser?.uid;
   const isCurrentWorkspaceClosed = CloudSyncService.isWorkspaceClosed(onboardingUid, context.type);
-  if (isOnboardingActive && ((!isOwner && !isMasterOwnerEmail(currentUser?.email)) || isCurrentWorkspaceClosed)) {
+  if (isOnboardingActive && (!isOwner || isCurrentWorkspaceClosed)) {
     return (
       <>
         <React.Suspense fallback={<ModuleLoadingFallback />}>
@@ -1847,29 +1576,7 @@ export const App: React.FC = () => {
           setIsMobileMenuOpen(false);
         }}
         onToggleMobileMenu={() => setIsMobileMenuOpen((prev) => !prev)}
-        onLogout={() => {
-          const apiBase = getApiBaseUrl();
-          if (apiBase) {
-            fetch(`${apiBase}/api/auth/logout`, {
-              method: 'POST',
-              credentials: 'include',
-            }).catch((err: unknown) => logClientWarning('App.handlePlanActivated', err));
-          }
-          CloudSyncService.stopRealtimeSync();
-          signOutFirebase();
-          AppStorage.clearAllLocalSessionData();
-          AppStorage.setActiveUserUid('anon');
-          clearCachedOwnerState();
-          clearCachedPlanForUid(currentUser?.uid);
-          setIsOwner(false);
-          setUserPlan('free');
-          setIsOnboardingActive(false);
-          setIsEnvironmentSelected(false);
-          setActiveModule('inicio');
-          setChatResetKey((k) => k + 1);
-          saveUserSession(null);
-          navigatePublic('/');
-        }}
+        onLogout={handleLogout}
       />
 
       {/* ================= 2. TRANSIÇÃO ANIMADA DA LOGO (EXCLUSIVA PARA "MINHA EMPRESA") ================= */}

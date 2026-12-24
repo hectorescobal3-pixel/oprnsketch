@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { createPagBankCheckout, SubscriptionPlan } from '../services/user-plan-service';
+import { startUnifiedPagBankCheckout, SubscriptionPlan } from '../services/user-plan-service';
 import { encryptCardWithPagBankSdk } from '../services/pagbank-sdk';
 import { PixPaymentModal, PixPaymentData } from './PixPaymentModal';
-import { asErrorLike } from '../utils/safe-log';
+import { toFriendlyNetworkErrorMessage } from '../utils/safe-log';
 
 interface UpgradeCheckoutModalProps {
   isOpen: boolean;
@@ -10,7 +10,9 @@ interface UpgradeCheckoutModalProps {
   initialHighlightPlan?: 'essential_monthly' | 'pro_lifetime';
   lockedFeatureName?: string | null;
   userName?: string;
+  isAnonymous?: boolean;
   onClose: () => void;
+  onActivationConfirmed?: (activationToken: string, email?: string) => void;
 }
 
 export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
@@ -19,11 +21,15 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
   initialHighlightPlan = 'pro_lifetime',
   lockedFeatureName,
   userName,
+  isAnonymous = false,
   onClose,
+  onActivationConfirmed,
 }) => {
   const [loadingPlan, setLoadingPlan] = useState<'essential_monthly' | 'pro_lifetime' | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [pixData, setPixData] = useState<PixPaymentData | null>(null);
+  const [customerEmail, setCustomerEmail] = useState('');
+  const [customerName, setCustomerName] = useState(userName || '');
   const [customerCpf, setCustomerCpf] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<'PIX' | 'CREDIT_CARD'>('PIX');
   const [cardHolder, setCardHolder] = useState('');
@@ -70,6 +76,14 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
 
   const handleCheckout = async (plan: 'essential_monthly' | 'pro_lifetime') => {
     const cleanCpf = customerCpf.replace(/\D/g, '');
+    const cleanEmail = customerEmail.trim().toLowerCase();
+    const cleanName = (customerName || userName || '').trim();
+
+    if (isAnonymous && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setStatusMessage('Informe um e-mail válido para receber a confirmação e liberar seu acesso.');
+      return;
+    }
+
     if (cleanCpf.length !== 11 && cleanCpf.length !== 14) {
       setStatusMessage('Informe seu CPF (11 dígitos) ou CNPJ (14 dígitos) para emitir a cobrança no PagBank.');
       return;
@@ -94,7 +108,9 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
           expYear: cardExpYear,
           securityCode: cardCvv,
         });
-        result = await createPagBankCheckout(plan, userName, {
+        result = await startUnifiedPagBankCheckout(plan, {
+          name: cleanName || undefined,
+          email: isAnonymous ? cleanEmail : undefined,
           cpf: cleanCpf,
           paymentMethod: 'CREDIT_CARD',
           encryptedCard: encrypted.encryptedCard,
@@ -104,7 +120,9 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
         setCardNumber('');
         setCardCvv('');
       } else {
-        result = await createPagBankCheckout(plan, userName, {
+        result = await startUnifiedPagBankCheckout(plan, {
+          name: cleanName || undefined,
+          email: isAnonymous ? cleanEmail : undefined,
           cpf: cleanCpf,
           paymentMethod: 'PIX',
         });
@@ -112,6 +130,10 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
       if (result.mode === 'pagbank_card') {
         const st = String(result.chargeStatus || '').toUpperCase();
         if (result.activated) {
+          if (result.isAnonymous && result.activationToken && onActivationConfirmed) {
+            onActivationConfirmed(result.activationToken, cleanEmail);
+            return;
+          }
           setStatusMessage('✓ Pagamento no Cartão de Crédito aprovado! Seus módulos foram liberados.');
           setTimeout(() => onClose(), 900);
         } else if (st === 'DECLINED' || st === 'CANCELED') {
@@ -125,6 +147,22 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
           );
         }
       } else if (result.pixCopyPaste) {
+        if (result.isAnonymous && typeof sessionStorage !== 'undefined') {
+          try {
+            sessionStorage.setItem(
+              'opensketch_pending_pix_checkout',
+              JSON.stringify({
+                referenceId: result.referenceId,
+                pollSecret: result.pollSecret || null,
+                email: cleanEmail,
+                plan: result.plan,
+                createdAt: Date.now(),
+              })
+            );
+          } catch {
+            // Ignorar erro de storage em navegação privada
+          }
+        }
         setPixData({
           plan: result.plan,
           amountCents: result.amountCents,
@@ -133,6 +171,7 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
           pixCopyPaste: result.pixCopyPaste,
           pixQrCodeUrl: result.pixQrCodeUrl || null,
           pixExpiresAt: result.pixExpiresAt || null,
+          pollSecret: result.pollSecret || null,
         });
       } else if (result.checkoutUrl) {
         window.open(result.checkoutUrl, '_blank', 'noopener,noreferrer');
@@ -146,8 +185,9 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
         );
       }
     } catch (rawErr: unknown) {
-      const err = asErrorLike(rawErr);
-      setStatusMessage(err?.message || 'Erro ao iniciar checkout PagBank.');
+      setStatusMessage(
+        toFriendlyNetworkErrorMessage(rawErr, 'Erro ao iniciar checkout PagBank.')
+      );
     } finally {
       setLoadingPlan(null);
     }
@@ -238,36 +278,99 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
           </div>
         )}
 
-        <div style={{ marginBottom: '14px' }}>
-          <label
-            style={{
-              display: 'block',
-              fontSize: '12px',
-              fontWeight: 600,
-              color: '#CBD5E1',
-              marginBottom: '6px',
-            }}
-          >
-            CPF ou CNPJ do pagador (obrigatório para PIX e Cartão PagBank)
-          </label>
-          <input
-            type="text"
-            inputMode="numeric"
-            value={customerCpf}
-            onChange={(e) => setCustomerCpf(formatCpfOrCnpj(e.target.value))}
-            placeholder="000.000.000-00"
-            style={{
-              width: '100%',
-              maxWidth: '280px',
-              boxSizing: 'border-box',
-              padding: '10px 12px',
-              borderRadius: '8px',
-              border: '1px solid #334155',
-              backgroundColor: '#090B0E',
-              color: '#F8FAFC',
-              fontSize: '13.5px',
-            }}
-          />
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', marginBottom: '14px' }}>
+          {isAnonymous && (
+            <>
+              <div style={{ flex: '1 1 220px' }}>
+                <label
+                  style={{
+                    display: 'block',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    color: '#CBD5E1',
+                    marginBottom: '6px',
+                  }}
+                >
+                  E-mail para acesso *
+                </label>
+                <input
+                  type="email"
+                  value={customerEmail}
+                  onChange={(e) => setCustomerEmail(e.target.value)}
+                  placeholder="seu@email.com"
+                  style={{
+                    width: '100%',
+                    boxSizing: 'border-box',
+                    padding: '10px 12px',
+                    borderRadius: '8px',
+                    border: '1px solid #334155',
+                    backgroundColor: '#090B0E',
+                    color: '#F8FAFC',
+                    fontSize: '13.5px',
+                  }}
+                />
+              </div>
+              <div style={{ flex: '1 1 180px' }}>
+                <label
+                  style={{
+                    display: 'block',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    color: '#CBD5E1',
+                    marginBottom: '6px',
+                  }}
+                >
+                  Nome completo (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={customerName}
+                  onChange={(e) => setCustomerName(e.target.value)}
+                  placeholder="Seu nome"
+                  style={{
+                    width: '100%',
+                    boxSizing: 'border-box',
+                    padding: '10px 12px',
+                    borderRadius: '8px',
+                    border: '1px solid #334155',
+                    backgroundColor: '#090B0E',
+                    color: '#F8FAFC',
+                    fontSize: '13.5px',
+                  }}
+                />
+              </div>
+            </>
+          )}
+          <div style={{ flex: '1 1 200px', maxWidth: isAnonymous ? undefined : '280px' }}>
+            <label
+              style={{
+                display: 'block',
+                fontSize: '12px',
+                fontWeight: 600,
+                color: '#CBD5E1',
+                marginBottom: '6px',
+              }}
+            >
+              CPF ou CNPJ do pagador *
+            </label>
+            <input
+              type="text"
+              inputMode="numeric"
+              value={customerCpf}
+              onChange={(e) => setCustomerCpf(formatCpfOrCnpj(e.target.value))}
+              placeholder="000.000.000-00"
+              style={{
+                width: '100%',
+                boxSizing: 'border-box',
+                padding: '10px 12px',
+                borderRadius: '8px',
+                border: '1px solid #334155',
+                backgroundColor: '#090B0E',
+                color: '#F8FAFC',
+                fontSize: '13.5px',
+              }}
+            />
+          </div>
         </div>
 
         <div style={{ display: 'flex', gap: '8px', marginBottom: '16px', flexWrap: 'wrap' }}>
@@ -496,10 +599,30 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
       <PixPaymentModal
         isOpen={Boolean(pixData)}
         data={pixData}
-        isAnonymous={false}
-        onClose={() => setPixData(null)}
+        isAnonymous={isAnonymous}
+        onClose={() => {
+          setPixData(null);
+          if (isAnonymous && typeof sessionStorage !== 'undefined') {
+            try {
+              sessionStorage.removeItem('opensketch_pending_pix_checkout');
+            } catch {
+              // Ignorar erro de storage
+            }
+          }
+        }}
         onManualRefresh={() => {
           onClose();
+        }}
+        onActivationConfirmed={(token, email) => {
+          setPixData(null);
+          if (isAnonymous && typeof sessionStorage !== 'undefined') {
+            try {
+              sessionStorage.removeItem('opensketch_pending_pix_checkout');
+            } catch {
+              // Ignorar erro de storage
+            }
+          }
+          onActivationConfirmed?.(token, email || customerEmail.trim().toLowerCase() || undefined);
         }}
       />
     </div>

@@ -95,3 +95,71 @@ export function decryptClientSensitiveFields<T extends { documentTaxId?: string;
     ...(record.rg ? { rg: decryptSensitiveField(record.rg) } : {}),
   };
 }
+
+export function isValidCpfDigits(digits: string): boolean {
+  const clean = String(digits || '').replace(/\D/g, '');
+  if (!/^\d{11}$/.test(clean)) return false;
+  if (/^(\d)\1{10}$/.test(clean)) return false;
+  let sum = 0;
+  for (let i = 0; i < 9; i++) sum += Number(clean[i]) * (10 - i);
+  let dv = 11 - (sum % 11);
+  if (dv >= 10) dv = 0;
+  if (dv !== Number(clean[9])) return false;
+  sum = 0;
+  for (let i = 0; i < 10; i++) sum += Number(clean[i]) * (11 - i);
+  dv = 11 - (sum % 11);
+  if (dv >= 10) dv = 0;
+  return dv === Number(clean[10]);
+}
+
+export function isValidCpfOrCnpjDigits(digits: string): boolean {
+  const clean = String(digits || '').replace(/\D/g, '');
+  if (clean.length === 11) {
+    return isValidCpfDigits(clean);
+  }
+  if (/^\d{14}$/.test(clean)) {
+    if (/^(\d)\1{13}$/.test(clean)) return false;
+    const calcDv = (slice: string, weights: number[]) => {
+      const sum = weights.reduce((acc, w, idx) => acc + Number(slice[idx]) * w, 0);
+      const rem = sum % 11;
+      return rem < 2 ? 0 : 11 - rem;
+    };
+    const dv1 = calcDv(clean, [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]);
+    if (dv1 !== Number(clean[12])) return false;
+    const dv2 = calcDv(clean, [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]);
+    return dv2 === Number(clean[13]);
+  }
+  return false;
+}
+
+export function hashCpfBlindIndex(cpfDigits: string): string {
+  const clean = String(cpfDigits || '').replace(/\D/g, '');
+  const secret = (
+    process.env.FIELD_ENCRYPTION_KEY ||
+    process.env.ENCRYPTION_KEY ||
+    process.env.SESSION_SECRET ||
+    ''
+  ).trim();
+  if (!secret && process.env.NODE_ENV === 'production') {
+    throw new Error('FIELD_ENCRYPTION_KEY_NOT_CONFIGURED');
+  }
+  return crypto
+    .createHmac('sha256', secret || 'opensketch_dev_cpf_blind_index_key')
+    .update(clean, 'utf8')
+    .digest('hex');
+}
+
+export function prepareBoundCpfFields(rawCpf: string): {
+  cpfDigits: string;
+  cpfHash: string;
+  cpfEncrypted: string;
+  cpfLast4: string;
+} {
+  const cpfDigits = String(rawCpf || '').replace(/\D/g, '');
+  return {
+    cpfDigits,
+    cpfHash: hashCpfBlindIndex(cpfDigits),
+    cpfEncrypted: encryptSensitiveField(cpfDigits),
+    cpfLast4: cpfDigits.slice(-4),
+  };
+}

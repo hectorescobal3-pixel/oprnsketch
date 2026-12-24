@@ -1,10 +1,14 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { WorkspaceContext } from '../components/HeaderNavigation';
 import { AiConversationalService } from '../services/ai-conversational-service';
 import { AppStorage, TAX_REGIME_OPTIONS } from '../services/app-storage';
-import { getCurrentFirebaseIdToken } from '../services/firebase-client';
+import { fetchWithAuthRetry } from '../services/firebase-client';
 import { getApiBaseUrl } from '../services/user-plan-service';
 import { formatBRL } from '../utils/formatters';
+import {
+  DOCUMENT_IMPORT_ACCEPT,
+  prepareDocumentOrImageForUpload,
+} from '../security/document-upload-validator';
 
 interface FinanceiroViewProps {
   context: WorkspaceContext;
@@ -68,36 +72,87 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
     return typeof profile.defaultTaxRate === 'number' ? String(profile.defaultTaxRate) : '0';
   };
 
+  const initialSim = AppStorage.getFinancialSim(context.type);
+
   // === Estado: Minha Empresa (CORPORATE - 5 campos essenciais) ===
-  const [currentPrice, setCurrentPrice] = useState<string>('119.99');
-  const [unitCost, setUnitCost] = useState<string>('0');
-  const [commissionPercent, setCommissionPercent] = useState<string>('20');
-  const [taxPercent, setTaxPercent] = useState<string>(() => loadDefaultTaxFromProfile());
-  const [monthlyProfitGoal, setMonthlyProfitGoal] = useState<string>('1000');
+  const [currentPrice, setCurrentPrice] = useState<string>(() => initialSim.currentPrice || '119.99');
+  const [unitCost, setUnitCost] = useState<string>(() => initialSim.unitCost || '0');
+  const [commissionPercent, setCommissionPercent] = useState<string>(() => initialSim.commissionPercent || '20');
+  const [taxPercent, setTaxPercent] = useState<string>(() => initialSim.taxPercent || loadDefaultTaxFromProfile());
+  const [monthlyProfitGoal, setMonthlyProfitGoal] = useState<string>(() => initialSim.monthlyProfitGoal || '1000');
 
   const [simSnapshot, setSimSnapshot] = useState(() => ({
-    price: 119.99,
-    cost: 0,
-    commissionPct: 20,
-    taxPct: Number(loadDefaultTaxFromProfile()) || 0,
-    profitGoal: 1000,
+    price: Math.max(0, Number(initialSim.currentPrice || '119.99') || 0),
+    cost: Math.max(0, Number(initialSim.unitCost || '0') || 0),
+    commissionPct: Math.max(0, Math.min(80, Number(initialSim.commissionPercent || '20') || 0)),
+    taxPct: Math.max(0, Math.min(80, Number(initialSim.taxPercent || loadDefaultTaxFromProfile()) || 0)),
+    profitGoal: Math.max(0, Number(initialSim.monthlyProfitGoal || '1000') || 0),
   }));
 
+  // === Estado: Meu Trabalho (PERSONAL) ===
+  const [saleTablePrice, setSaleTablePrice] = useState<string>(() => initialSim.saleTablePrice || '0');
+  const [personalCommissionPct, setPersonalCommissionPct] = useState<string>(() => initialSim.personalCommissionPct || '0');
+  const [maxAuthorizedDiscountPct, setMaxAuthorizedDiscountPct] = useState<string>(() => initialSim.maxAuthorizedDiscountPct || '0');
+  const [clientRequestedDiscount, setClientRequestedDiscount] = useState<string>(() => initialSim.clientRequestedDiscount || '0');
+  const [monthlyCommissionGoal, setMonthlyCommissionGoal] = useState<string>(() => initialSim.monthlyCommissionGoal || '0');
+
   useEffect(() => {
-    const nextTax = loadDefaultTaxFromProfile();
+    const saved = AppStorage.getFinancialSim(context.type);
+    const nextTax = saved.taxPercent || loadDefaultTaxFromProfile();
+    const nextPrice = saved.currentPrice || '119.99';
+    const nextCost = saved.unitCost || '0';
+    const nextComm = saved.commissionPercent || '20';
+    const nextGoal = saved.monthlyProfitGoal || '1000';
+
+    setCurrentPrice(nextPrice);
+    setUnitCost(nextCost);
+    setCommissionPercent(nextComm);
     setTaxPercent(nextTax);
-    setSimSnapshot((prev) => ({
-      ...prev,
-      taxPct: Number(nextTax) || 0,
-    }));
+    setMonthlyProfitGoal(nextGoal);
+    setSimSnapshot({
+      price: Math.max(0, Number(nextPrice) || 0),
+      cost: Math.max(0, Number(nextCost) || 0),
+      commissionPct: Math.max(0, Math.min(80, Number(nextComm) || 0)),
+      taxPct: Math.max(0, Math.min(80, Number(nextTax) || 0)),
+      profitGoal: Math.max(0, Number(nextGoal) || 0),
+    });
+
+    setSaleTablePrice(saved.saleTablePrice || '0');
+    setPersonalCommissionPct(saved.personalCommissionPct || '0');
+    setMaxAuthorizedDiscountPct(saved.maxAuthorizedDiscountPct || '0');
+    setClientRequestedDiscount(saved.clientRequestedDiscount || '0');
+    setMonthlyCommissionGoal(saved.monthlyCommissionGoal || '0');
   }, [context.type]);
 
-  // === Estado: Meu Trabalho (PERSONAL) ===
-  const [saleTablePrice, setSaleTablePrice] = useState<string>('0');
-  const [personalCommissionPct, setPersonalCommissionPct] = useState<string>('0');
-  const [maxAuthorizedDiscountPct, setMaxAuthorizedDiscountPct] = useState<string>('0');
-  const [clientRequestedDiscount, setClientRequestedDiscount] = useState<string>('0');
-  const [monthlyCommissionGoal, setMonthlyCommissionGoal] = useState<string>('0');
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      AppStorage.saveFinancialSim(context.type, {
+        currentPrice,
+        unitCost,
+        commissionPercent,
+        taxPercent,
+        monthlyProfitGoal,
+        saleTablePrice,
+        personalCommissionPct,
+        maxAuthorizedDiscountPct,
+        clientRequestedDiscount,
+        monthlyCommissionGoal,
+      });
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [
+    context.type,
+    currentPrice,
+    unitCost,
+    commissionPercent,
+    taxPercent,
+    monthlyProfitGoal,
+    saleTablePrice,
+    personalCommissionPct,
+    maxAuthorizedDiscountPct,
+    clientRequestedDiscount,
+    monthlyCommissionGoal,
+  ]);
   const [strategicSuggestion, setStrategicSuggestion] = useState<{
     suggestedDiscountReais: number;
     suggestedDiscountPct: number;
@@ -111,6 +166,91 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
   const [aiResponse, setAiResponse] = useState<string | null>(null);
   const [aiAgentBadge, setAiAgentBadge] = useState<string>('Mike • Finanças');
   const [isLoadingAi, setIsLoadingAi] = useState<boolean>(false);
+  const [isImportingDoc, setIsImportingDoc] = useState<boolean>(false);
+  const [importFeedback, setImportFeedback] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+  const financeFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleImportFinancialDoc = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setIsImportingDoc(true);
+    setImportFeedback({ type: 'info', text: 'Preparando e extraindo valores do documento com IA...' });
+
+    try {
+      const prepared = await prepareDocumentOrImageForUpload(file);
+      if (!prepared.ok) {
+        setImportFeedback({ type: 'error', text: prepared.reason });
+        setIsImportingDoc(false);
+        return;
+      }
+
+      const res = await fetchWithAuthRetry(`${getApiBaseUrl()}/api/clients/extract-document`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          fileName: file.name,
+          mimeType: prepared.mimeType,
+          base64Data: prepared.base64Data,
+        }),
+      });
+
+      const data = (await res.json().catch(() => ({}))) as {
+        fallback?: boolean;
+        message?: string;
+        extracted?: {
+          total_amount?: number;
+          issuer_name?: string;
+          items?: Array<{ unit_price?: number; total_price?: number }>;
+        } | null;
+      };
+
+      if (!res.ok || data.fallback || !data.extracted) {
+        setImportFeedback({
+          type: 'error',
+          text: data.message || 'Não foi possível extrair valores financeiros deste arquivo.',
+        });
+        return;
+      }
+
+      const ext = data.extracted;
+      const totalAmount = typeof ext.total_amount === 'number' && ext.total_amount > 0 ? ext.total_amount : 0;
+      const firstUnitPrice =
+        Array.isArray(ext.items) && ext.items[0] && typeof ext.items[0].unit_price === 'number' && ext.items[0].unit_price > 0
+          ? ext.items[0].unit_price
+          : 0;
+      const resolvedValue = firstUnitPrice || totalAmount;
+
+      if (resolvedValue > 0) {
+        const valStr = resolvedValue.toFixed(2);
+        if (isPersonalEnv) {
+          setSaleTablePrice(valStr);
+        } else {
+          setCurrentPrice(valStr);
+          setSimSnapshot((prev) => ({ ...prev, price: resolvedValue }));
+        }
+        setImportFeedback({
+          type: 'success',
+          text: `✓ Valor ${formatBRL(resolvedValue)} importado${ext.issuer_name ? ` (${ext.issuer_name})` : ''} para a calculadora!`,
+        });
+      } else {
+        setImportFeedback({
+          type: 'info',
+          text: 'Documento lido, mas nenhum valor monetário foi encontrado para preencher a calculadora.',
+        });
+      }
+    } catch {
+      setImportFeedback({
+        type: 'error',
+        text: 'Erro de conexão ao importar o documento. Tente novamente.',
+      });
+    } finally {
+      setIsImportingDoc(false);
+    }
+  };
 
   const activeProfile = AppStorage.getProfile(context.type);
   const activeRegimeLabel =
@@ -298,20 +438,17 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
         ? `${cleanQuestion}\n\n[Dados atuais da calculadora: ${contextSummary}] Responda exclusivamente como Mike • Finanças de forma prática, calculando individualmente cada valor citado (mesmo sem R$), com comissão em % e R$, imposto, lucro líquido limpo e vendas para a meta.`
         : `Analise os números atuais da calculadora e diga quanto dar de comissão (% e R$), quanto vai de imposto e quanto sobra limpo para a empresa:\n${contextSummary}`;
 
-      const idToken = await getCurrentFirebaseIdToken();
       const apiBase = getApiBaseUrl();
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 16000);
 
       try {
-        const res = await fetch(`${apiBase}/api/ai/chat`, {
+        const res = await fetchWithAuthRetry(`${apiBase}/api/ai/chat`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             'X-Workspace-Context': isPersonalEnv ? 'personal' : 'corporate',
-            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
           },
-          credentials: 'include',
           signal: controller.signal,
           body: JSON.stringify({
             prompt: promptToSend.slice(0, 1500),
@@ -389,20 +526,72 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
               : 'Simule preço mínimo, margem líquida, limite seguro de desconto e metas com apoio direto do Mike • Finanças.'}
           </p>
         </div>
-        <span
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+          <input
+            ref={financeFileInputRef}
+            type="file"
+            accept={DOCUMENT_IMPORT_ACCEPT}
+            style={{ display: 'none' }}
+            onChange={handleImportFinancialDoc}
+          />
+          <button
+            type="button"
+            disabled={isImportingDoc}
+            onClick={() => financeFileInputRef.current?.click()}
+            style={{
+              padding: '7px 14px',
+              borderRadius: '8px',
+              border: '1px solid #3D5A73',
+              backgroundColor: '#1E252F',
+              color: '#F8FAFC',
+              fontSize: '12px',
+              fontWeight: 700,
+              cursor: isImportingDoc ? 'wait' : 'pointer',
+              opacity: isImportingDoc ? 0.72 : 1,
+            }}
+          >
+            {isImportingDoc ? '⏳ Extraindo...' : '📄 Importar Nota/Planilha (IA)'}
+          </button>
+          <span
+            style={{
+              padding: '6px 12px',
+              borderRadius: '999px',
+              backgroundColor: 'rgba(59, 91, 120, 0.25)',
+              border: '1px solid #4A7296',
+              fontSize: '12px',
+              fontWeight: 700,
+              color: '#F8FAFC',
+            }}
+          >
+            {isPersonalEnv ? 'Ambiente: Meu Trabalho' : 'Plano Completo Vitalício Ativo'}
+          </span>
+        </div>
+      </div>
+
+      {importFeedback && (
+        <div
           style={{
-            padding: '6px 12px',
-            borderRadius: '999px',
-            backgroundColor: 'rgba(59, 91, 120, 0.25)',
-            border: '1px solid #4A7296',
-            fontSize: '12px',
-            fontWeight: 700,
+            padding: '10px 14px',
+            borderRadius: '10px',
+            fontSize: '13px',
+            backgroundColor:
+              importFeedback.type === 'success'
+                ? 'rgba(16, 185, 129, 0.14)'
+                : importFeedback.type === 'error'
+                ? 'rgba(225, 29, 72, 0.14)'
+                : 'rgba(59, 91, 120, 0.2)',
+            border:
+              importFeedback.type === 'success'
+                ? '1px solid #10B981'
+                : importFeedback.type === 'error'
+                ? '1px solid #E11D48'
+                : '1px solid #4A7296',
             color: '#F8FAFC',
           }}
         >
-          {isPersonalEnv ? 'Ambiente: Meu Trabalho' : 'Plano Completo Vitalício Ativo'}
-        </span>
-      </div>
+          {importFeedback.text}
+        </div>
+      )}
 
       {/* Grid Principal: Calculadora + Resultados */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '18px' }}>

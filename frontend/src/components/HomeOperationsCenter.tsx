@@ -6,6 +6,10 @@ import { NavigationModuleId } from './Sidebar';
 import { SubscriptionPlan } from '../services/user-plan-service';
 import { resolveProfessionConfig, HomePriorityKey } from '../config/professionsConfig';
 import { logClientWarning } from '../utils/safe-log';
+import {
+  DOC_ONLY_IMPORT_ACCEPT,
+  prepareDocumentOrImageForUpload,
+} from '../security/document-upload-validator';
 
 const FREE_AI_DAILY_LIMIT = 5;
 
@@ -168,35 +172,24 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
     setAttachError(null);
     if (!file) return;
 
-    const ALLOWED = new Set(['image/jpeg', 'image/png', 'image/webp', 'application/pdf', 'text/plain']);
-    if (!ALLOWED.has(file.type)) {
-      setAttachError('Formato não suportado. Selecione foto (JPG, PNG, WebP) ou documento (PDF, TXT).');
-      return;
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      setAttachError('O arquivo excede o limite máximo de 5 MB.');
-      return;
-    }
-
     try {
-      const base64Data = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ''));
-        reader.onerror = () => reject(new Error('Falha ao ler arquivo'));
-        reader.readAsDataURL(file);
-      });
+      const prepared = await prepareDocumentOrImageForUpload(file);
+      if (!prepared.ok) {
+        setAttachError(prepared.reason);
+        return;
+      }
 
       let previewText: string | undefined = undefined;
-      if (file.type === 'text/plain') {
+      if (prepared.mimeType === 'text/plain' || prepared.mimeType === 'text/csv') {
         previewText = await file.text();
       }
 
       setPendingAttachment({
         fileName: file.name,
-        mimeType: file.type,
-        base64Data,
+        mimeType: prepared.mimeType,
+        base64Data: prepared.base64Data,
         previewText,
-        previewUrl: file.type.startsWith('image/') ? base64Data : undefined,
+        previewUrl: prepared.mimeType.startsWith('image/') ? prepared.base64Data : undefined,
       });
     } catch {
       setAttachError('Não foi possível carregar o arquivo selecionado.');
@@ -365,7 +358,9 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
 
       persistMessages([...currentWithUser, aiReply]);
     } catch (err) {
-      console.error('OPENsketch AI Error:', err);
+      if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV) {
+        console.error('OPENsketch AI Error:', err);
+      }
       const fallbackReply: ChatMessage = {
         id: Math.random().toString(),
         sender: 'assistant',
@@ -750,7 +745,7 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
         <input
           ref={docInputRef}
           type="file"
-          accept="application/pdf,text/plain"
+          accept={DOC_ONLY_IMPORT_ACCEPT}
           style={{ display: 'none' }}
           onChange={handleAttachmentSelect}
         />

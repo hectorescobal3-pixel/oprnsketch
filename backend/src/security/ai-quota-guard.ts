@@ -7,9 +7,10 @@ import {
 } from './firestore-rest-client';
 import { logNonFatalError } from './safe-log';
 
-type RedisQuotaClient = Partial<Pick<Redis, 'get' | 'incr' | 'decr' | 'expire' | 'del'>>;
+type RedisQuotaClient = Partial<Pick<Redis, 'get' | 'set' | 'incr' | 'decr' | 'expire' | 'del'>>;
 
 interface FirestoreUsageDoc {
+  updateTime?: string;
   fields?: {
     count?: { integerValue?: string | number };
     resetMonth?: { stringValue?: string };
@@ -27,6 +28,12 @@ export const PLAN_MONTHLY_QUOTA: Record<PlanTier, number> = {
   free: 30,
   essential_monthly: 100,
   pro_lifetime: 150,
+};
+
+export const PLAN_DAILY_EXTRACT_QUOTA: Record<PlanTier, number> = {
+  free: 3,
+  essential_monthly: 10,
+  pro_lifetime: 15,
 };
 
 export interface AiQuotaSnapshot {
@@ -82,6 +89,7 @@ export function extractValidByokKey(rawHeader?: string | string[] | null): strin
  */
 export class AiQuotaGuard {
   private readonly memoryUsage = new Map<string, { count: number; resetMonth: string; plan: PlanTier }>();
+  private readonly memoryExtractUsage = new Map<string, { count: number; dayKey: string }>();
   private readonly MAX_MEMORY_USAGE_KEYS = 5000;
   private readonly googleAuth = createFirestoreGoogleAuth();
 
@@ -102,7 +110,9 @@ export class AiQuotaGuard {
     this.memoryUsage.set(uid, entry);
   }
 
-  private async getFirestoreUsage(uid: string): Promise<{ count: number; resetMonth: string } | null> {
+  private async getFirestoreUsage(
+    uid: string
+  ): Promise<{ count: number; resetMonth: string; exists: boolean; updateTime?: string } | null> {
     const projectId = getFirestoreProjectId();
     if (!projectId) return null;
 
@@ -121,7 +131,7 @@ export class AiQuotaGuard {
       );
 
       if (res.status === 404) {
-        return { count: 0, resetMonth: getCurrentMonthKey() };
+        return { count: 0, resetMonth: getCurrentMonthKey(), exists: false };
       }
       if (!res.ok) return null;
 
@@ -129,30 +139,51 @@ export class AiQuotaGuard {
       const fields = doc?.fields || {};
       const count = Number(fields?.count?.integerValue ?? 0);
       const resetMonth = String(fields?.resetMonth?.stringValue || getCurrentMonthKey());
-      return { count: Number.isFinite(count) ? count : 0, resetMonth };
+      return {
+        count: Number.isFinite(count) ? count : 0,
+        resetMonth,
+        exists: true,
+        updateTime: doc?.updateTime,
+      };
     } catch (err: unknown) {
       logNonFatalError('AiQuotaGuard.getFirestoreUsage', err);
       return null;
     }
   }
 
-  private async persistFirestoreUsage(uid: string, count: number, resetMonth: string, plan: PlanTier): Promise<void> {
+  private async persistFirestoreUsage(
+    uid: string,
+    count: number,
+    resetMonth: string,
+    plan: PlanTier,
+    precondition?: { exists: boolean; updateTime?: string }
+  ): Promise<'ok' | 'conflict' | 'error'> {
     const projectId = getFirestoreProjectId();
-    if (!projectId) return;
+    if (!projectId) return 'ok';
 
     try {
       const client = await this.googleAuth.getClient();
       const tokenResponse = await client.getAccessToken();
       const accessToken = tokenResponse?.token;
-      if (!accessToken) return;
+      if (!accessToken) return 'error';
+
+      const baseMask =
+        'updateMask.fieldPaths=count&updateMask.fieldPaths=resetMonth&updateMask.fieldPaths=plan&updateMask.fieldPaths=updatedAt';
+      const precondQuery = precondition
+        ? precondition.exists
+          ? precondition.updateTime
+            ? `&currentDocument.updateTime=${encodeURIComponent(precondition.updateTime)}`
+            : '&currentDocument.exists=true'
+          : '&currentDocument.exists=false'
+        : '';
 
       const url = buildFirestoreDocumentUrl(
         projectId,
         `usage/${encodeURIComponent(uid)}`,
-        'updateMask.fieldPaths=count&updateMask.fieldPaths=resetMonth&updateMask.fieldPaths=plan&updateMask.fieldPaths=updatedAt'
+        `${baseMask}${precondQuery}`
       );
 
-      await fetchWithTimeout(
+      const res = await fetchWithTimeout(
         url,
         {
           method: 'PATCH',
@@ -171,9 +202,45 @@ export class AiQuotaGuard {
         },
         6000
       );
+      if (res.status === 409 || res.status === 412 || res.status === 400) {
+        return 'conflict';
+      }
+      return res.ok ? 'ok' : 'error';
     } catch (err: unknown) {
       logNonFatalError('AiQuotaGuard.persistFirestoreUsage', err);
+      return 'error';
     }
+  }
+
+  public async carryOverMonthlyQuota(uid: string, carriedCount: number, resetMonth: string): Promise<void> {
+    const currentMonth = getCurrentMonthKey();
+    const safeCount = Math.max(0, Math.floor(Number(carriedCount) || 0));
+    if (safeCount <= 0 || resetMonth !== currentMonth) {
+      return;
+    }
+
+    const mem = this.memoryUsage.get(uid);
+    const memCount = mem && mem.resetMonth === currentMonth ? mem.count : 0;
+    let nextCount = Math.max(memCount, safeCount);
+
+    const redisKey = `ai_usage:${uid}:${currentMonth}`;
+    const redisClient = this.redis as unknown as RedisQuotaClient;
+    const ttlSeconds = 35 * 24 * 60 * 60;
+    if (this.isRedisReady() && typeof redisClient.get === 'function' && typeof redisClient.set === 'function') {
+      try {
+        const existingRedisRaw = await redisClient.get(redisKey);
+        const existingRedisCount = existingRedisRaw !== null ? Math.max(0, Number(existingRedisRaw) || 0) : 0;
+        nextCount = Math.max(nextCount, existingRedisCount);
+        await redisClient.set(redisKey, String(nextCount), 'EX', ttlSeconds);
+      } catch (err: unknown) {
+        logNonFatalError('AiQuotaGuard.carryOverMonthlyQuota.redis', err);
+      }
+    }
+
+    this.setBoundedMemoryUsage(uid, { count: nextCount, resetMonth: currentMonth, plan: 'free' });
+    await this.persistFirestoreUsage(uid, nextCount, currentMonth, 'free').catch((err: unknown) =>
+      logNonFatalError('AiQuotaGuard.carryOverMonthlyQuota.firestore', err)
+    );
   }
 
   public async getQuotaSnapshot(uid: string, plan: PlanTier, byokActive = false): Promise<AiQuotaSnapshot> {
@@ -249,23 +316,33 @@ export class AiQuotaGuard {
       return { allowed: true, snapshot };
     }
 
-    const currentSnapshot = await this.getQuotaSnapshot(uid, plan, false);
-    if (currentSnapshot.used >= limit) {
-      return { allowed: false, snapshot: currentSnapshot };
-    }
-
-    let nextCount = currentSnapshot.used + 1;
     const redisKey = `ai_usage:${uid}:${currentMonth}`;
-
     const redisClient = this.redis as unknown as RedisQuotaClient;
+    const ttlSeconds = 35 * 24 * 60 * 60;
+
+    // 1. Caminho atômico autoritativo via Redis INCR (quando pronto)
     if (this.isRedisReady() && typeof redisClient.incr === 'function') {
       try {
-        const incremented = await redisClient.incr(redisKey);
-        if (incremented === 1 && typeof redisClient.expire === 'function') {
-          await redisClient.expire(redisKey, 35 * 24 * 60 * 60);
+        if (typeof redisClient.get === 'function' && typeof redisClient.set === 'function') {
+          const existingRedis = await redisClient.get(redisKey);
+          if (existingRedis === null) {
+            const firestoreDoc = await this.getFirestoreUsage(uid);
+            const seedCount =
+              firestoreDoc && firestoreDoc.resetMonth === currentMonth
+                ? Math.max(0, firestoreDoc.count)
+                : 0;
+            if (seedCount > 0) {
+              await redisClient.set(redisKey, String(seedCount), 'EX', ttlSeconds, 'NX');
+            }
+          }
         }
-        nextCount = Math.max(nextCount, Number(incremented) || nextCount);
-        if (nextCount > limit) {
+
+        const incremented = Number(await redisClient.incr(redisKey));
+        if (incremented === 1 && typeof redisClient.expire === 'function') {
+          await redisClient.expire(redisKey, ttlSeconds);
+        }
+
+        if (incremented > limit) {
           if (typeof redisClient.decr === 'function') {
             await redisClient.decr(redisKey);
           }
@@ -282,14 +359,95 @@ export class AiQuotaGuard {
             },
           };
         }
+
+        this.setBoundedMemoryUsage(uid, { count: incremented, resetMonth: currentMonth, plan });
+        void this.persistFirestoreUsage(uid, incremented, currentMonth, plan);
+
+        return {
+          allowed: true,
+          snapshot: {
+            uid,
+            plan,
+            used: incremented,
+            limit,
+            remaining: Math.max(0, limit - incremented),
+            resetMonth: currentMonth,
+            byokActive: false,
+          },
+        };
       } catch (err: unknown) {
         logNonFatalError('AiQuotaGuard.consumeMonthlyQuota.redis', err);
       }
     }
 
-    this.setBoundedMemoryUsage(uid, { count: nextCount, resetMonth: currentMonth, plan });
-    await this.persistFirestoreUsage(uid, nextCount, currentMonth, plan);
+    // 2. Caminho atômico via Firestore REST com precondição otimista (updateTime / exists=false)
+    if (getFirestoreProjectId()) {
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const firestoreDoc = await this.getFirestoreUsage(uid);
+        if (!firestoreDoc) break;
 
+        const used = firestoreDoc.resetMonth === currentMonth ? Math.max(0, firestoreDoc.count) : 0;
+        if (used >= limit) {
+          return {
+            allowed: false,
+            snapshot: {
+              uid,
+              plan,
+              used,
+              limit,
+              remaining: 0,
+              resetMonth: currentMonth,
+              byokActive: false,
+            },
+          };
+        }
+
+        const nextCount = used + 1;
+        const persistStatus = await this.persistFirestoreUsage(uid, nextCount, currentMonth, plan, {
+          exists: firestoreDoc.exists,
+          updateTime: firestoreDoc.updateTime,
+        });
+
+        if (persistStatus === 'ok') {
+          this.setBoundedMemoryUsage(uid, { count: nextCount, resetMonth: currentMonth, plan });
+          return {
+            allowed: true,
+            snapshot: {
+              uid,
+              plan,
+              used: nextCount,
+              limit,
+              remaining: Math.max(0, limit - nextCount),
+              resetMonth: currentMonth,
+              byokActive: false,
+            },
+          };
+        }
+
+        if (persistStatus !== 'conflict') break;
+      }
+    }
+
+    // 3. Fallback atômico em memória (sem awaits entre leitura e escrita)
+    const mem = this.memoryUsage.get(uid);
+    const memUsed = mem && mem.resetMonth === currentMonth ? Math.max(0, mem.count) : 0;
+    if (memUsed >= limit) {
+      return {
+        allowed: false,
+        snapshot: {
+          uid,
+          plan,
+          used: memUsed,
+          limit,
+          remaining: 0,
+          resetMonth: currentMonth,
+          byokActive: false,
+        },
+      };
+    }
+
+    const nextCount = memUsed + 1;
+    this.setBoundedMemoryUsage(uid, { count: nextCount, resetMonth: currentMonth, plan });
     return {
       allowed: true,
       snapshot: {
@@ -302,6 +460,130 @@ export class AiQuotaGuard {
         byokActive: false,
       },
     };
+  }
+
+  public async consumeDailyExtractQuota(
+    uid: string,
+    plan: PlanTier,
+    isOwner = false
+  ): Promise<{ allowed: boolean; used: number; limit: number; dayKey: string }> {
+    const dayKey = getCurrentDayKey();
+    if (isOwner) {
+      return { allowed: true, used: 0, limit: 999999, dayKey };
+    }
+
+    const limit = PLAN_DAILY_EXTRACT_QUOTA[plan];
+    const redisKey = `extract_usage:${uid}:${dayKey}`;
+    const redisClient = this.redis as unknown as RedisQuotaClient;
+    const ttlSeconds = 48 * 60 * 60;
+
+    if (this.isRedisReady() && typeof redisClient.incr === 'function') {
+      try {
+        const incremented = Number(await redisClient.incr(redisKey));
+        if (incremented === 1 && typeof redisClient.expire === 'function') {
+          await redisClient.expire(redisKey, ttlSeconds);
+        }
+        if (incremented > limit) {
+          if (typeof redisClient.decr === 'function') {
+            await redisClient.decr(redisKey);
+          }
+          return { allowed: false, used: limit, limit, dayKey };
+        }
+        this.memoryExtractUsage.set(uid, { count: incremented, dayKey });
+        return { allowed: true, used: incremented, limit, dayKey };
+      } catch (err: unknown) {
+        logNonFatalError('AiQuotaGuard.consumeDailyExtractQuota.redis', err);
+      }
+    }
+
+    const projectId = getFirestoreProjectId();
+    if (projectId) {
+      const docId = `${uid}_${dayKey}`;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+          const client = await this.googleAuth.getClient();
+          const accessToken = (await client.getAccessToken())?.token;
+          if (!accessToken) break;
+
+          const getUrl = buildFirestoreDocumentUrl(projectId, `extract_usage/${encodeURIComponent(docId)}`);
+          const getRes = await fetchWithTimeout(
+            getUrl,
+            { headers: { Authorization: `Bearer ${accessToken}` } },
+            5000
+          );
+
+          let exists = false;
+          let updateTime: string | undefined;
+          let used = 0;
+          if (getRes.ok) {
+            exists = true;
+            const doc = (await getRes.json()) as FirestoreUsageDoc;
+            updateTime = doc?.updateTime;
+            used = Math.max(0, Number(doc?.fields?.count?.integerValue ?? 0) || 0);
+          } else if (getRes.status !== 404) {
+            break;
+          }
+
+          if (used >= limit) {
+            return { allowed: false, used, limit, dayKey };
+          }
+
+          const nextCount = used + 1;
+          const precond = exists
+            ? updateTime
+              ? `&currentDocument.updateTime=${encodeURIComponent(updateTime)}`
+              : '&currentDocument.exists=true'
+            : '&currentDocument.exists=false';
+          const patchUrl = buildFirestoreDocumentUrl(
+            projectId,
+            `extract_usage/${encodeURIComponent(docId)}`,
+            `updateMask.fieldPaths=count&updateMask.fieldPaths=dayKey&updateMask.fieldPaths=plan&updateMask.fieldPaths=updatedAt${precond}`
+          );
+          const patchRes = await fetchWithTimeout(
+            patchUrl,
+            {
+              method: 'PATCH',
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                fields: {
+                  count: { integerValue: String(nextCount) },
+                  dayKey: { stringValue: dayKey },
+                  plan: { stringValue: plan },
+                  updatedAt: { timestampValue: new Date().toISOString() },
+                },
+              }),
+            },
+            5000
+          );
+          if (patchRes.ok) {
+            this.memoryExtractUsage.set(uid, { count: nextCount, dayKey });
+            return { allowed: true, used: nextCount, limit, dayKey };
+          }
+          if (patchRes.status !== 409 && patchRes.status !== 412 && patchRes.status !== 400) {
+            break;
+          }
+        } catch (err: unknown) {
+          logNonFatalError('AiQuotaGuard.consumeDailyExtractQuota.firestore', err);
+          break;
+        }
+      }
+    }
+
+    const mem = this.memoryExtractUsage.get(uid);
+    const memUsed = mem && mem.dayKey === dayKey ? Math.max(0, mem.count) : 0;
+    if (memUsed >= limit) {
+      return { allowed: false, used: memUsed, limit, dayKey };
+    }
+    const nextCount = memUsed + 1;
+    if (this.memoryExtractUsage.size >= this.MAX_MEMORY_USAGE_KEYS && !this.memoryExtractUsage.has(uid)) {
+      const oldest = this.memoryExtractUsage.keys().next().value;
+      if (oldest !== undefined) this.memoryExtractUsage.delete(oldest);
+    }
+    this.memoryExtractUsage.set(uid, { count: nextCount, dayKey });
+    return { allowed: true, used: nextCount, limit, dayKey };
   }
 
   public async deleteUserUsage(uid: string): Promise<void> {

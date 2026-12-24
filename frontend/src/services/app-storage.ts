@@ -4,7 +4,7 @@
 // Partitioned by Context Scope: 'PERSONAL' vs. 'CORPORATE'
 // ==============================================================================
 
-import { MASTER_OWNER_EMAIL, isMasterOwnerEmail } from './user-plan-service';
+import { getCachedOwnerUnlockState } from './user-plan-service';
 import { asErrorLike, logClientWarning } from '../utils/safe-log';
 
 export type ActiveWorkspace = 'individual' | 'empresa';
@@ -226,13 +226,15 @@ export class AppStorage {
     env: ActiveWorkspace,
     data: {
       perfil?: Partial<UserProfileData>;
-      clientes?: ClientRecord[];
+      clientes?: Array<Partial<ClientRecord> & { id: string }>;
       anuncios?: Array<Partial<AdItem> & { id: string }>;
       metas?: Partial<MetasData>;
+      financeSim?: Record<string, string>;
       biblioteca?: Array<Partial<LibraryDocument> & { id: string }>;
       equipe?: TeamMemberRecord[];
       leads?: B2BLead[];
-    }
+    },
+    sensitiveClientsMap?: Record<string, { documentTaxId?: string; rg?: string }>
   ): void {
     if (!uid || this.activeUserUid !== uid || !data || typeof data !== 'object') return;
     this.isHydratingFromCloud = true;
@@ -241,7 +243,20 @@ export class AppStorage {
         this.safeSetItem(this.getKey('perfil', env), JSON.stringify(data.perfil));
       }
       if (Array.isArray(data.clientes)) {
-        this.persistClients(env, data.clientes);
+        const localClients = this.getClients(env);
+        const localMap = new Map(localClients.map((c) => [c.id, c]));
+        const mergedClients: ClientRecord[] = data.clientes.map((c) => {
+          const local = localMap.get(c.id);
+          const remoteSensitive = sensitiveClientsMap?.[c.id];
+          const resolvedTax = remoteSensitive?.documentTaxId || c.documentTaxId || local?.documentTaxId || '';
+          const resolvedRg = remoteSensitive?.rg || c.rg || local?.rg;
+          return {
+            ...(c as ClientRecord),
+            documentTaxId: resolvedTax,
+            ...(resolvedRg ? { rg: resolvedRg } : {}),
+          };
+        });
+        this.persistClients(env, mergedClients);
       }
       if (Array.isArray(data.anuncios)) {
         const localAds = this.getAds(env);
@@ -254,6 +269,9 @@ export class AppStorage {
       }
       if (data.metas && typeof data.metas === 'object') {
         this.safeSetItem(this.getKey('metas', env), JSON.stringify(data.metas));
+      }
+      if (data.financeSim && typeof data.financeSim === 'object') {
+        this.safeSetItem(this.getKey('finance_sim', env), JSON.stringify(data.financeSim));
       }
       if (Array.isArray(data.biblioteca)) {
         const localDocs = this.getDocuments(env);
@@ -317,7 +335,7 @@ export class AppStorage {
       wroteSuccessfully = true;
     } catch (err: unknown) {
       if (this.isQuotaExceededError(err)) {
-        console.warn(`[OPENsketch Storage] Cota de armazenamento excedida ao gravar chave "${key}". Ativando resiliência.`);
+        logClientWarning('AppStorage.quotaExceeded', key);
         
         const friendlyMsg =
           'Atenção: O espaço de armazenamento do seu navegador está cheio. Recomendamos exportar seus dados em Configurações ou excluir itens antigos para liberar espaço. Seus registros permanecem salvos durante esta sessão.';
@@ -346,7 +364,7 @@ export class AppStorage {
         const val = localStorage.getItem(key);
         if (val !== null) return val;
       } catch (err) {
-        console.warn(`[OPENsketch Storage] Falha ao ler localStorage para chave "${key}"`, err);
+        logClientWarning('AppStorage.safeGetItem', err);
       }
     }
     return this.memoryStore.get(key) || null;
@@ -822,7 +840,7 @@ export class AppStorage {
     return this.saveProfile(scope, updated);
   }
 
-  public static seedMasterAccountDefaults(uid?: string): void {
+  public static seedMasterAccountDefaults(uid?: string, ownerEmail?: string): void {
     if (uid && uid !== 'anon') {
       this.setActiveUserUid(uid);
     }
@@ -832,7 +850,7 @@ export class AppStorage {
       taxRegime: 'informal',
       defaultTaxRate: 0,
       phone: '(92) 98585-8661',
-      email: MASTER_OWNER_EMAIL,
+      email: ownerEmail || '',
       onboardingCompleted: true,
     };
 
@@ -900,16 +918,8 @@ export class AppStorage {
   }
 
   public static isOnboardingCompleted(scope?: ScopeType): boolean {
-    try {
-      const rawUser = localStorage.getItem('opensketch_current_user');
-      if (rawUser) {
-        const parsed = JSON.parse(rawUser);
-        if (isMasterOwnerEmail(parsed?.email)) {
-          return true;
-        }
-      }
-    } catch (err: unknown) {
-      logClientWarning('AppStorage.op_29713', err);
+    if (getCachedOwnerUnlockState()) {
+      return true;
     }
     const profile = this.getProfile(scope);
     return Boolean(
@@ -948,7 +958,7 @@ export class AppStorage {
         localStorage.removeItem(`opensketch_onboarding_completed_${env === 'empresa' ? 'CORPORATE' : 'PERSONAL'}`);
       }
     } catch (e) {
-      console.warn('Error clearing environment data', e);
+      logClientWarning('AppStorage.clearEnvironmentData', e);
     }
   }
 
@@ -972,7 +982,7 @@ export class AppStorage {
         keysToRemove.forEach((k) => localStorage.removeItem(k));
       }
     } catch (e) {
-      console.warn('Error clearing all user data', e);
+      logClientWarning('AppStorage.clearAllUserData', e);
     }
   }
 
@@ -1100,7 +1110,7 @@ export class AppStorage {
     } catch (rawErr: unknown) {
       const e = asErrorLike(rawErr);
       if (this.isQuotaExceededError(e) || e?.message?.includes('armazenamento')) {
-        console.warn('Storage quota exceeded, storing with fallback lightweight items', e);
+        logClientWarning('AppStorage.saveAd.quotaFallback', e);
         try {
           const lightweight = ads.map((item, idx) =>
             idx === 0 ? item : { ...item, imageUrl: undefined }
@@ -1108,7 +1118,7 @@ export class AppStorage {
           this.safeSetItem(this.getKey('anuncios', scope), JSON.stringify(lightweight));
           return lightweight;
         } catch (err: unknown) {
-          console.error('Failed to store in localStorage:', err);
+          logClientWarning('AppStorage.saveAd.failed', err);
           throw new Error(
             'Atenção: O espaço de armazenamento do seu navegador está cheio. Exporte um backup dos seus dados em "Configurações" ou remova anúncios antigos para liberar espaço.'
           );
@@ -1179,6 +1189,23 @@ export class AppStorage {
   public static saveMetas(scope: ScopeType, metas: MetasData): MetasData {
     this.safeSetItem(this.getKey('metas', scope), JSON.stringify(metas));
     return metas;
+  }
+
+  public static getFinancialSim(scope?: ScopeType): Record<string, string> {
+    const env = normalizeWorkspaceEnv(scope);
+    const raw = this.safeGetItem(this.getKey('finance_sim', env));
+    if (!raw) return {};
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  public static saveFinancialSim(scope: ScopeType, sim: Record<string, string>): Record<string, string> {
+    this.safeSetItem(this.getKey('finance_sim', scope), JSON.stringify(sim));
+    return sim;
   }
 
   public static updateProgress(
@@ -1277,7 +1304,7 @@ export class AppStorage {
       try {
         localStorage.setItem(key, JSON.stringify(docs));
       } catch (err) {
-        console.warn('[OPENsketch Storage] Limite do localStorage atingido; mantendo mídia em memória nesta sessão.', err);
+        logClientWarning('AppStorage.saveDocument.quotaFallback', err);
         try {
           const safeDoc = {
             ...doc,

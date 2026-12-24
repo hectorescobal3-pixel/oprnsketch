@@ -168,7 +168,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       className="auth-screen-container"
       style={{
         display: 'flex',
-        minHeight: '100vh',
+        minHeight: '100dvh',
         backgroundColor: '#121417',
         color: '#D9DEE4',
         fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',

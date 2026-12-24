@@ -3,7 +3,7 @@
 // Arquitetura desacoplada e pronta para substituição por Google Places API em produção
 // ==============================================================================
 
-import { getCurrentFirebaseIdToken } from './firebase-client';
+import { fetchWithAuthRetry } from './firebase-client';
 import { getApiBaseUrl } from './user-plan-service';
 import { STATE_CENTERS } from '../constants/brazil-states';
 import { logClientWarning } from '../utils/safe-log';
@@ -331,14 +331,11 @@ export class PlacesProspectingService {
       const backendController = new AbortController();
       const backendTimeout = setTimeout(() => backendController.abort(), 15000);
       try {
-        const idToken = await getCurrentFirebaseIdToken();
-        const response = await fetch(`${apiBase}/api/ai/prospection`, {
+        const response = await fetchWithAuthRetry(`${apiBase}/api/ai/prospection`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
           },
-          credentials: 'include',
           signal: backendController.signal,
           body: JSON.stringify({ profession: prof, state: uf, city: cityInput }),
         });

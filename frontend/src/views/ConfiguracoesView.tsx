@@ -6,14 +6,14 @@ import { sanitizeAndCompressImage } from '../security/file-security';
 import { sanitizePlainText, sanitizeEmail, sanitizePhone, escapeHtml } from '../security/sanitizer';
 import { LegalModal, LegalTab } from '../components/LegalModal';
 import { AiConversationalService } from '../services/ai-conversational-service';
-import { getFirebaseAuthClient } from '../services/firebase-client';
+import { fetchWithAuthRetry, getFirebaseAuthClient } from '../services/firebase-client';
 import {
   clearByokGeminiKey,
   getByokGeminiKey,
   hasByokGeminiKey,
   setByokGeminiKey,
 } from '../services/byok-key-store';
-import { MASTER_OWNER_EMAIL, isMasterOwnerEmail } from '../services/user-plan-service';
+import { SubscriptionPlan, getApiBaseUrl } from '../services/user-plan-service';
 import {
   PROFESSIONS_CONFIG,
   FALLBACK_FREE_PROFESSION_AREAS,
@@ -28,7 +28,9 @@ interface ConfiguracoesViewProps {
   theme?: 'dark' | 'light';
   onToggleTheme?: (newTheme: 'dark' | 'light') => void;
   userEmail: string;
+  userPlan?: SubscriptionPlan;
   isOwner?: boolean;
+  onRequestUpgrade?: (requiredPlan: 'essential_monthly' | 'pro_lifetime', featureName?: string | null) => void;
   onDeactivateCurrentProfile?: () => void;
   onTerminateFullAccount?: () => void;
 }
@@ -39,7 +41,9 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
   theme = 'dark',
   onToggleTheme,
   userEmail,
+  userPlan = 'free',
   isOwner = false,
+  onRequestUpgrade,
   onDeactivateCurrentProfile,
   onTerminateFullAccount,
 }) => {
@@ -75,6 +79,8 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
   const [linkCodeInput, setLinkCodeInput] = useState<string>('');
   const [linkUsernameInput, setLinkUsernameInput] = useState<string>('');
   const [linkStatusMessage, setLinkStatusMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [isGeneratingCode, setIsGeneratingCode] = useState<boolean>(false);
+  const [isLinkingCompany, setIsLinkingCompany] = useState<boolean>(false);
 
   // BYOK Gemini API Key & Monthly AI Quota State
   const [userGeminiKey, setUserGeminiKey] = useState<string>(() => getByokGeminiKey());
@@ -120,7 +126,7 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
       !loaded.email?.trim() ||
       loaded.email === 'hector.julian@escorp.systems' ||
       loaded.email === 'contato@minhaempresa.com.br';
-    const isMasterAccount = isOwner || isMasterOwnerEmail(authEmail);
+    const isMasterAccount = isOwner;
     const shouldPrefillEscorp =
       isMasterAccount &&
       isCorporate &&
@@ -132,7 +138,7 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
           username: '@escorpids',
           profession: loaded.profession?.trim() || 'Inteligência Comercial & Tecnologia',
           segment: loaded.segment?.trim() || 'SaaS B2B & Copiloto IA',
-          email: MASTER_OWNER_EMAIL,
+          email: authEmail || loaded.email,
         }
       : {
           ...loaded,
@@ -439,7 +445,7 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
     showToast(`✓ Arquivo "meus-dados-opensketch-${currentEnv}.html" baixado!`);
   };
 
-  const supportEmail = MASTER_OWNER_EMAIL;
+  const supportEmail = 'suporte@opensketch.app';
   const supportSubject = 'Suporte opensketch — Solicitação de Ajuda';
   const supportBody = `Olá, equipe de suporte do opensketch!\n\nPreciso de ajuda com a plataforma. Seguem os detalhes:\n\n- Ambiente utilizado (Meu Trabalho ou Minha Empresa): \n- O que está acontecendo / Minha dúvida: \n\nAguardo retorno. Obrigado(a)!`;
   const supportGmailUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(supportEmail)}&su=${encodeURIComponent(supportSubject)}&body=${encodeURIComponent(supportBody)}`;
@@ -975,16 +981,52 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                         )}
                         <button
                           type="button"
-                          onClick={() => {
-                            const { code, expiresAt } = AppStorage.generateCompanyTeamLinkCode(
-                              profile.username,
-                              profile.fullName
-                            );
-                            setActiveTeamCode(code);
-                            setCodeExpiresAt(expiresAt);
-                            setCodeRemainingSec(60);
-                            setCodeCopied(false);
-                            showToast(`✓ Código temporário gerado (válido por 60s): ${code}`);
+                          disabled={isGeneratingCode}
+                          onClick={async () => {
+                            if (isGeneratingCode) return;
+                            setIsGeneratingCode(true);
+                            try {
+                              const apiBase = getApiBaseUrl();
+                              if (apiBase && getFirebaseAuthClient()?.currentUser) {
+                                const res = await fetchWithAuthRetry(`${apiBase}/api/team/link-code`, {
+                                  method: 'POST',
+                                  headers: {
+                                    'Content-Type': 'application/json',
+                                  },
+                                  body: JSON.stringify({
+                                    companyUsername: profile.username,
+                                    companyName: profile.fullName,
+                                  }),
+                                });
+                                if (res.ok) {
+                                  const data = (await res.json()) as {
+                                    code: string;
+                                    expiresAt: number;
+                                    ttlSeconds?: number;
+                                  };
+                                  setActiveTeamCode(data.code);
+                                  setCodeExpiresAt(data.expiresAt);
+                                  setCodeRemainingSec(data.ttlSeconds || 90);
+                                  setCodeCopied(false);
+                                  showToast(`✓ Código temporário gerado (válido por ${data.ttlSeconds || 90}s): ${data.code}`);
+                                  return;
+                                }
+                              }
+                              const { code, expiresAt } = AppStorage.generateCompanyTeamLinkCode(
+                                profile.username,
+                                profile.fullName
+                              );
+                              setActiveTeamCode(code);
+                              setCodeExpiresAt(expiresAt);
+                              setCodeRemainingSec(60);
+                              setCodeCopied(false);
+                              showToast(`✓ Código temporário gerado (válido por 60s): ${code}`);
+                            } catch (err: unknown) {
+                              logClientWarning('ConfiguracoesView.generateTeamLinkCode', err);
+                              showToast('Não foi possível gerar o código agora. Tente novamente.');
+                            } finally {
+                              setIsGeneratingCode(false);
+                            }
                           }}
                           style={{
                             height: '42px',
@@ -995,11 +1037,12 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                             color: '#FFFFFF',
                             fontSize: '12px',
                             fontWeight: 700,
-                            cursor: 'pointer',
+                            cursor: isGeneratingCode ? 'wait' : 'pointer',
+                            opacity: isGeneratingCode ? 0.7 : 1,
                             whiteSpace: 'nowrap',
                           }}
                         >
-                          Gerar Código
+                          {isGeneratingCode ? 'Gerando...' : 'Gerar Código'}
                         </button>
                       </div>
                       <div style={{ fontSize: '11.5px', color: mutedText, marginTop: '6px' }}>
@@ -1050,13 +1093,65 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                         </div>
                         <button
                           type="button"
-                          onClick={() => {
-                            const res = AppStorage.linkPersonalToCompany(linkUsernameInput, linkCodeInput);
-                            setLinkStatusMessage({ ok: res.ok, text: res.message });
-                            if (res.ok) {
-                              const refreshed = AppStorage.getProfile('PERSONAL');
-                              setProfile((prev) => ({ ...prev, linkedCompany: refreshed.linkedCompany }));
-                              showToast(res.message);
+                          disabled={isLinkingCompany}
+                          onClick={async () => {
+                            if (isLinkingCompany) return;
+                            setIsLinkingCompany(true);
+                            try {
+                              const apiBase = getApiBaseUrl();
+                              if (apiBase && getFirebaseAuthClient()?.currentUser) {
+                                const resp = await fetchWithAuthRetry(`${apiBase}/api/team/link-account`, {
+                                  method: 'POST',
+                                  headers: {
+                                    'Content-Type': 'application/json',
+                                  },
+                                  body: JSON.stringify({
+                                    companyUsername: linkUsernameInput,
+                                    code: linkCodeInput,
+                                  }),
+                                });
+                                const payload = (await resp.json().catch(() => ({}))) as {
+                                  ok?: boolean;
+                                  message?: string;
+                                  linkedCompany?: UserProfileData['linkedCompany'];
+                                };
+                                if (resp.ok && payload.ok && payload.linkedCompany) {
+                                  const currentPersonal = AppStorage.getProfile('PERSONAL');
+                                  const saved = AppStorage.saveProfile('PERSONAL', {
+                                    ...currentPersonal,
+                                    linkedCompany: payload.linkedCompany,
+                                  });
+                                  setProfile((prev) => ({ ...prev, linkedCompany: saved.linkedCompany }));
+                                  setLinkStatusMessage({
+                                    ok: true,
+                                    text: payload.message || '✓ Conta vinculada com sucesso!',
+                                  });
+                                  showToast(payload.message || '✓ Conta vinculada com sucesso!');
+                                  return;
+                                }
+                                if (resp.status === 400 || resp.status === 429) {
+                                  setLinkStatusMessage({
+                                    ok: false,
+                                    text: payload.message || 'Código inválido ou expirado.',
+                                  });
+                                  return;
+                                }
+                              }
+                              const res = AppStorage.linkPersonalToCompany(linkUsernameInput, linkCodeInput);
+                              setLinkStatusMessage({ ok: res.ok, text: res.message });
+                              if (res.ok) {
+                                const refreshed = AppStorage.getProfile('PERSONAL');
+                                setProfile((prev) => ({ ...prev, linkedCompany: refreshed.linkedCompany }));
+                                showToast(res.message);
+                              }
+                            } catch (err: unknown) {
+                              logClientWarning('ConfiguracoesView.linkPersonalToCompany', err);
+                              setLinkStatusMessage({
+                                ok: false,
+                                text: 'Sem conexão com a internet. Verifique sua rede e tente novamente.',
+                              });
+                            } finally {
+                              setIsLinkingCompany(false);
                             }
                           }}
                           style={{
@@ -1068,10 +1163,11 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                             color: '#FFFFFF',
                             fontSize: '12.5px',
                             fontWeight: 700,
-                            cursor: 'pointer',
+                            cursor: isLinkingCompany ? 'wait' : 'pointer',
+                            opacity: isLinkingCompany ? 0.7 : 1,
                           }}
                         >
-                          Vincular Metas
+                          {isLinkingCompany ? 'Vinculando...' : 'Vincular Metas'}
                         </button>
                         {linkStatusMessage && (
                           <div style={{ fontSize: '12px', color: linkStatusMessage.ok ? '#10B981' : '#F87171' }}>
@@ -1387,6 +1483,84 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
               </button>
             </div>
           </div>
+        </div>
+
+        {/* ================= 5.4. MEU PLANO & UPGRADE ================= */}
+        <div
+          style={{
+            backgroundColor: cardBg,
+            border: `1px solid ${borderColor}`,
+            borderRadius: '16px',
+            padding: '24px 28px',
+            boxShadow: '0 4px 16px rgba(0,0,0,0.06)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px', marginBottom: '10px' }}>
+            <h2 style={{ margin: 0, fontSize: '17px', fontWeight: 600, color: textColor }}>
+              Meu Plano & Upgrade
+            </h2>
+            <span
+              style={{
+                padding: '5px 12px',
+                borderRadius: '999px',
+                fontSize: '12px',
+                fontWeight: 700,
+                backgroundColor:
+                  isOwner || userPlan === 'pro_lifetime'
+                    ? 'rgba(16, 185, 129, 0.14)'
+                    : userPlan === 'essential_monthly'
+                    ? 'rgba(59, 91, 120, 0.22)'
+                    : 'rgba(148, 163, 184, 0.14)',
+                border:
+                  isOwner || userPlan === 'pro_lifetime'
+                    ? '1px solid #10B981'
+                    : userPlan === 'essential_monthly'
+                    ? '1px solid #4A7296'
+                    : `1px solid ${borderColor}`,
+                color: isOwner || userPlan === 'pro_lifetime' ? '#10B981' : textColor,
+              }}
+            >
+              {isOwner
+                ? 'Proprietário Master • Acesso Vitalício'
+                : userPlan === 'pro_lifetime'
+                ? 'Plano Completo Vitalício'
+                : userPlan === 'essential_monthly'
+                ? 'Plano Essencial Mensal (30 dias)'
+                : 'Plano Gratuito (Meu Trabalho Base)'}
+            </span>
+          </div>
+          <p style={{ margin: '0 0 16px 0', fontSize: '14px', color: mutedText, lineHeight: 1.55 }}>
+            {isOwner || userPlan === 'pro_lifetime'
+              ? 'Todos os módulos do Meu Trabalho e Minha Empresa estão liberados permanentemente na sua conta.'
+              : userPlan === 'essential_monthly'
+              ? 'Você tem acesso aos módulos do Meu Trabalho (Prospecção & Biblioteca). Renove via PIX ou faça upgrade para o Plano Completo Vitalício.'
+              : 'Você está usando a opção gratuita. Desbloqueie Prospecção & Mercado B2B, Biblioteca completa e o ambiente Minha Empresa via PIX ou Cartão.'}
+          </p>
+          {!isOwner && userPlan !== 'pro_lifetime' && onRequestUpgrade && (
+            <button
+              type="button"
+              onClick={() =>
+                onRequestUpgrade(
+                  userPlan === 'essential_monthly' ? 'pro_lifetime' : 'essential_monthly',
+                  null
+                )
+              }
+              style={{
+                padding: '10px 18px',
+                borderRadius: '9px',
+                border: '1px solid #4A7296',
+                backgroundColor: '#2C4863',
+                color: '#FFFFFF',
+                fontSize: '13px',
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              {userPlan === 'essential_monthly'
+                ? 'Fazer Upgrade para o Vitalício ou Renovar'
+                : 'Ver Planos & Fazer Upgrade'}
+            </button>
+          )}
         </div>
 
         {/* ================= 5.5. FRANQUIA MENSAL DE IA & CHAVE PRÓPRIA (BYOK - EXCLUSIVO OWNER) ================= */}

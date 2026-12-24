@@ -3,10 +3,14 @@ import { WorkspaceContext } from '../components/HeaderNavigation';
 import { AppStorage, ClientRecord } from '../services/app-storage';
 import { sanitizePlainText, sanitizeEmail, sanitizePhone } from '../security/sanitizer';
 import { formatCpfCnpj, sanitizeCpfCnpj, validateCpfCnpj } from '../security/cpf-cnpj-validator';
-import { getCurrentFirebaseIdToken } from '../services/firebase-client';
+import { fetchWithAuthRetry } from '../services/firebase-client';
 import { getApiBaseUrl } from '../services/user-plan-service';
 import { resolveProfessionConfig } from '../config/professionsConfig';
 import { useToast } from '../hooks/useToast';
+import {
+  DOCUMENT_IMPORT_ACCEPT,
+  prepareDocumentOrImageForUpload,
+} from '../security/document-upload-validator';
 
 interface ClientesViewProps {
   context: WorkspaceContext;
@@ -159,41 +163,27 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
     e.target.value = '';
     if (!file) return;
 
-    const ALLOWED_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'application/pdf', 'text/plain']);
-    if (!ALLOWED_MIMES.has(file.type)) {
-      setExtractMessage({ type: 'error', text: 'Formato não suportado. Use JPG, PNG, WEBP, PDF ou TXT.' });
-      return;
-    }
-
-    if (file.size > 5 * 1024 * 1024) {
-      setExtractMessage({ type: 'error', text: 'Arquivo muito grande. O limite máximo é de 5 MB.' });
-      return;
-    }
-
     setIsExtracting(true);
-    setExtractMessage({ type: 'info', text: 'Analisando documento com segurança...' });
+    setExtractMessage({ type: 'info', text: 'Preparando e analisando documento com segurança...' });
 
     try {
-      const base64Data = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ''));
-        reader.onerror = () => reject(new Error('Falha ao ler o arquivo selecionado.'));
-        reader.readAsDataURL(file);
-      });
+      const prepared = await prepareDocumentOrImageForUpload(file);
+      if (!prepared.ok) {
+        setExtractMessage({ type: 'error', text: prepared.reason });
+        setIsExtracting(false);
+        return;
+      }
 
       const apiBase = getApiBaseUrl();
-      const idToken = await getCurrentFirebaseIdToken();
-      const res = await fetch(`${apiBase}/api/clients/extract-document`, {
+      const res = await fetchWithAuthRetry(`${apiBase}/api/clients/extract-document`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
         },
-        credentials: 'include',
         body: JSON.stringify({
           fileName: file.name,
-          mimeType: file.type,
-          base64Data,
+          mimeType: prepared.mimeType,
+          base64Data: prepared.base64Data,
         }),
       });
 
@@ -572,7 +562,7 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
           <input
             ref={importFileRef}
             type="file"
-            accept="image/jpeg,image/png,image/webp,application/pdf,text/plain"
+            accept={DOCUMENT_IMPORT_ACCEPT}
             style={{ display: 'none' }}
             onChange={handleImportDocument}
           />

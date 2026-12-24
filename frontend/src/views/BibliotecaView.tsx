@@ -5,6 +5,7 @@ import { isSafeMediaUrl, sanitizePlainText } from '../security/sanitizer';
 import { AiConversationalService } from '../services/ai-conversational-service';
 import { SubscriptionPlan } from '../services/user-plan-service';
 import { useToast } from '../hooks/useToast';
+import { compressRasterImageDataUrl } from '../security/document-upload-validator';
 
 const READY_PLAYBOOKS = [
   {
@@ -161,10 +162,14 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
     const addedDocs: LibraryDocument[] = [];
     let invalidCount = 0;
 
+    const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+    const MAX_IMAGE_OR_PDF_BYTES = 5 * 1024 * 1024;
+    let oversizedCount = 0;
+
     Array.from(files).forEach((file) => {
-      // Validate category: exclusively IMAGE, VIDEO, or PDF
+      // Validate category: exclusively safe raster IMAGE (no SVG), VIDEO, or PDF
       let category: LibraryCategory | null = null;
-      if (file.type.startsWith('image/')) {
+      if (ALLOWED_IMAGE_MIMES.has(file.type)) {
         category = 'IMAGE';
       } else if (file.type.startsWith('video/')) {
         category = 'VIDEO';
@@ -176,8 +181,70 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
         invalidCount++;
         processed++;
         if (processed === files.length) {
-          finishUpload(addedDocs, invalidCount);
+          finishUpload(addedDocs, invalidCount, oversizedCount);
         }
+        return;
+      }
+
+      if (category === 'PDF' && file.size > MAX_IMAGE_OR_PDF_BYTES) {
+        oversizedCount++;
+        processed++;
+        if (processed === files.length) {
+          finishUpload(addedDocs, invalidCount, oversizedCount);
+        }
+        return;
+      }
+
+      if (category === 'IMAGE') {
+        const isCompressible =
+          file.type === 'image/jpeg' || file.type === 'image/png' || file.type === 'image/webp';
+        void (async () => {
+          try {
+            const compressed = isCompressible
+              ? await compressRasterImageDataUrl(file, file.type, 1600, 0.82)
+              : null;
+            const finalSize = compressed ? compressed.sizeBytes : file.size;
+            if (finalSize > MAX_IMAGE_OR_PDF_BYTES) {
+              oversizedCount++;
+              processed++;
+              if (processed === files.length) {
+                finishUpload(addedDocs, invalidCount, oversizedCount);
+              }
+              return;
+            }
+            const dataUrl =
+              compressed?.dataUrl ||
+              (await new Promise<string>((resolve, reject) => {
+                const r = new FileReader();
+                r.onload = () => resolve(String(r.result || ''));
+                r.onerror = () => reject(new Error('READ_ERR'));
+                r.readAsDataURL(file);
+              }));
+            const newDoc: LibraryDocument = {
+              id: `ARQ-${Math.floor(100 + Math.random() * 900)}`,
+              fileName: file.name,
+              category: 'IMAGE',
+              mimeType: compressed?.mimeType || file.type || 'image/png',
+              fileSizeBytes: finalSize,
+              uploadedAt: new Date().toLocaleString('pt-BR'),
+              description: 'Arquivo de imagem adicionado pelo usuário.',
+              contentDataUrl: dataUrl,
+              aiAccessible: true,
+            };
+            const updated = AppStorage.addDocument(context.type, newDoc);
+            addedDocs.push(newDoc);
+            processed++;
+            if (processed === files.length) {
+              setDocuments(updated);
+              finishUpload(addedDocs, invalidCount, oversizedCount);
+            }
+          } catch {
+            processed++;
+            if (processed === files.length) {
+              finishUpload(addedDocs, invalidCount, oversizedCount);
+            }
+          }
+        })();
         return;
       }
 
@@ -203,19 +270,19 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
 
         if (processed === files.length) {
           setDocuments(updated);
-          finishUpload(addedDocs, invalidCount);
+          finishUpload(addedDocs, invalidCount, oversizedCount);
         }
       };
 
       reader.onerror = () => {
         processed++;
         if (processed === files.length) {
-          finishUpload(addedDocs, invalidCount);
+          finishUpload(addedDocs, invalidCount, oversizedCount);
         }
       };
 
-      // For images and PDFs, read as Data URL
-      if (category === 'IMAGE' || category === 'PDF') {
+      // For PDFs, read as Data URL
+      if (category === 'PDF') {
         reader.readAsDataURL(file);
       } else {
         // For video files, we can read as data URL if small, or keep lightweight
@@ -237,7 +304,7 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
           processed++;
           if (processed === files.length) {
             setDocuments(updated);
-            finishUpload(addedDocs, invalidCount);
+            finishUpload(addedDocs, invalidCount, oversizedCount);
           }
         }
       }
@@ -247,14 +314,20 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
-  const finishUpload = (added: LibraryDocument[], invalid: number) => {
+  const finishUpload = (added: LibraryDocument[], invalid: number, oversized = 0) => {
     setIsUploading(false);
     if (added.length > 0) {
       showToast(`${added.length} arquivo(s) adicionado(s) com sucesso à Biblioteca!`);
     }
+    if (oversized > 0) {
+      showToast(
+        `${oversized} arquivo(s) excederam o limite máximo de 5 MB para Imagens/PDFs e foram ignorados.`,
+        5500
+      );
+    }
     if (invalid > 0) {
       showToast(
-        `${invalid} arquivo(s) foram ignorados. A Biblioteca aceita exclusivamente Imagens, Vídeos e Documentos PDF.`,
+        `${invalid} arquivo(s) foram ignorados. Formatos aceitos: JPEG, PNG, WEBP, GIF, Vídeos e PDF.`,
         5000
       );
     }

@@ -1,7 +1,7 @@
 import { deleteDoc, doc, getDoc, onSnapshot, setDoc } from 'firebase/firestore';
-import { getCurrentFirebaseIdToken, getFirebaseAuthClient, getFirebaseFirestoreDb, signOutFirebase } from './firebase-client';
+import { fetchWithAuthRetry, getCurrentFirebaseIdToken, getFirebaseAuthClient, getFirebaseFirestoreDb, signOutFirebase } from './firebase-client';
 import { clearByokGeminiKey } from './byok-key-store';
-import { logClientWarning } from '../utils/safe-log';
+import { logClientWarning, toFriendlyNetworkErrorMessage } from '../utils/safe-log';
 
 const inFlightPlanInit = new Map<string, Promise<UserPlanDocument>>();
 const recentPlanInitCache = new Map<string, { ts: number; doc: UserPlanDocument }>();
@@ -21,6 +21,8 @@ export interface UserPlanDocument {
   planStatus: PlanStatus;
   lifetimeAccess?: boolean;
   unlimitedQuota?: boolean;
+  hasCpfBound?: boolean;
+  cpfLast4?: string;
   updatedAt?: string;
 }
 
@@ -30,11 +32,6 @@ function getFirestoreDb() {
 
 const OWNER_STATE_STORAGE_KEY = 'opensketch_owner_state';
 const USER_PLAN_CACHE_PREFIX = 'opensketch_user_plan_';
-export const MASTER_OWNER_EMAIL = 'escorpsystems@gmail.com';
-
-export function isMasterOwnerEmail(email?: string | null): boolean {
-  return String(email || '').trim().toLowerCase() === MASTER_OWNER_EMAIL;
-}
 
 export function getApiBaseUrl(): string {
   try {
@@ -126,11 +123,7 @@ export function clearCachedOwnerState(): void {
  * (ex: /api/users/me/init, /api/users/me, /api/ai/quota, /api/ai/chat) no estado em memória e localStorage.
  */
 export function applyAuthenticatedPlanState(data: Partial<UserPlanDocument> & { uid?: string }): UserPlanDocument {
-  const authEmail = getFirebaseAuthClient()?.currentUser?.email;
-  const isOwner =
-    Boolean(data?.isOwner === true || data?.role === 'owner') ||
-    isMasterOwnerEmail(data?.email) ||
-    isMasterOwnerEmail(authEmail);
+  const isOwner = Boolean(data?.isOwner === true || data?.role === 'owner');
   const rawPlan = normalizeSubscriptionPlan(data?.plan);
   const planStatus: PlanStatus =
     data?.planStatus === 'pending' || data?.planStatus === 'canceled' ? data.planStatus : 'active';
@@ -620,6 +613,7 @@ export async function createPagBankCheckout(
   pixCopyPaste?: string | null;
   pixQrCodeUrl?: string | null;
   pixExpiresAt?: string | null;
+  pollSecret?: string | null;
   message?: string;
 }> {
   const authUser = getFirebaseAuthClient()?.currentUser;
@@ -717,6 +711,7 @@ export async function createAnonymousPagBankCheckout(
   pixCopyPaste?: string | null;
   pixQrCodeUrl?: string | null;
   pixExpiresAt?: string | null;
+  pollSecret?: string | null;
   message?: string;
 }> {
   const apiBase = getApiBaseUrl();
@@ -767,9 +762,43 @@ export async function createAnonymousPagBankCheckout(
   return res.json();
 }
 
+export async function startUnifiedPagBankCheckout(
+  plan: 'essential_monthly' | 'pro_lifetime',
+  options?: PagBankPaymentOptions
+): Promise<{
+  mode: string;
+  checkoutId: string;
+  referenceId: string;
+  plan: 'essential_monthly' | 'pro_lifetime';
+  amountCents: number;
+  checkoutUrl: string | null;
+  orderId?: string;
+  chargeId?: string | null;
+  chargeStatus?: string | null;
+  activated?: boolean;
+  activationToken?: string;
+  userPlan?: UserPlanDocument;
+  pixCopyPaste?: string | null;
+  pixQrCodeUrl?: string | null;
+  pixExpiresAt?: string | null;
+  pollSecret?: string | null;
+  message?: string;
+  isAnonymous: boolean;
+}> {
+  const idToken = await getCurrentFirebaseIdToken();
+  const authUser = getFirebaseAuthClient()?.currentUser;
+  if (authUser && idToken) {
+    const res = await createPagBankCheckout(plan, options?.name, options);
+    return { ...res, isAnonymous: false };
+  }
+  const res = await createAnonymousPagBankCheckout(plan, options);
+  return { ...res, isAnonymous: true };
+}
+
 export async function validatePaidActivation(params: {
   token?: string | null;
   ref?: string | null;
+  pollSecret?: string | null;
 }): Promise<{
   valid: boolean;
   status?: 'pending_signup' | 'completed' | 'not_found';
@@ -793,6 +822,7 @@ export async function validatePaidActivation(params: {
   const qs = new URLSearchParams();
   if (params.token) qs.set('token', params.token.trim());
   if (params.ref) qs.set('ref', params.ref.trim());
+  if (params.pollSecret) qs.set('pollSecret', params.pollSecret.trim());
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10000);
   try {
@@ -847,6 +877,29 @@ export async function completePaidActivation(params: {
     throw new Error(data?.message || 'Não foi possível vincular seu plano pago à nova conta.');
   }
   return applyAuthenticatedPlanState(data.userPlan);
+}
+
+export async function bindCurrentUserCpf(cpf: string): Promise<UserPlanDocument> {
+  const apiBase = getApiBaseUrl();
+  try {
+    const res = await fetchWithAuthRetry(`${apiBase}/api/users/me/bind-cpf`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      credentials: 'include',
+      body: JSON.stringify({ cpf }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.userPlan) {
+      throw new Error(data?.message || 'Não foi possível vincular o CPF à sua conta.');
+    }
+    return applyAuthenticatedPlanState(data.userPlan);
+  } catch (err: unknown) {
+    throw new Error(
+      toFriendlyNetworkErrorMessage(err, 'Não foi possível vincular o CPF à sua conta.')
+    );
+  }
 }
 
 /**

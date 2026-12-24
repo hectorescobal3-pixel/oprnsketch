@@ -14,6 +14,7 @@ export interface PixPaymentData {
   pixCopyPaste: string;
   pixQrCodeUrl: string | null;
   pixExpiresAt: string | null;
+  pollSecret?: string | null;
 }
 
 interface PixPaymentModalProps {
@@ -163,7 +164,10 @@ export const PixPaymentModal: React.FC<PixPaymentModalProps> = ({
     const checkStatus = async () => {
       try {
         if (isAnonymous) {
-          const res = await validatePaidActivation({ ref: data.referenceId });
+          const res = await validatePaidActivation({
+            ref: data.referenceId,
+            pollSecret: data.pollSecret,
+          });
           if (!cancelled && res.valid && res.activationToken) {
             setConfirmed(true);
             setStatusText('Pagamento confirmado! Liberando criação da sua conta...');

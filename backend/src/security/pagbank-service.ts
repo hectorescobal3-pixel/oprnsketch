@@ -1,5 +1,10 @@
 import crypto from 'crypto';
-import { hashTokenSha256 } from './crypto-utils';
+import {
+  hashTokenSha256,
+  isValidCpfDigits,
+  isValidCpfOrCnpjDigits,
+  prepareBoundCpfFields,
+} from './crypto-utils';
 import { fetchWithTimeout } from './fetch-with-timeout';
 import {
   buildFirestoreDocumentUrl,
@@ -16,6 +21,8 @@ interface FirestoreField {
   stringValue?: string;
   booleanValue?: boolean;
   timestampValue?: string;
+  integerValue?: string | number;
+  nullValue?: null;
 }
 
 interface FirestoreDoc<TFields = Record<string, FirestoreField>> {
@@ -86,10 +93,22 @@ export interface PaidActivationRecord {
   email: string;
   name: string;
   plan: PaidPlanId;
-  status: 'pending_signup' | 'completed';
+  status: 'pending_signup' | 'completed' | 'revoked';
   paidAt: string;
+  updateTime?: string;
   completedUid?: string;
   completedAt?: string;
+  cpfHash?: string;
+  cpfEncrypted?: string;
+  cpfLast4?: string;
+}
+
+const PAID_ACTIVATION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+function isPaidActivationExpired(paidAt?: string): boolean {
+  const ts = Date.parse(String(paidAt || ''));
+  if (!Number.isFinite(ts)) return false;
+  return Date.now() - ts > PAID_ACTIVATION_TTL_MS;
 }
 
 export interface UserPlanRecord {
@@ -102,6 +121,10 @@ export interface UserPlanRecord {
   planStatus: 'active' | 'pending' | 'canceled';
   lifetimeAccess: boolean;
   unlimitedQuota: boolean;
+  hasCpfBound?: boolean;
+  cpfLast4?: string;
+  cpfHash?: string;
+  cpfEncrypted?: string;
   planStartedAt?: string | null;
   planExpiresAt?: string | null;
   nextBillingDate?: string | null;
@@ -138,9 +161,23 @@ export class PagBankBillingService {
   private static readonly MAX_MEMORY_CACHE_ENTRIES = 5000;
   private readonly usersStore = new Map<string, UserPlanRecord>();
   private readonly paidActivationsStore = new Map<string, PaidActivationRecord>();
+  private readonly cpfRegistryStore = new Map<string, string>();
+  private readonly deletedCpfQuotaStore = new Map<string, { count: number; resetMonth: string }>();
+  private readonly pendingAnonCheckoutCpfStore = new Map<string, string>();
   private readonly processedWebhookRefs = new Set<string>();
   private readonly emitter = new EventEmitter();
   private readonly googleAuth = createFirestoreGoogleAuth();
+
+  private setPendingAnonCheckoutCpf(referenceId: string, cpfDigits: string): void {
+    if (
+      this.pendingAnonCheckoutCpfStore.size >= PagBankBillingService.MAX_MEMORY_CACHE_ENTRIES &&
+      !this.pendingAnonCheckoutCpfStore.has(referenceId)
+    ) {
+      const oldestKey = this.pendingAnonCheckoutCpfStore.keys().next().value;
+      if (oldestKey !== undefined) this.pendingAnonCheckoutCpfStore.delete(oldestKey);
+    }
+    this.pendingAnonCheckoutCpfStore.set(referenceId, cpfDigits);
+  }
 
   private setUserStore(uid: string, record: UserPlanRecord): void {
     if (this.usersStore.size >= PagBankBillingService.MAX_MEMORY_CACHE_ENTRIES && !this.usersStore.has(uid)) {
@@ -156,35 +193,6 @@ export class PagBankBillingService {
       if (oldestKey !== undefined) this.paidActivationsStore.delete(oldestKey);
     }
     this.paidActivationsStore.set(key, record);
-  }
-
-  private static isValidCpfOrCnpjDigits(digits: string): boolean {
-    if (/^\d{11}$/.test(digits)) {
-      if (/^(\d)\1{10}$/.test(digits)) return false;
-      let sum = 0;
-      for (let i = 0; i < 9; i++) sum += Number(digits[i]) * (10 - i);
-      let dv = 11 - (sum % 11);
-      if (dv >= 10) dv = 0;
-      if (dv !== Number(digits[9])) return false;
-      sum = 0;
-      for (let i = 0; i < 10; i++) sum += Number(digits[i]) * (11 - i);
-      dv = 11 - (sum % 11);
-      if (dv >= 10) dv = 0;
-      return dv === Number(digits[10]);
-    }
-    if (/^\d{14}$/.test(digits)) {
-      if (/^(\d)\1{13}$/.test(digits)) return false;
-      const calcDv = (slice: string, weights: number[]) => {
-        const sum = weights.reduce((acc, w, idx) => acc + Number(slice[idx]) * w, 0);
-        const rem = sum % 11;
-        return rem < 2 ? 0 : 11 - rem;
-      };
-      const dv1 = calcDv(digits, [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]);
-      if (dv1 !== Number(digits[12])) return false;
-      const dv2 = calcDv(digits, [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]);
-      return dv2 === Number(digits[13]);
-    }
-    return false;
   }
 
   private recordMemoryWebhookRef(referenceId: string): void {
@@ -282,6 +290,11 @@ export class PagBankBillingService {
       const lifetimeAccess = Boolean(f?.lifetimeAccess?.booleanValue) || plan === 'pro_lifetime' || isOwner;
       const unlimitedQuota = Boolean(f?.unlimitedQuota?.booleanValue) || isOwner;
 
+      const cpfHash = f?.cpfHash?.stringValue || undefined;
+      const cpfEncrypted = f?.cpfEncrypted?.stringValue || undefined;
+      const cpfLast4 = f?.cpfLast4?.stringValue || undefined;
+      const hasCpfBound = Boolean(f?.hasCpfBound?.booleanValue) || Boolean(cpfHash);
+
       return {
         uid,
         email: f?.email?.stringValue || undefined,
@@ -292,6 +305,10 @@ export class PagBankBillingService {
         planStatus,
         lifetimeAccess,
         unlimitedQuota,
+        hasCpfBound,
+        cpfLast4,
+        cpfHash,
+        cpfEncrypted,
         planStartedAt: f?.planStartedAt?.timestampValue || f?.planStartedAt?.stringValue || null,
         planExpiresAt: f?.planExpiresAt?.timestampValue || f?.planExpiresAt?.stringValue || null,
         nextBillingDate: f?.nextBillingDate?.timestampValue || f?.nextBillingDate?.stringValue || null,
@@ -349,6 +366,16 @@ export class PagBankBillingService {
       if (record.name?.trim()) {
         maskPaths.push('name');
         fields.name = { stringValue: record.name.trim() };
+      }
+      if (record.hasCpfBound && record.cpfHash && record.cpfEncrypted) {
+        maskPaths.push('hasCpfBound', 'cpfHash', 'cpfEncrypted');
+        fields.hasCpfBound = { booleanValue: true };
+        fields.cpfHash = { stringValue: record.cpfHash };
+        fields.cpfEncrypted = { stringValue: record.cpfEncrypted };
+        if (record.cpfLast4) {
+          maskPaths.push('cpfLast4');
+          fields.cpfLast4 = { stringValue: record.cpfLast4 };
+        }
       }
 
       const maskQuery = maskPaths.map((p) => `updateMask.fieldPaths=${encodeURIComponent(p)}`).join('&');
@@ -434,6 +461,10 @@ export class PagBankBillingService {
           planStatus: 'active',
           lifetimeAccess: Boolean(existing?.isOwner) || isProLifetime,
           unlimitedQuota: Boolean(existing?.unlimitedQuota),
+          hasCpfBound: existing?.hasCpfBound,
+          cpfLast4: existing?.cpfLast4,
+          cpfHash: existing?.cpfHash,
+          cpfEncrypted: existing?.cpfEncrypted,
           planStartedAt: nowIso,
           planExpiresAt: isEssentialMonthly ? thirtyDaysAheadIso : null,
           nextBillingDate: isEssentialMonthly ? thirtyDaysAheadIso : null,
@@ -445,6 +476,13 @@ export class PagBankBillingService {
         await this.completePaidActivation(pendingAct.tokenDocId || pendingAct.activationToken, uid).catch(
           (err: unknown) => logNonFatalError('PagBankBillingService.getOrInitUserPlan.completePaidActivation', err)
         );
+        if (!activatedRecord.hasCpfBound && pendingAct.cpfHash && pendingAct.cpfEncrypted && pendingAct.cpfLast4) {
+          const bound = await this.bindUserCpfFieldsFromActivation(uid, pendingAct).catch((err: unknown) => {
+            logNonFatalError('PagBankBillingService.getOrInitUserPlan.bindUserCpfFromActivation', err);
+            return null;
+          });
+          if (bound) return bound;
+        }
         return activatedRecord;
       }
     }
@@ -625,7 +663,7 @@ export class PagBankBillingService {
     const rawTaxDigits = String(params.customerTaxId || '').replace(/\D/g, '');
     if (
       (rawTaxDigits.length > 0 && rawTaxDigits.length !== 11 && rawTaxDigits.length !== 14) ||
-      (!isSandbox && pagbankToken && !PagBankBillingService.isValidCpfOrCnpjDigits(rawTaxDigits))
+      (!isSandbox && pagbankToken && !isValidCpfOrCnpjDigits(rawTaxDigits))
     ) {
       return {
         mode: 'pagbank_api_error' as const,
@@ -638,6 +676,9 @@ export class PagBankBillingService {
       };
     }
     const safeTaxId = rawTaxDigits.length === 11 || rawTaxDigits.length === 14 ? rawTaxDigits : '12345678909';
+    if (isAnonymous && rawTaxDigits.length === 11 && isValidCpfDigits(rawTaxDigits)) {
+      this.setPendingAnonCheckoutCpf(referenceId, rawTaxDigits);
+    }
 
     let phoneDigits = String(params.customerPhone || '').replace(/\D/g, '');
     if (phoneDigits.startsWith('55') && (phoneDigits.length === 12 || phoneDigits.length === 13)) {
@@ -823,6 +864,7 @@ export class PagBankBillingService {
                   email: safeCustomerEmail,
                   name: safeCustomerName,
                   plan: planSpec.id,
+                  customerTaxId: rawTaxDigits,
                 });
                 activated = true;
                 activationToken = activation.activationToken;
@@ -1058,11 +1100,21 @@ export class PagBankBillingService {
     email: string;
     name?: string;
     plan: PaidPlanId;
+    customerTaxId?: string;
   }): Promise<PaidActivationRecord & { alreadyExisted?: boolean }> {
     const existing = await this.getPaidActivation({ ref: params.referenceId });
     if (existing) {
       return { ...existing, alreadyExisted: true };
     }
+
+    const rawCpfDigits = String(
+      params.customerTaxId || this.pendingAnonCheckoutCpfStore.get(params.referenceId) || ''
+    ).replace(/\D/g, '');
+    this.pendingAnonCheckoutCpfStore.delete(params.referenceId);
+    const preparedCpf =
+      rawCpfDigits.length === 11 && isValidCpfDigits(rawCpfDigits)
+        ? prepareBoundCpfFields(rawCpfDigits)
+        : null;
 
     const activationToken = crypto.randomBytes(24).toString('hex');
     const tokenHash = hashTokenSha256(activationToken);
@@ -1075,6 +1127,13 @@ export class PagBankBillingService {
       plan: params.plan,
       status: 'pending_signup',
       paidAt: new Date().toISOString(),
+      ...(preparedCpf
+        ? {
+            cpfHash: preparedCpf.cpfHash,
+            cpfEncrypted: preparedCpf.cpfEncrypted,
+            cpfLast4: preparedCpf.cpfLast4,
+          }
+        : {}),
     };
     this.setPaidActivationStore(tokenHash, record);
 
@@ -1088,20 +1147,24 @@ export class PagBankBillingService {
             projectId,
             `paid_activations/${encodeURIComponent(tokenHash)}`
           );
+          const fields: Record<string, unknown> = {
+            activationTokenHash: { stringValue: tokenHash },
+            referenceId: { stringValue: record.referenceId },
+            email: { stringValue: record.email },
+            name: { stringValue: record.name },
+            plan: { stringValue: record.plan },
+            status: { stringValue: record.status },
+            paidAt: { timestampValue: record.paidAt },
+          };
+          if (preparedCpf) {
+            fields.cpfHash = { stringValue: preparedCpf.cpfHash };
+            fields.cpfEncrypted = { stringValue: preparedCpf.cpfEncrypted };
+            fields.cpfLast4 = { stringValue: preparedCpf.cpfLast4 };
+          }
           await fetchWithTimeout(url, {
             method: 'PATCH',
             headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              fields: {
-                activationTokenHash: { stringValue: tokenHash },
-                referenceId: { stringValue: record.referenceId },
-                email: { stringValue: record.email },
-                name: { stringValue: record.name },
-                plan: { stringValue: record.plan },
-                status: { stringValue: record.status },
-                paidAt: { timestampValue: record.paidAt },
-              },
-            }),
+            body: JSON.stringify({ fields }),
           }, 6000);
         }
       } catch (err: unknown) {
@@ -1117,7 +1180,12 @@ export class PagBankBillingService {
     const tokenOrHash = f?.activationTokenHash?.stringValue || f?.activationToken?.stringValue;
     if (!tokenOrHash) return null;
     const rawPlan = f?.plan?.stringValue === 'pro_lifetime' ? 'pro_lifetime' : 'essential_monthly';
-    const rawStatus = f?.status?.stringValue === 'completed' ? 'completed' : 'pending_signup';
+    const rawStatus: PaidActivationRecord['status'] =
+      f?.status?.stringValue === 'completed'
+        ? 'completed'
+        : f?.status?.stringValue === 'revoked' || f?.status?.stringValue === 'canceled'
+        ? 'revoked'
+        : 'pending_signup';
     return {
       activationToken: String(tokenOrHash),
       tokenDocId: String(tokenOrHash),
@@ -1127,8 +1195,12 @@ export class PagBankBillingService {
       plan: rawPlan,
       status: rawStatus,
       paidAt: String(f?.paidAt?.timestampValue || f?.paidAt?.stringValue || ''),
+      updateTime: (doc as { updateTime?: string } | null | undefined)?.updateTime,
       completedUid: f?.completedUid?.stringValue || undefined,
       completedAt: f?.completedAt?.timestampValue || f?.completedAt?.stringValue || undefined,
+      cpfHash: f?.cpfHash?.stringValue || undefined,
+      cpfEncrypted: f?.cpfEncrypted?.stringValue || undefined,
+      cpfLast4: f?.cpfLast4?.stringValue || undefined,
     };
   }
 
@@ -1218,6 +1290,9 @@ export class PagBankBillingService {
     };
 
     const memoryHit = getCachedMemoryHit();
+    if (memoryHit && memoryHit.status !== 'completed' && isPaidActivationExpired(memoryHit.paidAt)) {
+      return null;
+    }
     if (memoryHit && (!projectId || memoryHit.status === 'completed')) {
       return memoryHit;
     }
@@ -1241,6 +1316,9 @@ export class PagBankBillingService {
         if (res.ok) {
           const parsed = this.parseFirestoreActivationDoc((await res.json()) as FirestoreDoc);
           if (parsed) {
+            if (parsed.status !== 'completed' && isPaidActivationExpired(parsed.paidAt)) {
+              return null;
+            }
             const hydrated = {
               ...parsed,
               activationToken: cleanToken || parsed.activationToken,
@@ -1279,6 +1357,9 @@ export class PagBankBillingService {
           const rows = (await qRes.json()) as Array<{ document?: FirestoreDoc }>;
           const parsed = this.parseFirestoreActivationDoc(rows?.[0]?.document);
           if (parsed) {
+            if (parsed.status !== 'completed' && isPaidActivationExpired(parsed.paidAt)) {
+              return null;
+            }
             const cacheKey = parsed.tokenDocId || parsed.activationToken;
             this.setPaidActivationStore(cacheKey, parsed);
             return parsed;
@@ -1298,6 +1379,9 @@ export class PagBankBillingService {
     if (existing.status === 'completed') {
       return existing;
     }
+    if (isPaidActivationExpired(existing.paidAt)) {
+      return null;
+    }
 
     const cleanToken = activationToken.trim();
     const tokenHash =
@@ -1311,7 +1395,6 @@ export class PagBankBillingService {
       completedUid,
       completedAt,
     };
-    this.setPaidActivationStore(tokenHash, updated);
 
     const projectId = getFirestoreProjectId();
     if (projectId) {
@@ -1319,12 +1402,17 @@ export class PagBankBillingService {
         const client = await this.googleAuth.getClient();
         const token = (await client.getAccessToken())?.token;
         if (token) {
+          const baseMask =
+            'updateMask.fieldPaths=status&updateMask.fieldPaths=completedUid&updateMask.fieldPaths=completedAt';
+          const precond = existing.updateTime
+            ? `&currentDocument.updateTime=${encodeURIComponent(existing.updateTime)}`
+            : '&currentDocument.exists=true';
           const url = buildFirestoreDocumentUrl(
             projectId,
             `paid_activations/${encodeURIComponent(tokenHash)}`,
-            'updateMask.fieldPaths=status&updateMask.fieldPaths=completedUid&updateMask.fieldPaths=completedAt'
+            `${baseMask}${precond}`
           );
-          await fetchWithTimeout(
+          const patchRes = await fetchWithTimeout(
             url,
             {
               method: 'PATCH',
@@ -1339,17 +1427,309 @@ export class PagBankBillingService {
             },
             6000
           );
+          if (patchRes.status === 409 || patchRes.status === 412 || patchRes.status === 400) {
+            return null;
+          }
         }
       } catch (err: unknown) {
         logNonFatalError('PagBankBillingService.completePaidActivation', err);
       }
     }
 
+    this.setPaidActivationStore(tokenHash, updated);
     return updated;
   }
 
+  private async reserveCpfRegistry(
+    uid: string,
+    cpfHash: string,
+    cpfLast4: string
+  ): Promise<{ status: 'ok' | 'in_use' | 'error'; carriedFreeQuota?: { count: number; resetMonth: string } }> {
+    const memOwner = this.cpfRegistryStore.get(cpfHash);
+    if (memOwner && memOwner !== uid) {
+      return { status: 'in_use' };
+    }
+
+    let carriedFreeQuota = this.deletedCpfQuotaStore.get(cpfHash);
+    const projectId = getFirestoreProjectId();
+    if (projectId) {
+      try {
+        const client = await this.googleAuth.getClient();
+        const token = (await client.getAccessToken())?.token;
+        if (token) {
+          const url = buildFirestoreDocumentUrl(
+            projectId,
+            `cpf_registry/${encodeURIComponent(cpfHash)}`,
+            'currentDocument.exists=false'
+          );
+          const nowIso = new Date().toISOString();
+          const res = await fetchWithTimeout(
+            url,
+            {
+              method: 'PATCH',
+              headers: {
+                Authorization: `Bearer ${token}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                fields: {
+                  uid: { stringValue: uid },
+                  status: { stringValue: 'active' },
+                  cpfLast4: { stringValue: cpfLast4 },
+                  boundAt: { timestampValue: nowIso },
+                },
+              }),
+            },
+            6000
+          );
+
+          if (!res.ok) {
+            if (res.status === 409 || res.status === 412 || res.status === 400) {
+              const existingUrl = buildFirestoreDocumentUrl(
+                projectId,
+                `cpf_registry/${encodeURIComponent(cpfHash)}`
+              );
+              const existingRes = await fetchWithTimeout(
+                existingUrl,
+                { headers: { Authorization: `Bearer ${token}` } },
+                6000
+              );
+              if (existingRes.ok) {
+                const doc = (await existingRes.json()) as FirestoreDoc & { updateTime?: string };
+                const ownerUid = doc?.fields?.uid?.stringValue || '';
+                const regStatus = doc?.fields?.status?.stringValue || (ownerUid ? 'active' : 'deleted');
+                const quotaCount = Number(doc?.fields?.freeQuotaCount?.integerValue ?? 0);
+                const quotaMonth = String(doc?.fields?.freeQuotaMonth?.stringValue || '');
+                if (Number.isFinite(quotaCount) && quotaCount > 0 && quotaMonth) {
+                  carriedFreeQuota = { count: quotaCount, resetMonth: quotaMonth };
+                }
+
+                if (ownerUid && ownerUid !== uid && regStatus !== 'deleted') {
+                  this.cpfRegistryStore.set(cpfHash, ownerUid);
+                  return { status: 'in_use' };
+                }
+                if (ownerUid === uid && regStatus !== 'deleted') {
+                  this.cpfRegistryStore.set(cpfHash, uid);
+                  return { status: 'ok', carriedFreeQuota };
+                }
+
+                // Re-vincular CPF cujo dono anterior excluiu a conta (mantendo o histórico de cota)
+                const precond = doc?.updateTime
+                  ? `&currentDocument.updateTime=${encodeURIComponent(doc.updateTime)}`
+                  : '';
+                const reclaimUrl = buildFirestoreDocumentUrl(
+                  projectId,
+                  `cpf_registry/${encodeURIComponent(cpfHash)}`,
+                  `updateMask.fieldPaths=uid&updateMask.fieldPaths=status&updateMask.fieldPaths=cpfLast4&updateMask.fieldPaths=boundAt&updateMask.fieldPaths=deletedAt${precond}`
+                );
+                const reclaimRes = await fetchWithTimeout(
+                  reclaimUrl,
+                  {
+                    method: 'PATCH',
+                    headers: {
+                      Authorization: `Bearer ${token}`,
+                      'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({
+                      fields: {
+                        uid: { stringValue: uid },
+                        status: { stringValue: 'active' },
+                        cpfLast4: { stringValue: cpfLast4 },
+                        boundAt: { timestampValue: nowIso },
+                        deletedAt: { nullValue: null },
+                      },
+                    }),
+                  },
+                  6000
+                );
+                if (!reclaimRes.ok) {
+                  return { status: 'in_use' };
+                }
+                this.cpfRegistryStore.set(cpfHash, uid);
+                this.deletedCpfQuotaStore.delete(cpfHash);
+                return { status: 'ok', carriedFreeQuota };
+              }
+              return { status: 'in_use' };
+            }
+            return { status: 'error' };
+          }
+        }
+      } catch (err: unknown) {
+        logNonFatalError('PagBankBillingService.reserveCpfRegistry', err);
+        return { status: 'error' };
+      }
+    }
+
+    this.cpfRegistryStore.set(cpfHash, uid);
+    this.deletedCpfQuotaStore.delete(cpfHash);
+    return { status: 'ok', carriedFreeQuota };
+  }
+
+  public async bindUserCpf(
+    uid: string,
+    rawCpf: string
+  ): Promise<
+    | { ok: true; userPlan: UserPlanRecord; carriedFreeQuota?: { count: number; resetMonth: string } }
+    | {
+        ok: false;
+        statusCode: 400 | 409 | 503;
+        error: 'INVALID_CPF' | 'CPF_ALREADY_BOUND' | 'CPF_ALREADY_IN_USE' | 'CPF_REGISTRY_UNAVAILABLE';
+        message: string;
+      }
+  > {
+    const digits = String(rawCpf || '').replace(/\D/g, '');
+    if (!isValidCpfDigits(digits)) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: 'INVALID_CPF',
+        message: 'CPF inválido. Verifique os 11 dígitos informados.',
+      };
+    }
+
+    const current = await this.getOrInitUserPlan(uid);
+    if (current.hasCpfBound || current.cpfHash) {
+      return {
+        ok: false,
+        statusCode: 409,
+        error: 'CPF_ALREADY_BOUND',
+        message: 'Esta conta já possui um CPF vinculado e ele não pode ser alterado.',
+      };
+    }
+
+    const { cpfHash, cpfEncrypted, cpfLast4 } = prepareBoundCpfFields(digits);
+    const reserved = await this.reserveCpfRegistry(uid, cpfHash, cpfLast4);
+    if (reserved.status === 'in_use') {
+      return {
+        ok: false,
+        statusCode: 409,
+        error: 'CPF_ALREADY_IN_USE',
+        message: 'Este CPF já está vinculado a outra conta. Entre com o e-mail/Google original.',
+      };
+    }
+    if (reserved.status === 'error') {
+      return {
+        ok: false,
+        statusCode: 503,
+        error: 'CPF_REGISTRY_UNAVAILABLE',
+        message: 'Não foi possível validar o CPF neste momento. Tente novamente em instantes.',
+      };
+    }
+
+    const updated: UserPlanRecord = {
+      ...current,
+      hasCpfBound: true,
+      cpfLast4,
+      cpfHash,
+      cpfEncrypted,
+      updatedAt: new Date().toISOString(),
+    };
+    this.setUserStore(uid, updated);
+    await this.persistFirestoreUser(updated);
+    this.emitter.emit(`user:${uid}`, updated);
+    return { ok: true, userPlan: updated, carriedFreeQuota: reserved.carriedFreeQuota };
+  }
+
+  public async bindUserCpfFieldsFromActivation(
+    uid: string,
+    activation: Pick<PaidActivationRecord, 'cpfHash' | 'cpfEncrypted' | 'cpfLast4'>
+  ): Promise<UserPlanRecord | null> {
+    if (!activation.cpfHash || !activation.cpfEncrypted || !activation.cpfLast4) {
+      return null;
+    }
+
+    const current = await this.getOrInitUserPlan(uid);
+    if (current.hasCpfBound || current.cpfHash) {
+      return current;
+    }
+
+    const reserved = await this.reserveCpfRegistry(uid, activation.cpfHash, activation.cpfLast4);
+    if (reserved.status !== 'ok') {
+      return null;
+    }
+
+    const updated: UserPlanRecord = {
+      ...current,
+      hasCpfBound: true,
+      cpfLast4: activation.cpfLast4,
+      cpfHash: activation.cpfHash,
+      cpfEncrypted: activation.cpfEncrypted,
+      updatedAt: new Date().toISOString(),
+    };
+    this.setUserStore(uid, updated);
+    await this.persistFirestoreUser(updated);
+    this.emitter.emit(`user:${uid}`, updated);
+    return updated;
+  }
+
+  public async revokePaidActivationByRef(referenceId: string, reason: string): Promise<PaidActivationRecord | null> {
+    const cleanRef = String(referenceId || '').trim();
+    if (!cleanRef) return null;
+
+    const existing = await this.getPaidActivation({ ref: cleanRef });
+    if (!existing) return null;
+
+    if (existing.status === 'completed' && existing.completedUid) {
+      await this.updateUserPlan(existing.completedUid, 'free', 'canceled');
+    }
+
+    const revoked: PaidActivationRecord = {
+      ...existing,
+      status: 'revoked',
+    };
+    const tokenHash = existing.tokenDocId || hashTokenSha256(existing.activationToken);
+    this.setPaidActivationStore(tokenHash, revoked);
+
+    const projectId = getFirestoreProjectId();
+    if (projectId && tokenHash) {
+      try {
+        const client = await this.googleAuth.getClient();
+        const token = (await client.getAccessToken())?.token;
+        if (token) {
+          const url = buildFirestoreDocumentUrl(
+            projectId,
+            `paid_activations/${encodeURIComponent(tokenHash)}`,
+            'updateMask.fieldPaths=status&updateMask.fieldPaths=revokedReason&updateMask.fieldPaths=revokedAt'
+          );
+          await fetchWithTimeout(
+            url,
+            {
+              method: 'PATCH',
+              headers: {
+                Authorization: `Bearer ${token}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                fields: {
+                  status: { stringValue: 'revoked' },
+                  revokedReason: { stringValue: String(reason || 'REVOKED').slice(0, 64) },
+                  revokedAt: { timestampValue: new Date().toISOString() },
+                },
+              }),
+            },
+            6000
+          );
+        }
+      } catch (err: unknown) {
+        logNonFatalError('PagBankBillingService.revokePaidActivationByRef', err);
+      }
+    }
+
+    return revoked;
+  }
+
   public async deleteUserData(uid: string): Promise<void> {
+    const existing = this.usersStore.get(uid) || (await this.getFirestoreUser(uid));
+    const cpfHashToSoftRelease = existing?.cpfHash;
     this.usersStore.delete(uid);
+    if (cpfHashToSoftRelease && this.cpfRegistryStore.get(cpfHashToSoftRelease) === uid) {
+      this.cpfRegistryStore.delete(cpfHashToSoftRelease);
+    }
+
+    const now = new Date();
+    const currentMonth = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+    const nowIso = now.toISOString();
+
     const projectId = getFirestoreProjectId();
     if (!projectId) return;
     try {
@@ -1359,35 +1739,94 @@ export class PagBankBillingService {
 
       const docsBase = getFirestoreDocumentsBaseUrl(projectId);
 
-      // 1. Remover subcoleção users/{uid}/workspaces (incluindo individual e empresa)
-      const wsCollectionUrl = `${docsBase}/users/${encodeURIComponent(uid)}/workspaces`;
-      const wsDeleteTargets = new Set<string>([
-        `${wsCollectionUrl}/individual`,
-        `${wsCollectionUrl}/empresa`,
-      ]);
-      try {
-        const listRes = await fetchWithTimeout(
-          wsCollectionUrl,
-          { headers: { Authorization: `Bearer ${token}` } },
-          6000
-        );
-        if (listRes.ok) {
-          const listed = (await listRes.json()) as { documents?: Array<{ name?: string }> };
-          for (const docItem of listed.documents || []) {
-            if (docItem?.name) {
-              wsDeleteTargets.add(`https://firestore.googleapis.com/v1/${docItem.name}`);
+      // 0. Capturar uso mensal antes de remover usage/{uid} e fazer soft-release de cpf_registry/{cpfHash}
+      if (cpfHashToSoftRelease) {
+        let carriedCount = 0;
+        let carriedMonth = currentMonth;
+        try {
+          const usageRes = await fetchWithTimeout(
+            `${docsBase}/usage/${encodeURIComponent(uid)}`,
+            { headers: { Authorization: `Bearer ${token}` } },
+            6000
+          );
+          if (usageRes.ok) {
+            const usageDoc = (await usageRes.json()) as FirestoreDoc;
+            const uMonth = String(usageDoc?.fields?.resetMonth?.stringValue || '');
+            const uCount = Number(usageDoc?.fields?.count?.integerValue ?? 0);
+            if (uMonth === currentMonth && Number.isFinite(uCount) && uCount > 0) {
+              carriedCount = uCount;
+              carriedMonth = uMonth;
             }
           }
+        } catch (err: unknown) {
+          logNonFatalError('PagBankBillingService.deleteUserData.readUsage', err);
         }
-      } catch (err: unknown) {
-        logNonFatalError('PagBankBillingService.deleteUserData.listWorkspaces', err);
-      }
-      for (const targetUrl of wsDeleteTargets) {
+
+        if (carriedCount > 0) {
+          this.deletedCpfQuotaStore.set(cpfHashToSoftRelease, {
+            count: carriedCount,
+            resetMonth: carriedMonth,
+          });
+        }
+
+        const cpfRegUrl = buildFirestoreDocumentUrl(
+          projectId,
+          `cpf_registry/${encodeURIComponent(cpfHashToSoftRelease)}`,
+          'updateMask.fieldPaths=uid&updateMask.fieldPaths=status&updateMask.fieldPaths=deletedAt&updateMask.fieldPaths=freeQuotaCount&updateMask.fieldPaths=freeQuotaMonth'
+        );
         await fetchWithTimeout(
-          targetUrl,
-          { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } },
+          cpfRegUrl,
+          {
+            method: 'PATCH',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              fields: {
+                uid: { nullValue: null },
+                status: { stringValue: 'deleted' },
+                deletedAt: { timestampValue: nowIso },
+                freeQuotaCount: { integerValue: String(carriedCount) },
+                freeQuotaMonth: { stringValue: carriedMonth },
+              },
+            }),
+          },
           6000
-        ).catch((err: unknown) => logNonFatalError('PagBankBillingService.deleteUserData.workspaceDoc', err));
+        ).catch((err: unknown) => logNonFatalError('PagBankBillingService.deleteUserData.cpfRegistrySoftRelease', err));
+      }
+
+      // 1. Remover subcoleções users/{uid}/workspaces e users/{uid}/sensitive_clients (individual e empresa)
+      for (const subcol of ['workspaces', 'sensitive_clients']) {
+        const subcolUrl = `${docsBase}/users/${encodeURIComponent(uid)}/${subcol}`;
+        const deleteTargets = new Set<string>([
+          `${subcolUrl}/individual`,
+          `${subcolUrl}/empresa`,
+        ]);
+        try {
+          const listRes = await fetchWithTimeout(
+            subcolUrl,
+            { headers: { Authorization: `Bearer ${token}` } },
+            6000
+          );
+          if (listRes.ok) {
+            const listed = (await listRes.json()) as { documents?: Array<{ name?: string }> };
+            for (const docItem of listed.documents || []) {
+              if (docItem?.name) {
+                deleteTargets.add(`https://firestore.googleapis.com/v1/${docItem.name}`);
+              }
+            }
+          }
+        } catch (err: unknown) {
+          logNonFatalError(`PagBankBillingService.deleteUserData.list_${subcol}`, err);
+        }
+        for (const targetUrl of deleteTargets) {
+          await fetchWithTimeout(
+            targetUrl,
+            { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } },
+            6000
+          ).catch((err: unknown) => logNonFatalError(`PagBankBillingService.deleteUserData.${subcol}Doc`, err));
+        }
       }
 
       // 2. Remover documentos raiz do usuário em users, user_plans, usage e workspaces
