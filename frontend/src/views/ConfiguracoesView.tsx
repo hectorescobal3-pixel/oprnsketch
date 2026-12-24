@@ -73,8 +73,10 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
   // Toast & Edit Mode State
   const { toastMessage, showToast } = useToast(3200);
   const [isEditing, setIsEditing] = useState<boolean>(false);
+  const [isSavingProfile, setIsSavingProfile] = useState<boolean>(false);
   const [forceCustomProfession, setForceCustomProfession] = useState<boolean>(false);
   const [forceCustomArea, setForceCustomArea] = useState<boolean>(false);
+  const userTouchedFormRef = useRef<boolean>(false);
   const [activeTeamCode, setActiveTeamCode] = useState<string | null>(null);
   const [codeExpiresAt, setCodeExpiresAt] = useState<number | null>(null);
   const [codeRemainingSec, setCodeRemainingSec] = useState<number>(0);
@@ -160,18 +162,47 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
     setLinkCodeInput('');
     setLinkUsernameInput(hydratedProfile.linkedCompany?.companyUsername || '');
     setLinkStatusMessage(null);
+    userTouchedFormRef.current = false;
     setIsEditing(!Boolean(hydratedProfile.fullName?.trim() && hydratedProfile.profession?.trim()));
+
+    const authUid = getFirebaseAuthClient()?.currentUser?.uid;
+    if (authUid) {
+      void CloudSyncService.pullWorkspaceFromCloud(authUid, isCorporate ? 'empresa' : 'individual');
+    }
   }, [context.type, userEmail, isOwner, isCorporate]);
 
   useEffect(() => {
-    const onCloudSynced = () => {
-      if (isEditing) return;
+    const syncFromCloudIfIdle = () => {
+      if (userTouchedFormRef.current) return;
       const latest = AppStorage.getProfile(context.type);
-      setProfile(latest);
+      const authEmail = getFirebaseAuthClient()?.currentUser?.email || userEmail || '';
+      const hydrated: UserProfileData = {
+        ...latest,
+        email: latest.email?.trim() ? latest.email : authEmail,
+      };
+      setProfile(hydrated);
+      setLinkUsernameInput(hydrated.linkedCompany?.companyUsername || '');
+      if (hydrated.fullName?.trim() && hydrated.profession?.trim()) {
+        setIsEditing(false);
+        setForceCustomProfession(false);
+        setForceCustomArea(false);
+      }
     };
-    window.addEventListener('opensketch:cloud-synced', onCloudSynced);
-    return () => window.removeEventListener('opensketch:cloud-synced', onCloudSynced);
-  }, [context.type, isEditing]);
+
+    const onWindowFocus = () => {
+      const authUid = getFirebaseAuthClient()?.currentUser?.uid;
+      if (authUid && !userTouchedFormRef.current) {
+        void CloudSyncService.pullWorkspaceFromCloud(authUid, isCorporate ? 'empresa' : 'individual');
+      }
+    };
+
+    window.addEventListener('opensketch:cloud-synced', syncFromCloudIfIdle);
+    window.addEventListener('focus', onWindowFocus);
+    return () => {
+      window.removeEventListener('opensketch:cloud-synced', syncFromCloudIfIdle);
+      window.removeEventListener('focus', onWindowFocus);
+    };
+  }, [context.type, userEmail, isCorporate]);
 
   // Timer regressivo de 60 segundos com auto-destruição aos 00:00
   useEffect(() => {
@@ -254,39 +285,57 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
     }
   };
 
-  // Save profile fields with sanitization
-  const handleSaveProfile = (e: React.FormEvent) => {
+  // Save profile fields with sanitization and verified cloud sync
+  const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isEditing) return;
-    const normalizedCover = profile.coverUrl || profile.coverImage || null;
-    const normalizedAvatar = profile.avatarUrl || profile.profilePhoto || null;
-    const sanitizedProfile: UserProfileData = {
-      ...profile,
-      fullName: sanitizePlainText(profile.fullName) || (isCorporate ? 'Minha Empresa' : 'Meu Trabalho'),
-      username: sanitizePlainText(profile.username) || '@usuario',
-      profession: sanitizeCustomProfessionText(sanitizePlainText(profile.profession), 100),
-      segment: profile.segment ? sanitizeCustomProfessionText(sanitizePlainText(profile.segment), 120) : undefined,
-      clientRegistrationModeOverride:
-        profile.clientRegistrationModeOverride === 'full' || profile.clientRegistrationModeOverride === 'rapid'
-          ? profile.clientRegistrationModeOverride
-          : null,
-      phone: profile.phone ? sanitizePhone(profile.phone) : undefined,
-      email: sanitizeEmail(profile.email) || userEmail,
-      coverImage: normalizedCover,
-      coverUrl: normalizedCover,
-      profilePhoto: normalizedAvatar,
-      avatarUrl: normalizedAvatar,
-    };
-    setProfile(sanitizedProfile);
-    AppStorage.saveProfile(context.type, sanitizedProfile);
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('opensketch:profile-updated', { detail: sanitizedProfile }));
+    if (!isEditing || isSavingProfile) return;
+    setIsSavingProfile(true);
+    try {
+      const normalizedCover = profile.coverUrl || profile.coverImage || null;
+      const normalizedAvatar = profile.avatarUrl || profile.profilePhoto || null;
+      const cleanSegment = profile.segment
+        ? sanitizeCustomProfessionText(sanitizePlainText(profile.segment), 120)
+        : '';
+      const cleanPhone = profile.phone ? sanitizePhone(profile.phone) : '';
+      const sanitizedProfile: UserProfileData = {
+        ...profile,
+        fullName: sanitizePlainText(profile.fullName) || (isCorporate ? 'Minha Empresa' : 'Meu Trabalho'),
+        username: sanitizePlainText(profile.username) || '@usuario',
+        profession: sanitizeCustomProfessionText(sanitizePlainText(profile.profession), 100),
+        segment: cleanSegment,
+        clientRegistrationModeOverride:
+          profile.clientRegistrationModeOverride === 'full' || profile.clientRegistrationModeOverride === 'rapid'
+            ? profile.clientRegistrationModeOverride
+            : null,
+        phone: cleanPhone,
+        email: sanitizeEmail(profile.email) || userEmail,
+        coverImage: normalizedCover,
+        coverUrl: normalizedCover,
+        profilePhoto: normalizedAvatar,
+        avatarUrl: normalizedAvatar,
+        onboardingCompleted: Boolean(profile.profession?.trim()),
+      };
+      const savedLocal = AppStorage.saveProfile(context.type, sanitizedProfile);
+      setProfile(savedLocal);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('opensketch:profile-updated', { detail: savedLocal }));
+      }
+      const synced = await CloudSyncService.pushCurrentWorkspaceNow(context.type);
+      userTouchedFormRef.current = false;
+      setForceCustomProfession(false);
+      setForceCustomArea(false);
+      setIsEditing(false);
+      if (synced) {
+        showToast('✓ Perfil atualizado e sincronizado na nuvem!');
+      } else {
+        showToast(
+          '⚠️ Perfil salvo neste dispositivo, mas não foi possível sincronizar na nuvem agora. Verifique sua conexão.',
+          5000
+        );
+      }
+    } finally {
+      setIsSavingProfile(false);
     }
-    void CloudSyncService.pushCurrentWorkspaceNow(context.type);
-    setForceCustomProfession(false);
-    setForceCustomArea(false);
-    setIsEditing(false);
-    showToast('✓ Perfil atualizado e sincronizado na nuvem!');
   };
 
   // "Baixar meus dados" - downloads exclusively active environment data
@@ -712,7 +761,7 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
             Informações salvas e apresentadas exclusivamente no contexto de {isCorporate ? 'Minha Empresa' : 'Meu Trabalho'}.
           </p>
 
-          <form onSubmit={handleSaveProfile}>
+          <form onSubmit={handleSaveProfile} onChange={() => { userTouchedFormRef.current = true; }}>
             {(() => {
               const fieldStyle: React.CSSProperties = {
                 width: '100%',
@@ -1275,6 +1324,7 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
               <button
                 key="btn-save-profile"
                 type="submit"
+                disabled={isSavingProfile}
                 style={{
                   width: 'fit-content',
                   height: '36px',
@@ -1285,7 +1335,8 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                   borderRadius: '7px',
                   fontSize: '12.5px',
                   fontWeight: 600,
-                  cursor: 'pointer',
+                  cursor: isSavingProfile ? 'wait' : 'pointer',
+                  opacity: isSavingProfile ? 0.72 : 1,
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: '6px',
@@ -1293,7 +1344,7 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                 }}
               >
                 <span>💾</span>
-                <span>Salvar Dados do Perfil</span>
+                <span>{isSavingProfile ? 'Salvando na nuvem...' : 'Salvar Dados do Perfil'}</span>
               </button>
             ) : (
               <button
@@ -1302,6 +1353,7 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                 onClick={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
+                  userTouchedFormRef.current = true;
                   setIsEditing(true);
                   setTimeout(() => fullNameInputRef.current?.focus(), 0);
                 }}

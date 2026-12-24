@@ -20,6 +20,7 @@ const MODULE_LABELS: Record<ProgressEventModule, string> = {
   anuncios: 'Anúncios',
   prospeccao: 'Prospecção',
   financeiro: 'Financeiro',
+  biblioteca: 'Biblioteca & Playbooks',
   metas: 'Metas',
 };
 

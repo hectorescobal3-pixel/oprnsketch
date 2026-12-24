@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { WorkspaceContext } from '../components/HeaderNavigation';
 import { AppStorage, LibraryDocument, LibraryCategory } from '../services/app-storage';
 import { isSafeMediaUrl, sanitizePlainText } from '../security/sanitizer';
@@ -6,27 +6,8 @@ import { AiConversationalService } from '../services/ai-conversational-service';
 import { SubscriptionPlan } from '../services/user-plan-service';
 import { useToast } from '../hooks/useToast';
 import { compressRasterImageDataUrl } from '../security/document-upload-validator';
-
-const READY_PLAYBOOKS = [
-  {
-    id: 'pb-objecao',
-    title: 'Quebra de Objeção: "Vou Pensar"',
-    agent: 'Lana • Vendas',
-    text: 'Perfeito! Só para eu te ajudar a decidir com clareza: o que falta validar hoje — é o investimento, o prazo de entrega ou algum detalhe técnico? Posso ajustar um ponto agora mesmo.',
-  },
-  {
-    id: 'pb-preco',
-    title: 'Defesa de Preço Sem Queimar Margem',
-    agent: 'Lana • Vendas + Mike',
-    text: 'Nosso valor já inclui implementação completa, acompanhamento dedicado e garantia de entrega. Em vez de reduzir o escopo, consigo manter o valor cheio e facilitar a entrada para você começar ainda esta semana.',
-  },
-  {
-    id: 'pb-proposta',
-    title: 'Follow-up Executivo Pós-Proposta',
-    agent: 'Lana • Vendas',
-    text: 'Olá! Passando para confirmar se a proposta ficou clara. Se aprovarmos hoje, já reservamos a agenda de implantação para esta semana. Posso enviar o link de fechamento?',
-  },
-];
+import { getDynamicPlaybooksForProfile } from '../config/playbooksConfig';
+import { sanitizeCustomProfessionText } from '../config/professionsConfig';
 
 interface BibliotecaViewProps {
   context: WorkspaceContext;
@@ -60,22 +41,40 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
   const [playbookTopic, setPlaybookTopic] = useState('');
   const [generatedPlaybook, setGeneratedPlaybook] = useState<string | null>(null);
   const [isGeneratingPlaybook, setIsGeneratingPlaybook] = useState(false);
+  const [profileTick, setProfileTick] = useState(0);
+
+  const activeProfile = useMemo(() => {
+    void profileTick;
+    return AppStorage.getProfile(context.type);
+  }, [context.type, profileTick]);
+
+  const dynamicPlaybooks = useMemo(
+    () => getDynamicPlaybooksForProfile(activeProfile.profession, activeProfile.segment),
+    [activeProfile.profession, activeProfile.segment]
+  );
 
   const handleGeneratePlaybook = async () => {
-    if (isFreeReadOnly) {
-      onRequestUpgrade?.('essential_monthly', 'Criar Novos Playbooks na Biblioteca');
-      return;
-    }
-    const topic = playbookTopic.trim();
+    const topic = sanitizePlainText(playbookTopic).trim().slice(0, 500);
     if (!topic) return;
     setIsGeneratingPlaybook(true);
     try {
-      const res = await AiConversationalService.generateResponse(
-        `Lana • Vendas, crie um script comercial pronto e objetivo (para copiar e enviar) sobre: ${topic}`,
-        context.type,
-        []
+      const cleanProf = sanitizeCustomProfessionText(activeProfile.profession, 100);
+      const cleanArea = sanitizeCustomProfessionText(activeProfile.segment, 120);
+      const contextLabel = cleanProf
+        ? `${cleanProf}${cleanArea && cleanArea.toLowerCase() !== cleanProf.toLowerCase() ? ` (${cleanArea})` : ''}`
+        : 'atendimento comercial';
+      const prompt = `Lana • Vendas, crie um script comercial pronto, natural e objetivo (para copiar e enviar ao cliente) usando o vocabulário exato de ${contextLabel}, para o seguinte cenário: ${topic}`.slice(
+        0,
+        1400
       );
+      const res = await AiConversationalService.generateResponse(prompt, context.type, []);
       setGeneratedPlaybook(res.text);
+      AppStorage.recordProgressEvent(context.type, {
+        module: 'biblioteca',
+        actionType: 'playbook_ai_generated',
+        contextTag: 'prospectar',
+        summary: 'Novo script comercial personalizado gerado com IA',
+      });
     } finally {
       setIsGeneratingPlaybook(false);
     }
@@ -85,9 +84,18 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
 
   useEffect(() => {
     setDocuments(AppStorage.getDocuments(context.type));
-    const onCloudSynced = () => setDocuments(AppStorage.getDocuments(context.type));
+    setProfileTick((t) => t + 1);
+    const onCloudSynced = () => {
+      setDocuments(AppStorage.getDocuments(context.type));
+      setProfileTick((t) => t + 1);
+    };
+    const onProfileUpdated = () => setProfileTick((t) => t + 1);
     window.addEventListener('opensketch:cloud-synced', onCloudSynced);
-    return () => window.removeEventListener('opensketch:cloud-synced', onCloudSynced);
+    window.addEventListener('opensketch:profile-updated', onProfileUpdated);
+    return () => {
+      window.removeEventListener('opensketch:cloud-synced', onCloudSynced);
+      window.removeEventListener('opensketch:profile-updated', onProfileUpdated);
+    };
   }, [context.type]);
 
   useEffect(() => {
@@ -950,13 +958,26 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
               📖 Playbooks Comerciais & Scripts Prontos (IA)
             </h2>
             <p style={{ margin: 0, fontSize: '13px', color: '#8A96A3' }}>
-              Copie roteiros testados de negociação ou peça à Lana • Vendas um novo script personalizado.
+              Copie roteiros adaptados ao seu segmento ou peça à Lana • Vendas um novo script personalizado.
             </p>
           </div>
+          <span
+            style={{
+              fontSize: '11.5px',
+              fontWeight: 600,
+              color: '#93C5FD',
+              backgroundColor: '#121417',
+              border: '1px solid #2C4863',
+              borderRadius: '999px',
+              padding: '4px 10px',
+            }}
+          >
+            Adaptado para: {dynamicPlaybooks.profileDisplay}
+          </span>
         </div>
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 250px), 1fr))', gap: '12px', marginBottom: '18px' }}>
-          {READY_PLAYBOOKS.map((pb) => (
+          {dynamicPlaybooks.playbooks.map((pb) => (
             <div
               key={pb.id}
               style={{
@@ -977,6 +998,13 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
                 onClick={async () => {
                   try {
                     await navigator.clipboard?.writeText(pb.text);
+                    AppStorage.recordProgressEvent(context.type, {
+                      module: 'biblioteca',
+                      actionType: `playbook_copy_${pb.id}`,
+                      contextTag: 'prospectar',
+                      summary: 'Playbook comercial copiado para aplicação',
+                      throttleMs: 300000,
+                    });
                     showToast('✓ Script copiado para a área de transferência!');
                   } catch {
                     showToast('Não foi possível copiar automaticamente. Selecione o texto manualmente.');
@@ -1003,9 +1031,10 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
         <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
           <input
             type="text"
+            maxLength={500}
             value={playbookTopic}
             onChange={(e) => setPlaybookTopic(e.target.value)}
-            placeholder="Descreva o cenário (ex: proposta para clínica odontológica que pediu prazo maior)"
+            placeholder={dynamicPlaybooks.placeholder}
             style={{
               flex: '1 1 220px',
               minWidth: 0,

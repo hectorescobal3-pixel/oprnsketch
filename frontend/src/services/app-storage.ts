@@ -47,6 +47,7 @@ export interface UserProfileData {
   coverUrl?: string | null;
   avatarUrl?: string | null;
   onboardingCompleted?: boolean;
+  profileUpdatedAt?: number;
 }
 
 export interface ClientRecord {
@@ -88,7 +89,14 @@ export interface DistributionItem {
   description?: string;
 }
 
-export type ProgressEventModule = 'home' | 'clientes' | 'anuncios' | 'prospeccao' | 'financeiro' | 'metas';
+export type ProgressEventModule =
+  | 'home'
+  | 'clientes'
+  | 'anuncios'
+  | 'prospeccao'
+  | 'financeiro'
+  | 'biblioteca'
+  | 'metas';
 export type ProgressStageKey = 'concluidos' | 'andamento' | 'alinhamento' | 'prospeccao';
 export type ProgressContextTag =
   | 'fechado'
@@ -265,7 +273,26 @@ export class AppStorage {
     this.isHydratingFromCloud = true;
     try {
       if (data.perfil && typeof data.perfil === 'object') {
-        this.safeSetItem(this.getKey('perfil', env), JSON.stringify(data.perfil));
+        const localProfile = this.getProfile(env);
+        const remoteProf = data.perfil as Partial<UserProfileData>;
+        const localHasContent = Boolean(localProfile.fullName?.trim() || localProfile.profession?.trim());
+        const remoteHasContent = Boolean(remoteProf.fullName?.trim() || remoteProf.profession?.trim());
+        const localUpdatedMs = Number(localProfile.profileUpdatedAt || 0);
+        const remoteUpdatedMs = Number(remoteProf.profileUpdatedAt || 0);
+
+        if (remoteHasContent && (!localHasContent || remoteUpdatedMs >= localUpdatedMs || remoteUpdatedMs === 0)) {
+          const mergedProfile: UserProfileData = {
+            ...localProfile,
+            ...remoteProf,
+            ownerUid: uid,
+            coverImage: remoteProf.coverUrl ?? remoteProf.coverImage ?? localProfile.coverImage ?? null,
+            coverUrl: remoteProf.coverUrl ?? remoteProf.coverImage ?? localProfile.coverUrl ?? null,
+            profilePhoto: remoteProf.avatarUrl ?? remoteProf.profilePhoto ?? localProfile.profilePhoto ?? null,
+            avatarUrl: remoteProf.avatarUrl ?? remoteProf.profilePhoto ?? localProfile.avatarUrl ?? null,
+            profileUpdatedAt: remoteUpdatedMs || Date.now(),
+          };
+          this.safeSetItem(this.getKey('perfil', env), JSON.stringify(mergedProfile));
+        }
       }
       if (Array.isArray(data.clientes)) {
         const localClients = this.getClients(env);
@@ -519,6 +546,7 @@ export class AppStorage {
       coverUrl: normalizedCover,
       profilePhoto: normalizedAvatar,
       avatarUrl: normalizedAvatar,
+      profileUpdatedAt: Date.now(),
     };
     this.safeSetItem(key, JSON.stringify(payload));
     return payload;
@@ -1294,7 +1322,9 @@ export class AppStorage {
     if (tag === 'falta_alinhar') return 'andamento';
     if (tag === 'prospectar' || tag === 'continuar_prospectando') return 'prospeccao';
     if (tag === 'criado') {
-      return module === 'clientes' || module === 'anuncios' || module === 'prospeccao' ? 'prospeccao' : 'andamento';
+      return module === 'clientes' || module === 'anuncios' || module === 'prospeccao' || module === 'biblioteca'
+        ? 'prospeccao'
+        : 'andamento';
     }
     return 'andamento';
   }
@@ -1306,6 +1336,7 @@ export class AppStorage {
       actionType: string;
       contextTag: ProgressContextTag;
       summary: string;
+      throttleMs?: number;
     }
   ): MetasData {
     const current = this.getMetas(scope);
@@ -1313,16 +1344,21 @@ export class AppStorage {
     const nowMs = now.getTime();
     const existingLog = Array.isArray(current.activityLog) ? current.activityLog : [];
 
-    // Throttle leve para evitar spam em edições contínuas (ex.: Financeiro)
-    const minWindowMs = params.module === 'financeiro' ? 60000 : 12000;
-    const latest = existingLog[0];
-    if (
-      latest &&
-      latest.module === params.module &&
-      latest.actionType === params.actionType &&
-      latest.contextTag === params.contextTag
-    ) {
-      const latestMs = Date.parse(latest.timestamp || '');
+    // Throttle configurável para evitar inflar metas com cliques repetidos no mesmo item
+    const minWindowMs =
+      typeof params.throttleMs === 'number' && params.throttleMs >= 0
+        ? params.throttleMs
+        : params.module === 'financeiro'
+        ? 60000
+        : 12000;
+    const recentMatch = existingLog.find(
+      (evt) =>
+        evt.module === params.module &&
+        evt.actionType === params.actionType &&
+        evt.contextTag === params.contextTag
+    );
+    if (recentMatch) {
+      const latestMs = Date.parse(recentMatch.timestamp || '');
       if (Number.isFinite(latestMs) && nowMs - latestMs < minWindowMs) {
         return current;
       }

@@ -45,6 +45,7 @@ service cloud.firestore {
     //   - biblioteca: list (optional, <= 5000 items)
     //   - equipe: list (optional, <= 1000 items)
     //   - leads: list (optional, <= 5000 items)
+    //   - financeSim: map (optional)
     //
     // Collection: usage/{uid} - read-only for owner; backend-only writes
     // Collection: cpf_registry/{cpfHash} - backend-only
@@ -160,7 +161,8 @@ service cloud.firestore {
         && (!('metas' in d) || d.metas is map)
         && (!('biblioteca' in d) || (d.biblioteca is list && d.biblioteca.size() <= 5000))
         && (!('equipe' in d) || (d.equipe is list && d.equipe.size() <= 1000))
-        && (!('leads' in d) || (d.leads is list && d.leads.size() <= 5000));
+        && (!('leads' in d) || (d.leads is list && d.leads.size() <= 5000))
+        && (!('financeSim' in d) || d.financeSim is map);
     }
 
     // ===============================================================
@@ -208,14 +210,14 @@ service cloud.firestore {
                     && workspaceId in ['individual', 'empresa']
                     && hasOnlyAllowedFields([
                       'uid', 'env', 'updatedAt', 'updatedAtMs', 'updatedByDevice',
-                      'perfil', 'clientes', 'anuncios', 'metas', 'biblioteca', 'equipe', 'leads'
+                      'perfil', 'clientes', 'anuncios', 'metas', 'biblioteca', 'equipe', 'leads', 'financeSim'
                     ])
                     && isValidWorkspaceDoc(uid, workspaceId);
       allow update: if isOwner(uid)
                     && workspaceId in ['individual', 'empresa']
                     && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
                       'uid', 'env', 'updatedAt', 'updatedAtMs', 'updatedByDevice',
-                      'perfil', 'clientes', 'anuncios', 'metas', 'biblioteca', 'equipe', 'leads'
+                      'perfil', 'clientes', 'anuncios', 'metas', 'biblioteca', 'equipe', 'leads', 'financeSim'
                     ])
                     && isValidWorkspaceDoc(uid, workspaceId);
     }

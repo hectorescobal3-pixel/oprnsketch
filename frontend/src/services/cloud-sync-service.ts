@@ -118,12 +118,14 @@ function buildSafeCloudPayload(uid: string, env: ActiveWorkspace): WorkspaceClou
     };
   }
 
-  return base;
+  // Strip undefined recursively so Firestore setDoc never rejects optional fields
+  return JSON.parse(JSON.stringify(base)) as WorkspaceCloudPayload;
 }
 
 class CloudSyncManager {
   private pushTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private lastSyncedAtMs = new Map<string, number>();
+  private hasPulledEnv = new Set<string>();
   private inFlightPulls = new Map<string, Promise<boolean>>();
   private activeUid: string | null = null;
   private unsubscribers: Array<() => void> = [];
@@ -324,14 +326,30 @@ class CloudSyncManager {
     const db = getFirebaseFirestoreDb();
     if (!db) return false;
 
+    const syncKey = `${uid}:${env}`;
+    const localProfile = AppStorage.getProfile(env);
+    const localProfileIsEmpty = !localProfile.fullName?.trim() && !localProfile.profession?.trim();
+    const localHasNoData =
+      localProfileIsEmpty &&
+      AppStorage.getClients(env).length === 0 &&
+      AppStorage.getAds(env).length === 0 &&
+      AppStorage.getDocuments(env).length === 0;
+
+    // Nunca sobrescrever a nuvem com um perfil/workspace vazio antes de concluir o primeiro pull
+    if (!this.hasPulledEnv.has(syncKey) && localHasNoData) {
+      return false;
+    }
+
     try {
       const payload = buildSafeCloudPayload(uid, env);
       const ref = doc(db, 'users', uid, 'workspaces', env);
       await setDoc(ref, payload, { merge: true });
       void this.pushEncryptedClientSensitiveFields(env);
-      this.lastSyncedAtMs.set(`${uid}:${env}`, payload.updatedAtMs);
+      this.lastSyncedAtMs.set(syncKey, payload.updatedAtMs);
+      this.hasPulledEnv.add(syncKey);
       return true;
     } catch (err) {
+      logClientWarning('CloudSyncService.pushWorkspaceNow', err);
       if (typeof window !== 'undefined') {
         window.dispatchEvent(
           new CustomEvent('opensketch:cloud-sync-error', {
@@ -363,6 +381,7 @@ class CloudSyncManager {
       try {
         const ref = doc(db, 'users', uid, 'workspaces', env);
         const snap = await getDoc(ref);
+        this.hasPulledEnv.add(syncKey);
         if (!snap.exists()) return false;
         const data = snap.data() as WorkspaceCloudPayload;
         const remoteMs = Number(data.updatedAtMs || 0);
@@ -383,6 +402,7 @@ class CloudSyncManager {
               detail: { uid, env, source: 'pull', updatedAtMs: data.updatedAtMs || Date.now() },
             })
           );
+          window.dispatchEvent(new CustomEvent('opensketch:profile-updated'));
         }
         return true;
       } catch (err: unknown) {
@@ -429,6 +449,7 @@ class CloudSyncManager {
           const data = snap.data() as WorkspaceCloudPayload;
           if (data.updatedByDevice === DEVICE_ID) return;
           const syncKey = `${uid}:${env}`;
+          this.hasPulledEnv.add(syncKey);
           const remoteMs = Number(data.updatedAtMs || 0);
           const lastMs = this.lastSyncedAtMs.get(syncKey) || 0;
           if (remoteMs > 0 && remoteMs <= lastMs) return;
@@ -441,6 +462,7 @@ class CloudSyncManager {
                   detail: { uid, env, source: 'snapshot', updatedAtMs: data.updatedAtMs || Date.now() },
                 })
               );
+              window.dispatchEvent(new CustomEvent('opensketch:profile-updated'));
             }
           });
         },
