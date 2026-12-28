@@ -168,12 +168,12 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
       if (e.key === 'Escape') {
         if (deletingClient) setDeletingClient(null);
         else if (viewingClient) setViewingClient(null);
-        else if (isModalOpen) setIsModalOpen(false);
+        else if (isModalOpen && !isExtracting) setIsModalOpen(false);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isModalOpen, viewingClient, deletingClient]);
+  }, [isModalOpen, viewingClient, deletingClient, isExtracting]);
 
   useEffect(() => {
     const onProfileChange = () => setProfileTick((t) => t + 1);
@@ -552,6 +552,15 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
 
   return (
     <div className="responsive-view-container" style={{ flex: 1, padding: '32px 36px', overflowY: 'auto', boxSizing: 'border-box' }}>
+      {/* Input de upload fora do backdrop do modal para nunca propagar clique nem desmontar ao voltar da câmera */}
+      <input
+        ref={importFileRef}
+        type="file"
+        accept={DOCUMENT_IMPORT_ACCEPT}
+        style={{ display: 'none' }}
+        onClick={(e) => e.stopPropagation()}
+        onChange={handleImportDocument}
+      />
       {toastMessage && (
         <div
           role="status"
@@ -931,7 +940,11 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
       {/* ================= MODAL ENXUTO (EXCLUSIVAMENTE OS 4 CAMPOS ESSENCIAIS PARA 50+) ================= */}
       {isModalOpen && (
         <div
-          onClick={() => setIsModalOpen(false)}
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isExtracting) {
+              setIsModalOpen(false);
+            }
+          }}
           style={{
             position: 'fixed',
             inset: 0,
@@ -945,13 +958,6 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
             zIndex: 2000,
           }}
         >
-          <input
-            ref={importFileRef}
-            type="file"
-            accept={DOCUMENT_IMPORT_ACCEPT}
-            style={{ display: 'none' }}
-            onChange={handleImportDocument}
-          />
           <div
             className="responsive-modal-card"
             role="dialog"
