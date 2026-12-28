@@ -1070,9 +1070,27 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
   // TEAM LINK CODE API (Multi-device, CSPRNG, 90s TTL, single-use, handle-owned)
   // ============================================================================
 
+  const normalizeTeamProfessionKey = (raw?: string): string =>
+    String(raw || '')
+      .trim()
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 100);
+
   const teamLinkMemoryStore = new Map<
     string,
-    { companyUid: string; companyUsername: string; companyName: string; expiresAt: number }
+    {
+      companyUid: string;
+      companyUsername: string;
+      companyName: string;
+      companyProfession: string;
+      companyProfessionLabel: string;
+      expiresAt: number;
+    }
   >();
   const teamHandleOwnerMemory = new Map<string, string>();
   const teamActiveHandleByUser = new Map<string, string>();
@@ -1086,6 +1104,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
         companyUsername: string;
         name: string;
         handleOrEmail: string;
+        profession?: string;
         status: 'VINCULADO' | 'DESVINCULADO';
         linkedAt: string;
       }
@@ -1154,7 +1173,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
       return reply.status(429).send({ error: 'RATE_LIMIT_EXCEEDED', message: 'Muitas solicitações. Aguarde um minuto.' });
     }
 
-    const body = (req.body as { companyUsername?: string; companyName?: string }) || {};
+    const body = (req.body as { companyUsername?: string; companyName?: string; profession?: string; subniche?: string }) || {};
     const normalizedUsername = String(body.companyUsername || user.email?.split('@')[0] || 'empresa')
       .trim()
       .toLowerCase()
@@ -1162,6 +1181,9 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
       .replace(/[^a-z0-9._-]/g, '')
       .slice(0, 50) || 'empresa';
     const companyName = String(body.companyName || 'Minha Empresa').trim().slice(0, 120) || 'Minha Empresa';
+    const rawProfessionLabel = String(body.profession || '').trim().slice(0, 120);
+    const companyProfession = normalizeTeamProfessionKey(rawProfessionLabel);
+    const companyProfessionLabel = rawProfessionLabel || '';
 
     // Blindagem de posse do @: impede sobrescrever/invalidar código ativo de outra empresa
     const handleCheck = await verifyOrClaimCompanyHandle(normalizedUsername, user.userId, companyName);
@@ -1183,6 +1205,8 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
       companyUid: user.userId,
       companyUsername: `@${normalizedUsername}`,
       companyName,
+      companyProfession,
+      companyProfessionLabel,
       expiresAt,
     };
 
@@ -1215,6 +1239,8 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
                   companyUid: { stringValue: payload.companyUid },
                   companyUsername: { stringValue: payload.companyUsername },
                   companyName: { stringValue: payload.companyName },
+                  companyProfession: { stringValue: payload.companyProfession },
+                  companyProfessionLabel: { stringValue: payload.companyProfessionLabel },
                   expiresAtMs: { integerValue: String(expiresAt) },
                 },
               }),
@@ -1231,6 +1257,8 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
                 fields: {
                   ownerUid: { stringValue: user.userId },
                   activeKeyHash: { stringValue: keyHash },
+                  companyProfession: { stringValue: payload.companyProfession },
+                  companyProfessionLabel: { stringValue: payload.companyProfessionLabel },
                   failedAttempts: { integerValue: '0' },
                   expiresAtMs: { integerValue: String(expiresAt) },
                 },
@@ -1255,6 +1283,8 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
     return reply.send({
       code,
       companyUsername: payload.companyUsername,
+      companyProfession: payload.companyProfession,
+      companyProfessionLabel: payload.companyProfessionLabel,
       expiresAt,
       ttlSeconds,
     });
@@ -1387,7 +1417,14 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
     }
 
     const keyHash = hashTokenSha256(`team_code:${normalizedCode}`);
-    let found: { companyUid: string; companyUsername: string; companyName: string; expiresAt: number } | null = null;
+    let found: {
+      companyUid: string;
+      companyUsername: string;
+      companyName: string;
+      companyProfession: string;
+      companyProfessionLabel: string;
+      expiresAt: number;
+    } | null = null;
 
     if (redis.status === 'ready' && typeof redis.get === 'function') {
       try {
@@ -1415,6 +1452,8 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
                   companyUid?: { stringValue?: string };
                   companyUsername?: { stringValue?: string };
                   companyName?: { stringValue?: string };
+                  companyProfession?: { stringValue?: string };
+                  companyProfessionLabel?: { stringValue?: string };
                   expiresAtMs?: { integerValue?: string | number };
                 };
               };
@@ -1424,6 +1463,8 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
                   companyUid: String(f.companyUid.stringValue),
                   companyUsername: String(f.companyUsername?.stringValue || ''),
                   companyName: String(f.companyName?.stringValue || 'Minha Empresa'),
+                  companyProfession: String(f.companyProfession?.stringValue || ''),
+                  companyProfessionLabel: String(f.companyProfessionLabel?.stringValue || ''),
                   expiresAt: Number(f.expiresAtMs?.integerValue || 0),
                 };
               }
@@ -1450,6 +1491,8 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
       ok: true,
       companyUsername: found.companyUsername,
       companyName: found.companyName,
+      companyProfession: found.companyProfession,
+      companyProfessionLabel: found.companyProfessionLabel,
       expiresAt: found.expiresAt,
     });
   });
@@ -1462,7 +1505,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
       return reply.status(429).send({ error: 'RATE_LIMIT_EXCEEDED', message: 'Muitas tentativas. Aguarde um minuto.' });
     }
 
-    const body = (req.body as { companyUsername?: string; code?: string }) || {};
+    const body = (req.body as { companyUsername?: string; code?: string; memberProfession?: string }) || {};
     const normalizedUsername = String(body.companyUsername || '')
       .trim()
       .toLowerCase()
@@ -1477,79 +1520,74 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
     }
 
     const keyHash = hashTokenSha256(`team_code:${normalizedCode}`);
-    let matched: { companyUid: string; companyUsername: string; companyName: string; expiresAt: number } | null = null;
+    type TeamCodePayload = {
+      companyUid: string;
+      companyUsername: string;
+      companyName: string;
+      companyProfession: string;
+      companyProfessionLabel: string;
+      expiresAt: number;
+    };
+    let matched: TeamCodePayload | null = null;
+    let matchedSource: 'redis' | 'firestore' | 'memory' | null = null;
+    let firestoreDocUpdateTime: string | undefined;
 
-    if (redis.status === 'ready') {
+    // 1) Leitura não-destrutiva (peek) para validar profissão ANTES de consumir o código
+    if (redis.status === 'ready' && typeof redis.get === 'function') {
       try {
-        const redisWithGetDel = redis as typeof redis & { getdel?: (key: string) => Promise<string | null> };
-        const raw =
-          typeof redisWithGetDel.getdel === 'function'
-            ? await redisWithGetDel.getdel(`team_link:${keyHash}`)
-            : typeof redis.get === 'function'
-            ? await redis.get(`team_link:${keyHash}`)
-            : null;
+        const raw = await redis.get(`team_link:${keyHash}`);
         if (raw) {
-          matched = JSON.parse(raw) as typeof matched;
-          if (typeof redisWithGetDel.getdel !== 'function' && typeof redis.del === 'function') {
-            await redis.del(`team_link:${keyHash}`);
-          }
+          matched = JSON.parse(raw) as TeamCodePayload;
+          matchedSource = 'redis';
         }
       } catch (err: unknown) {
         logNonFatalError('Server.teamLinkAccount.redis', err);
       }
     }
 
-    if (!matched) {
-      const projectId = getFirestoreProjectId();
-      if (projectId) {
-        try {
-          const client = await firestoreAuth.getClient();
-          const token = (await client.getAccessToken())?.token;
-          if (token) {
-            const url = `${getFirestoreDocumentsBaseUrl(projectId)}/team_link_codes/${encodeURIComponent(keyHash)}`;
-            const res = await fetchWithTimeout(url, { headers: { Authorization: `Bearer ${token}` } }, 5000);
-            if (res.ok) {
-              const doc = (await res.json()) as {
-                updateTime?: string;
-                fields?: {
-                  companyUid?: { stringValue?: string };
-                  companyUsername?: { stringValue?: string };
-                  companyName?: { stringValue?: string };
-                  expiresAtMs?: { integerValue?: string | number };
-                };
+    const projectId = getFirestoreProjectId();
+    if (!matched && projectId) {
+      try {
+        const client = await firestoreAuth.getClient();
+        const token = (await client.getAccessToken())?.token;
+        if (token) {
+          const url = `${getFirestoreDocumentsBaseUrl(projectId)}/team_link_codes/${encodeURIComponent(keyHash)}`;
+          const res = await fetchWithTimeout(url, { headers: { Authorization: `Bearer ${token}` } }, 5000);
+          if (res.ok) {
+            const doc = (await res.json()) as {
+              updateTime?: string;
+              fields?: {
+                companyUid?: { stringValue?: string };
+                companyUsername?: { stringValue?: string };
+                companyName?: { stringValue?: string };
+                companyProfession?: { stringValue?: string };
+                companyProfessionLabel?: { stringValue?: string };
+                expiresAtMs?: { integerValue?: string | number };
               };
-              const f = doc?.fields;
-              if (f?.companyUid?.stringValue) {
-                const precond = doc.updateTime
-                  ? `?currentDocument.updateTime=${encodeURIComponent(doc.updateTime)}`
-                  : '?currentDocument.exists=true';
-                const delRes = await fetchWithTimeout(
-                  `${url}${precond}`,
-                  { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } },
-                  5000
-                ).catch(() => null);
-                if (delRes && delRes.ok) {
-                  matched = {
-                    companyUid: String(f.companyUid.stringValue),
-                    companyUsername: String(f.companyUsername?.stringValue || `@${normalizedUsername}`),
-                    companyName: String(f.companyName?.stringValue || 'Minha Empresa'),
-                    expiresAt: Number(f.expiresAtMs?.integerValue || 0),
-                  };
-                }
-              }
+            };
+            const f = doc?.fields;
+            if (f?.companyUid?.stringValue) {
+              firestoreDocUpdateTime = doc.updateTime;
+              matched = {
+                companyUid: String(f.companyUid.stringValue),
+                companyUsername: String(f.companyUsername?.stringValue || `@${normalizedUsername}`),
+                companyName: String(f.companyName?.stringValue || 'Minha Empresa'),
+                companyProfession: String(f.companyProfession?.stringValue || ''),
+                companyProfessionLabel: String(f.companyProfessionLabel?.stringValue || ''),
+                expiresAt: Number(f.expiresAtMs?.integerValue || 0),
+              };
+              matchedSource = 'firestore';
             }
           }
-        } catch (err: unknown) {
-          logNonFatalError('Server.teamLinkAccount.firestore', err);
         }
+      } catch (err: unknown) {
+        logNonFatalError('Server.teamLinkAccount.firestore', err);
       }
     }
 
     if (!matched && teamLinkMemoryStore.has(keyHash)) {
       matched = teamLinkMemoryStore.get(keyHash)!;
-      teamLinkMemoryStore.delete(keyHash);
-    } else {
-      teamLinkMemoryStore.delete(keyHash);
+      matchedSource = 'memory';
     }
 
     const handleMismatch =
@@ -1576,6 +1614,92 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
       });
     }
 
+    // 2) Validação estrita de profissão (sem consumir o código em caso de divergência)
+    const requiredProfKey = normalizeTeamProfessionKey(matched.companyProfession || matched.companyProfessionLabel);
+    if (requiredProfKey) {
+      let authoritativeMemberProf = '';
+      if (projectId) {
+        try {
+          const client = await firestoreAuth.getClient();
+          const token = (await client.getAccessToken())?.token;
+          if (token) {
+            const wsUrl = `${getFirestoreDocumentsBaseUrl(projectId)}/users/${encodeURIComponent(
+              user.userId
+            )}/workspaces/individual`;
+            const wsRes = await fetchWithTimeout(wsUrl, { headers: { Authorization: `Bearer ${token}` } }, 4000).catch(() => null);
+            if (wsRes && wsRes.ok) {
+              const wsDoc = (await wsRes.json()) as {
+                fields?: { perfil?: { mapValue?: { fields?: { profession?: { stringValue?: string } } } } };
+              };
+              authoritativeMemberProf = wsDoc?.fields?.perfil?.mapValue?.fields?.profession?.stringValue || '';
+            }
+          }
+        } catch {
+          // Fallback para profissão enviada no body caso Firestore não responda
+        }
+      }
+
+      const memberProfKey = normalizeTeamProfessionKey(authoritativeMemberProf || body.memberProfession || '');
+      if (!memberProfKey || memberProfKey !== requiredProfKey) {
+        const displayProf = matched.companyProfessionLabel || matched.companyProfession;
+        return reply.status(403).send({
+          ok: false,
+          error: 'TEAM_PROFESSION_MISMATCH',
+          companyProfessionLabel: displayProf,
+          message: `Este código é exclusivo para a profissão ${displayProf}. Altere sua profissão em Meu Trabalho para continuar.`,
+        });
+      }
+    }
+
+    // 3) Consumo atômico (Burn-on-Use) após todas as validações passarem
+    if (matchedSource === 'redis' && redis.status === 'ready') {
+      try {
+        const redisWithGetDel = redis as typeof redis & { getdel?: (key: string) => Promise<string | null> };
+        const consumed =
+          typeof redisWithGetDel.getdel === 'function'
+            ? await redisWithGetDel.getdel(`team_link:${keyHash}`)
+            : typeof redis.del === 'function'
+            ? ((await redis.del(`team_link:${keyHash}`)) > 0 ? '1' : null)
+            : '1';
+        if (!consumed) {
+          return reply.status(400).send({
+            ok: false,
+            message: 'Código já utilizado ou expirado. Peça ao gestor um novo código.',
+          });
+        }
+      } catch (err: unknown) {
+        logNonFatalError('Server.teamLinkAccount.consumeRedis', err);
+      }
+    }
+
+    if (matchedSource === 'firestore' && projectId) {
+      try {
+        const client = await firestoreAuth.getClient();
+        const token = (await client.getAccessToken())?.token;
+        if (token) {
+          const url = `${getFirestoreDocumentsBaseUrl(projectId)}/team_link_codes/${encodeURIComponent(keyHash)}`;
+          const precond = firestoreDocUpdateTime
+            ? `?currentDocument.updateTime=${encodeURIComponent(firestoreDocUpdateTime)}`
+            : '?currentDocument.exists=true';
+          const delRes = await fetchWithTimeout(
+            `${url}${precond}`,
+            { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } },
+            5000
+          ).catch(() => null);
+          if (!delRes || !delRes.ok) {
+            return reply.status(400).send({
+              ok: false,
+              message: 'Código já utilizado ou expirado. Peça ao gestor um novo código.',
+            });
+          }
+        }
+      } catch (err: unknown) {
+        logNonFatalError('Server.teamLinkAccount.consumeFirestore', err);
+      }
+    }
+
+    teamLinkMemoryStore.delete(keyHash);
+
     // Limpa contador de erros e ponteiro ativo após vínculo bem-sucedido
     const effectiveUsername =
       matched.companyUsername.replace(/^@+/, '').toLowerCase() || normalizedUsername;
@@ -1592,6 +1716,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
         .trim()
         .slice(0, 120) || 'Colaborador';
     const memberHandleOrEmail = String(user.email || `@${user.userId.slice(0, 8)}`).trim().slice(0, 160);
+    const linkedProfession = matched.companyProfessionLabel || String(body.memberProfession || '').trim().slice(0, 120);
 
     const memCompanyMap = companyMembersMemoryStore.get(matched.companyUid) || new Map();
     memCompanyMap.set(user.userId, {
@@ -1600,12 +1725,12 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
       companyUsername: matched.companyUsername,
       name: memberDisplayName,
       handleOrEmail: memberHandleOrEmail,
+      profession: linkedProfession,
       status: 'VINCULADO',
       linkedAt: linkedAtIso,
     });
     companyMembersMemoryStore.set(matched.companyUid, memCompanyMap);
 
-    const projectId = getFirestoreProjectId();
     if (projectId) {
       try {
         const client = await firestoreAuth.getClient();
@@ -1627,6 +1752,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
                   companyName: { stringValue: matched.companyName },
                   name: { stringValue: memberDisplayName },
                   handleOrEmail: { stringValue: memberHandleOrEmail },
+                  profession: { stringValue: linkedProfession },
                   role: { stringValue: 'colaborador' },
                   status: { stringValue: 'VINCULADO' },
                   linkedAt: { stringValue: linkedAtIso },
@@ -1648,6 +1774,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
         companyUid: matched.companyUid,
         companyUsername: matched.companyUsername,
         companyName: matched.companyName,
+        companyProfessionLabel: linkedProfession,
         role: 'colaborador',
         linkedAt: linkedAtIso,
       },
@@ -1670,6 +1797,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
         companyUsername: string;
         name: string;
         handleOrEmail: string;
+        profession?: string;
         status: 'VINCULADO' | 'DESVINCULADO';
         linkedAt: string;
       }
@@ -1683,6 +1811,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
           companyUsername: m.companyUsername,
           name: m.name,
           handleOrEmail: m.handleOrEmail,
+          profession: m.profession,
           status: m.status,
           linkedAt: m.linkedAt,
         });
@@ -1711,6 +1840,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
                   companyUsername?: { stringValue?: string };
                   name?: { stringValue?: string };
                   handleOrEmail?: { stringValue?: string };
+                  profession?: { stringValue?: string };
                   status?: { stringValue?: string };
                   linkedAt?: { stringValue?: string };
                 };
@@ -1726,6 +1856,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
                 companyUsername: f?.companyUsername?.stringValue || '',
                 name: f?.name?.stringValue || 'Colaborador',
                 handleOrEmail: f?.handleOrEmail?.stringValue || '',
+                profession: f?.profession?.stringValue || '',
                 status: st,
                 linkedAt: f?.linkedAt?.stringValue || new Date().toISOString(),
               });

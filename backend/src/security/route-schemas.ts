@@ -328,6 +328,8 @@ export const teamLinkGenerateBodySchema = {
   properties: {
     companyUsername: { type: 'string', maxLength: 60 },
     companyName: { type: 'string', maxLength: 120 },
+    profession: { type: 'string', maxLength: 120 },
+    subniche: { type: 'string', maxLength: 120 },
   },
 } as const;
 
@@ -347,6 +349,7 @@ export const teamLinkRedeemBodySchema = {
   properties: {
     companyUsername: { type: 'string', maxLength: 60 },
     code: { type: 'string', minLength: 4, maxLength: 32 },
+    memberProfession: { type: 'string', maxLength: 120 },
   },
 } as const;
 

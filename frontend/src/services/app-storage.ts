@@ -242,6 +242,7 @@ export interface TeamMemberRecord {
   companyHandle?: string;
   name: string;
   handleOrEmail: string;
+  profession?: string;
   status: 'ATIVO' | 'VINCULADO' | 'ARQUIVADO';
   commissionPct: number;
   goalAmount: number;
@@ -774,6 +775,7 @@ export class AppStorage {
       companyUsername: string;
       name: string;
       handleOrEmail: string;
+      profession?: string;
       status: 'VINCULADO' | 'DESVINCULADO';
       linkedAt: string;
     }>
@@ -799,7 +801,8 @@ export class AppStorage {
         if (
           existing.linkedMemberUid !== remote.memberUid ||
           existing.status !== nextStatus ||
-          existing.name !== remote.name
+          existing.name !== remote.name ||
+          (remote.profession && existing.profession !== remote.profession)
         ) {
           next[idx] = {
             ...existing,
@@ -807,6 +810,7 @@ export class AppStorage {
             companyHandle: remote.companyUsername || existing.companyHandle,
             name: remote.name || existing.name,
             handleOrEmail: remote.handleOrEmail || existing.handleOrEmail,
+            profession: remote.profession || existing.profession,
             status: nextStatus,
           };
           changed = true;
@@ -819,6 +823,7 @@ export class AppStorage {
           companyHandle: remote.companyUsername,
           name: remote.name || 'Colaborador',
           handleOrEmail: remote.handleOrEmail || `@${remote.memberUid.slice(0, 8)}`,
+          profession: remote.profession || '',
           status: mappedStatus,
           commissionPct: 20,
           goalAmount: 2000,

@@ -94,6 +94,7 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
   const [forceCustomArea, setForceCustomArea] = useState<boolean>(false);
   const userTouchedFormRef = useRef<boolean>(false);
   const [activeTeamCode, setActiveTeamCode] = useState<string | null>(null);
+  const [activeTeamCodeProfession, setActiveTeamCodeProfession] = useState<string>('');
   const [codeExpiresAt, setCodeExpiresAt] = useState<number | null>(null);
   const [codeRemainingSec, setCodeRemainingSec] = useState<number>(0);
   const [codeCopied, setCodeCopied] = useState<boolean>(false);
@@ -103,9 +104,24 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
   const [isGeneratingCode, setIsGeneratingCode] = useState<boolean>(false);
   const [isLinkingCompany, setIsLinkingCompany] = useState<boolean>(false);
   const [isLookingUpCode, setIsLookingUpCode] = useState<boolean>(false);
-  const [lookupCompanyInfo, setLookupCompanyInfo] = useState<{ companyUsername: string; companyName: string } | null>(null);
+  const [lookupCompanyInfo, setLookupCompanyInfo] = useState<{
+    companyUsername: string;
+    companyName: string;
+    companyProfession?: string;
+    companyProfessionLabel?: string;
+  } | null>(null);
   const [lookupError, setLookupError] = useState<string | null>(null);
   const lastLookedUpCodeRef = useRef<string>('');
+
+  const normalizeProfCompare = (raw?: string): string =>
+    String(raw || '')
+      .trim()
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
 
   // Lookup automático da empresa assim que o usuário digitar/colar código ESC-XXXXXXXXXXXX válido
   useEffect(() => {
@@ -140,12 +156,16 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
           ok?: boolean;
           companyUsername?: string;
           companyName?: string;
+          companyProfession?: string;
+          companyProfessionLabel?: string;
           message?: string;
         };
         if (resp.ok && payload.ok && payload.companyUsername) {
           setLookupCompanyInfo({
             companyUsername: payload.companyUsername,
             companyName: payload.companyName || payload.companyUsername,
+            companyProfession: payload.companyProfession || '',
+            companyProfessionLabel: payload.companyProfessionLabel || '',
           });
           setLinkUsernameInput(payload.companyUsername);
           setLookupError(null);
@@ -1353,16 +1373,20 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                                 body: JSON.stringify({
                                   companyUsername: profile.username,
                                   companyName: profile.fullName,
+                                  profession: profile.profession || '',
+                                  subniche: profile.segment || '',
                                 }),
                               });
                               const data = (await res.json().catch(() => ({}))) as {
                                 code?: string;
+                                companyProfessionLabel?: string;
                                 expiresAt?: number;
                                 ttlSeconds?: number;
                                 message?: string;
                               };
                               if (res.ok && data.code && data.expiresAt) {
                                 setActiveTeamCode(data.code);
+                                setActiveTeamCodeProfession(data.companyProfessionLabel || profile.profession || '');
                                 setCodeExpiresAt(data.expiresAt);
                                 setCodeRemainingSec(data.ttlSeconds || 90);
                                 setCodeCopied(false);
@@ -1395,9 +1419,21 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                         </button>
                       </div>
                       <div style={{ fontSize: '11.5px', color: mutedText, marginTop: '6px' }}>
-                        {activeTeamCode
-                          ? 'Uso único e válido por 90 segundos. Compartilhe este código e o seu @ com o colaborador.'
-                          : 'Nenhum código ativo. Clique em "Gerar Código" para criar um token criptográfico de uso único (90 segundos).'}
+                        {activeTeamCode ? (
+                          <>
+                            <div>
+                              Uso único e válido por 90 segundos. Compartilhe este código e o seu @ com o colaborador.
+                            </div>
+                            {(activeTeamCodeProfession || profile.profession) && (
+                              <div style={{ color: '#93C5FD', marginTop: '4px', fontWeight: 600 }}>
+                                Válido apenas para colaboradores da profissão:{' '}
+                                <strong>{activeTeamCodeProfession || profile.profession}</strong>
+                              </div>
+                            )}
+                          </>
+                        ) : (
+                          'Nenhum código ativo. Clique em "Gerar Código" para criar um token criptográfico de uso único (90 segundos).'
+                        )}
                       </div>
                     </div>
                   ) : (
@@ -1432,10 +1468,41 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                             </div>
                           )}
                           {lookupCompanyInfo && !isLookingUpCode && (
-                            <div style={{ fontSize: '11.5px', color: '#10B981', fontWeight: 600, marginTop: '4px' }}>
-                              ✓ Empresa identificada: {lookupCompanyInfo.companyName} ({lookupCompanyInfo.companyUsername})
+                            <div style={{ fontSize: '11.5px', color: '#10B981', fontWeight: 600, marginTop: '4px', lineHeight: 1.5 }}>
+                              <div>
+                                ✓ Empresa identificada: {lookupCompanyInfo.companyName} ({lookupCompanyInfo.companyUsername})
+                              </div>
+                              {lookupCompanyInfo.companyProfessionLabel && (
+                                <div style={{ color: '#93C5FD', marginTop: '2px' }}>
+                                  Profissão exigida: <strong>{lookupCompanyInfo.companyProfessionLabel}</strong>
+                                </div>
+                              )}
                             </div>
                           )}
+                          {lookupCompanyInfo &&
+                            !isLookingUpCode &&
+                            Boolean(lookupCompanyInfo.companyProfession || lookupCompanyInfo.companyProfessionLabel) &&
+                            normalizeProfCompare(profile.profession) !==
+                              normalizeProfCompare(lookupCompanyInfo.companyProfession || lookupCompanyInfo.companyProfessionLabel) && (
+                              <div
+                                role="alert"
+                                style={{
+                                  marginTop: '8px',
+                                  padding: '8px 10px',
+                                  borderRadius: '8px',
+                                  backgroundColor: 'rgba(239, 68, 68, 0.12)',
+                                  border: '1px solid #EF4444',
+                                  color: '#FECACA',
+                                  fontSize: '11.5px',
+                                  lineHeight: 1.45,
+                                }}
+                              >
+                                ⚠️ Este código é exclusivo para a profissão{' '}
+                                <strong>{lookupCompanyInfo.companyProfessionLabel || lookupCompanyInfo.companyProfession}</strong>.
+                                Sua profissão atual em Meu Trabalho é{' '}
+                                <strong>{profile.profession || 'não definida'}</strong>. Altere sua profissão para continuar.
+                              </div>
+                            )}
                           {lookupError && !isLookingUpCode && (
                             <div style={{ fontSize: '11.5px', color: '#F87171', marginTop: '4px' }}>
                               {lookupError}
@@ -1463,7 +1530,17 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                         </div>
                         <button
                           type="button"
-                          disabled={isLinkingCompany}
+                          disabled={
+                            isLinkingCompany ||
+                            Boolean(
+                              lookupCompanyInfo &&
+                                (lookupCompanyInfo.companyProfession || lookupCompanyInfo.companyProfessionLabel) &&
+                                normalizeProfCompare(profile.profession) !==
+                                  normalizeProfCompare(
+                                    lookupCompanyInfo.companyProfession || lookupCompanyInfo.companyProfessionLabel
+                                  )
+                            )
+                          }
                           onClick={async () => {
                             if (isLinkingCompany) return;
                             setIsLinkingCompany(true);
@@ -1477,8 +1554,13 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                                 });
                                 return;
                               }
-                              const bodyPayload: { code: string; companyUsername?: string } = {
+                              const bodyPayload: {
+                                code: string;
+                                companyUsername?: string;
+                                memberProfession?: string;
+                              } = {
                                 code: linkCodeInput.trim().toUpperCase(),
+                                memberProfession: profile.profession || '',
                               };
                               if (linkUsernameInput.trim()) {
                                 bodyPayload.companyUsername = linkUsernameInput.trim();

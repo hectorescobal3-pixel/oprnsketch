@@ -155,6 +155,7 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context, onNav
           companyUsername: string;
           name: string;
           handleOrEmail: string;
+          profession?: string;
           status: 'VINCULADO' | 'DESVINCULADO';
           linkedAt: string;
         }>;
@@ -565,8 +566,23 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context, onNav
                   {member.status}
                 </span>
               </div>
-              <div style={{ fontSize: '13px', color: '#94A3B8', marginTop: '3px' }}>
-                {member.handleOrEmail} • Comissão padrão: {member.commissionPct}%
+              <div style={{ fontSize: '13px', color: '#94A3B8', marginTop: '3px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <span>{member.handleOrEmail} • Comissão padrão: {member.commissionPct}%</span>
+                {member.profession && (
+                  <span
+                    style={{
+                      fontSize: '11px',
+                      fontWeight: 600,
+                      padding: '2px 8px',
+                      borderRadius: '999px',
+                      backgroundColor: 'rgba(59, 130, 246, 0.14)',
+                      border: '1px solid rgba(96, 165, 250, 0.35)',
+                      color: '#93C5FD',
+                    }}
+                  >
+                    💼 {member.profession}
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -1627,6 +1643,23 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context, onNav
                     <div style={{ fontSize: '12.5px', color: '#94A3B8', marginTop: '2px' }}>
                       {item.member.handleOrEmail}
                     </div>
+                    {item.member.profession && (
+                      <div style={{ marginTop: '5px' }}>
+                        <span
+                          style={{
+                            fontSize: '10.5px',
+                            fontWeight: 600,
+                            padding: '2px 8px',
+                            borderRadius: '999px',
+                            backgroundColor: 'rgba(59, 130, 246, 0.14)',
+                            border: '1px solid rgba(96, 165, 250, 0.35)',
+                            color: '#93C5FD',
+                          }}
+                        >
+                          💼 {item.member.profession}
+                        </span>
+                      </div>
+                    )}
                   </div>
                   <span
                     style={{
