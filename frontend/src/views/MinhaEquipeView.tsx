@@ -181,6 +181,15 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context, onNav
     return () => window.removeEventListener('opensketch:cloud-synced', onCloudSynced);
   }, [syncRemoteTeamMembers]);
 
+  useEffect(() => {
+    if (!isEditingGroupGoal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsEditingGroupGoal(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isEditingGroupGoal]);
+
   const showNotice = (msg: string) => {
     setFeedbackMsg(msg);
     setTimeout(() => setFeedbackMsg(null), 3500);
@@ -353,7 +362,8 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context, onNav
 
   const handleSaveGroupGoal = (e: React.FormEvent) => {
     e.preventDefault();
-    const saved = AppStorage.saveTeamGroupGoal(Number(groupGoalInput) || 0);
+    const parsed = Number(String(groupGoalInput).replace(',', '.')) || 0;
+    const saved = AppStorage.saveTeamGroupGoal(parsed);
     setGroupGoalMonthly(saved);
     setIsEditingGroupGoal(false);
     showNotice(`✓ Meta mensal do grupo atualizada para ${formatBRL(saved)}!`);
@@ -757,9 +767,9 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context, onNav
                   fontSize: '12.5px',
                   fontWeight: 600,
                   cursor: 'pointer',
-                  border: active ? '1px solid #60A5FA' : '1px solid #2C333D',
-                  backgroundColor: active ? 'rgba(59, 130, 246, 0.22)' : '#121417',
-                  color: active ? '#F8FAFC' : '#94A3B8',
+                  border: active ? '1px solid #3B82F6' : '1px solid #2C333D',
+                  backgroundColor: active ? '#1D4ED8' : '#121417',
+                  color: active ? '#FFFFFF' : '#94A3B8',
                 }}
               >
                 {opt.label}
@@ -1161,22 +1171,22 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context, onNav
               🔑 Código de Vínculo
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => setShowAddForm((prev) => !prev)}
-            style={{
-              padding: '10px 16px',
-              borderRadius: '10px',
-              border: '1px solid #4A7296',
-              backgroundColor: '#2C4863',
-              color: '#FFFFFF',
-              fontSize: '13px',
-              fontWeight: 700,
-              cursor: 'pointer',
-            }}
-          >
-            {showAddForm ? 'Fechar Formulário' : '+ Adicionar Colaborador'}
-          </button>
+            <button
+              type="button"
+              onClick={() => setShowAddForm((prev) => !prev)}
+              style={{
+                padding: '10px 16px',
+                borderRadius: '10px',
+                border: '1px solid #2563EB',
+                backgroundColor: '#1D4ED8',
+                color: '#FFFFFF',
+                fontSize: '13px',
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              {showAddForm ? 'Fechar Formulário' : '+ Adicionar Colaborador'}
+            </button>
         </div>
       </div>
 
@@ -1263,8 +1273,8 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context, onNav
             style={{
               padding: '10px 18px',
               borderRadius: '8px',
-              border: 'none',
-              backgroundColor: '#2563EB',
+              border: '1px solid #2563EB',
+              backgroundColor: '#1D4ED8',
               color: '#FFFFFF',
               fontSize: '13px',
               fontWeight: 700,
@@ -1328,81 +1338,183 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context, onNav
             </div>
           </div>
 
-          {isEditingGroupGoal ? (
-            <form onSubmit={handleSaveGroupGoal} style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-              <input
-                type="number"
-                min="0"
-                step="50"
-                aria-label="Meta mensal do grupo em reais"
-                value={groupGoalInput}
-                onChange={(e) => setGroupGoalInput(e.target.value)}
-                style={{ ...inputStyle, width: '140px', padding: '6px 10px' }}
-              />
-              <button
-                type="submit"
-                style={{
-                  padding: '6px 12px',
-                  borderRadius: '7px',
-                  border: 'none',
-                  backgroundColor: '#2563EB',
-                  color: '#FFFFFF',
-                  fontSize: '12px',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                }}
-              >
-                Salvar
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsEditingGroupGoal(false)}
-                style={{
-                  padding: '6px 10px',
-                  borderRadius: '7px',
-                  border: '1px solid #2C333D',
-                  backgroundColor: '#121417',
-                  color: '#94A3B8',
-                  fontSize: '12px',
-                  cursor: 'pointer',
-                }}
-              >
-                Cancelar
-              </button>
-            </form>
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                setGroupGoalInput(String(groupGoalMonthly));
-                setIsEditingGroupGoal(true);
-              }}
-              style={{
-                padding: '6px 12px',
-                borderRadius: '8px',
-                border: '1px solid #2C333D',
-                backgroundColor: '#121417',
-                color: '#CBD5E1',
-                fontSize: '12px',
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
-              ✏️ Editar Meta do Grupo
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => {
+              setGroupGoalInput(String(groupGoalMonthly));
+              setIsEditingGroupGoal(true);
+            }}
+            style={{
+              padding: '7px 14px',
+              borderRadius: '8px',
+              border: '1px solid #334155',
+              backgroundColor: '#161B22',
+              color: '#E2E8F0',
+              fontSize: '12.5px',
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            ✏️ Editar Meta do Grupo
+          </button>
         </div>
         <div style={{ height: '10px', backgroundColor: '#121417', borderRadius: '999px', overflow: 'hidden', border: '1px solid #272C34' }}>
           <div
             style={{
               width: `${groupProgressPct}%`,
               height: '100%',
-              background: groupProgressPct >= 100 ? '#10B981' : 'linear-gradient(90deg, #2563EB 0%, #60A5FA 100%)',
+              background: groupProgressPct >= 100 ? '#10B981' : 'linear-gradient(90deg, #1D4ED8 0%, #3B82F6 100%)',
               transition: 'width 0.3s ease',
             }}
           />
         </div>
       </div>
+
+      {/* Modal: Definir Meta da Equipe */}
+      {isEditingGroupGoal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="group-goal-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsEditingGroupGoal(false);
+          }}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(0, 0, 0, 0.72)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+            zIndex: 1000,
+          }}
+        >
+          <form
+            onSubmit={handleSaveGroupGoal}
+            style={{
+              width: '100%',
+              maxWidth: '440px',
+              backgroundColor: '#1C1E22',
+              border: '1px solid #334155',
+              borderRadius: '16px',
+              padding: '24px',
+              boxShadow: '0 20px 50px rgba(0, 0, 0, 0.65)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '16px',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+              <h2 id="group-goal-modal-title" style={{ margin: 0, fontSize: '18px', fontWeight: 700, color: '#F8FAFC' }}>
+                🎯 Definir Meta da Equipe
+              </h2>
+              <button
+                type="button"
+                aria-label="Fechar modal"
+                onClick={() => setIsEditingGroupGoal(false)}
+                style={{
+                  width: '30px',
+                  height: '30px',
+                  borderRadius: '8px',
+                  border: '1px solid #2C333D',
+                  backgroundColor: '#121417',
+                  color: '#94A3B8',
+                  fontSize: '14px',
+                  cursor: 'pointer',
+                }}
+              >
+                ✕
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <label
+                htmlFor="team-group-goal-input"
+                style={{ fontSize: '13px', fontWeight: 600, color: '#E2E8F0' }}
+              >
+                Valor da Meta Mensal (R$)
+              </label>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  backgroundColor: '#121417',
+                  border: '1px solid #334155',
+                  borderRadius: '10px',
+                  padding: '0 12px',
+                }}
+              >
+                <span style={{ color: '#94A3B8', fontSize: '14px', fontWeight: 700, marginRight: '8px', userSelect: 'none' }}>
+                  R$
+                </span>
+                <input
+                  id="team-group-goal-input"
+                  type="number"
+                  min="0"
+                  step="50"
+                  autoFocus
+                  required
+                  value={groupGoalInput}
+                  onChange={(e) => setGroupGoalInput(e.target.value)}
+                  style={{
+                    flex: 1,
+                    padding: '11px 4px',
+                    border: 'none',
+                    backgroundColor: 'transparent',
+                    color: '#F8FAFC',
+                    fontSize: '15px',
+                    fontWeight: 700,
+                    outline: 'none',
+                  }}
+                />
+              </div>
+              <div style={{ fontSize: '12.5px', color: '#93C5FD', fontWeight: 600 }}>
+                Valor configurado:{' '}
+                {formatBRL(Math.max(0, Number(String(groupGoalInput).replace(',', '.')) || 0))}
+              </div>
+              <p style={{ margin: '2px 0 0 0', fontSize: '12px', color: '#94A3B8', lineHeight: 1.5 }}>
+                O valor base é mensal e é proporcionalizado automaticamente nos filtros <strong>Hoje</strong> (÷ 30),{' '}
+                <strong>Esta Semana</strong> (÷ 4) e <strong>Este Ano</strong> (× 12).
+              </p>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '4px' }}>
+              <button
+                type="button"
+                onClick={() => setIsEditingGroupGoal(false)}
+                style={{
+                  padding: '10px 16px',
+                  borderRadius: '9px',
+                  border: '1px solid #334155',
+                  backgroundColor: '#121417',
+                  color: '#E2E8F0',
+                  fontSize: '13px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                style={{
+                  padding: '10px 18px',
+                  borderRadius: '9px',
+                  border: '1px solid #2563EB',
+                  backgroundColor: '#1D4ED8',
+                  color: '#FFFFFF',
+                  fontSize: '13px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Salvar Meta
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* KPIs Consolidados */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '14px' }}>
