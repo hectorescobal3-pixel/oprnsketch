@@ -2002,20 +2002,108 @@ Retorne APENAS um JSON válido com este formato exato:
         fallbackProfession: 'Negócio Local',
       });
 
-      const imagePrompt = [
-        refImage
-          ? `Commercial advertising visual variation for a Brazilian business in ${profCtx.primarySpecialty}, elevated studio lighting and composition.`
-          : `Clean realistic high-converting commercial advertising photo for a Brazilian business in ${profCtx.primarySpecialty}.`,
-        safeTitle ? `Campaign: ${safeTitle}.` : '',
-        safeVisual ? `Visual direction: ${safeVisual.slice(0, 260)}.` : '',
-        !safeVisual && safeCaption ? `Offer: ${safeCaption.slice(0, 220)}.` : '',
-        `Modern commercial photography, crisp natural lighting, uncluttered composition, realistic colors, no watermarks, no gibberish text.`,
-      ]
-        .filter(Boolean)
-        .join(' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 650);
+      const buildFallbackEnglishVisualPrompt = (): string => {
+        const combined = `${safeTitle} ${profCtx.primarySpecialty}`.toLowerCase();
+        if (/(sistema|software|app|saas|tecnolog|automac|automaç|plataforma|site|ia\b|inteligencia|crm|gestao|gestão|consultoria|agencia|agência)/.test(combined)) {
+          return 'Minimalist modern workspace desk with sleek laptop displaying abstract geometric dashboard shapes, subtle ambient studio lighting, shallow depth of field, commercial photography, no people, no text, no watermark';
+        }
+        if (/(imovel|imóvel|imobil|casa|apartamento|aluguel|locac|locaç|arquitet|engenh)/.test(combined)) {
+          return 'Bright contemporary living room interior with natural sunlight through large windows, warm minimalist furniture, clean architectural commercial photography, no people, no text, no watermark';
+        }
+        if (/(festa|evento|decorac|decoraç|aniversar|casamento|buffet)/.test(combined)) {
+          return 'Elegant festive event table decoration with warm golden bokeh lights, floral centerpiece, refined glassware, crisp commercial photography, no text, no watermark';
+        }
+        if (/(estetica|estética|beleza|clinica|clínica|saude|saúde|odonto|spa|salao|salão)/.test(combined)) {
+          return 'Serene minimalist wellness studio table with clean skincare bottles, soft linen towel, warm diffused daylight, commercial photography, no text, no watermark';
+        }
+        if (/(comida|restaurante|cafe|café|doce|bolo|pizza|hamburgu|gastron|marmita)/.test(combined)) {
+          return 'Appetizing artisanal gourmet dish plated on rustic ceramic on wooden table, warm natural side lighting, crisp commercial food photography, no text, no watermark';
+        }
+        const shortSubject = safeTitle
+          .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .split(' ')
+          .slice(0, 6)
+          .join(' ');
+        return `Clean modern commercial studio scene representing ${shortSubject || 'a local business service'}, crisp natural lighting, uncluttered minimalist composition, realistic colors, no people, no text, no watermark`;
+      };
+
+      let imagePrompt = '';
+      let promptSource: 'gemini' | 'fallback' = 'fallback';
+      const byokKey = extractValidByokKey(req.headers['x-gemini-api-key']);
+      const geminiTextKey = byokKey || process.env.GEMINI_API_KEY || '';
+
+      if (geminiTextKey) {
+        const promptController = new AbortController();
+        const promptTimeout = setTimeout(() => promptController.abort(), 10000);
+        try {
+          const visualSystemInstruction = [
+            'You convert a Brazilian ad brief into ONE concrete, photorealistic English visual prompt for an image generator.',
+            'Rules:',
+            '- Output ONLY the raw English prompt, maximum 35 words. No quotes, no markdown, no bullet points, no explanations.',
+            '- Describe ONLY concrete physical objects, setting/environment, lighting, camera angle, and commercial photography style.',
+            '- NEVER include text, letters, numbers, logos, signs, or labels inside the scene. Always end with "no text, no watermark".',
+            '- If the topic is technology, software, systems, consulting, finance, or services, DO NOT include random faces or people — depict clean workspaces, devices with abstract UI, or physical objects instead.',
+            '- Do NOT copy promotional claims, discounts, prices, or calls to action.',
+          ].join('\n');
+
+          const briefLines = [
+            `Business niche: ${profCtx.primarySpecialty}`,
+            safeTitle ? `Ad title: ${safeTitle}` : '',
+            safeVisual ? `Visual notes: ${safeVisual.slice(0, 260)}` : '',
+            !safeVisual && safeCaption ? `Ad description: ${safeCaption.slice(0, 260)}` : '',
+            `Aspect ratio: ${safeFormat}`,
+            refImage ? 'Style goal: elevated commercial remake variation.' : '',
+          ]
+            .filter(Boolean)
+            .join('\n');
+
+          const { response: promptRes } = await callGeminiWithModelFallback(
+            geminiTextKey,
+            {
+              systemInstruction: { parts: [{ text: visualSystemInstruction }] },
+              contents: [{ role: 'user', parts: [{ text: briefLines }] }],
+              generationConfig: {
+                temperature: 0.4,
+                maxOutputTokens: 120,
+              },
+            },
+            promptController.signal,
+            { route: '/api/ads/generate-image:prompt', thinkingLevel: 'low' }
+          );
+          clearTimeout(promptTimeout);
+
+          if (promptRes.ok) {
+            const promptData = (await promptRes.json()) as GeminiGenerateResponse;
+            const rawGenerated = String(promptData?.candidates?.[0]?.content?.parts?.[0]?.text || '')
+              .replace(/[`"*\r\n]+/g, ' ')
+              .replace(/\s+/g, ' ')
+              .trim();
+            const words = rawGenerated.split(' ').filter(Boolean).slice(0, 35);
+            if (words.length >= 4) {
+              let cleaned = words.join(' ').replace(/[.,;:\s]+$/, '');
+              if (!/\bno text\b/i.test(cleaned)) {
+                cleaned = `${cleaned}, no text, no watermark`;
+              }
+              imagePrompt = cleaned.slice(0, 320);
+              promptSource = 'gemini';
+            }
+          }
+        } catch (err: unknown) {
+          clearTimeout(promptTimeout);
+          logNonFatalError('Server.generateAdImage.geminiPromptTranslate', err);
+        }
+      }
+
+      if (!imagePrompt) {
+        imagePrompt = buildFallbackEnglishVisualPrompt();
+        promptSource = 'fallback';
+      }
+
+      console.info(
+        `[OPENsketch ImageGen] format=${safeFormat} promptSource=${promptSource} englishPrompt="${imagePrompt}"`
+      );
 
       const seed = crypto.randomInt(1, 2_147_483_647);
       const encodedPrompt = encodeURIComponent(imagePrompt);
@@ -2023,11 +2111,11 @@ Retorne APENAS um JSON válido com este formato exato:
       const attempts: Array<{ label: string; url: string }> = [
         {
           label: 'pollinations-flux',
-          url: `https://image.pollinations.ai/prompt/${encodedPrompt}?width=${dimensions.width}&height=${dimensions.height}&nologo=true&model=flux&seed=${seed}`,
+          url: `https://image.pollinations.ai/prompt/${encodedPrompt}?width=${dimensions.width}&height=${dimensions.height}&nologo=true&enhance=false&model=flux&seed=${seed}`,
         },
         {
           label: 'pollinations-default',
-          url: `https://image.pollinations.ai/prompt/${encodedPrompt}?width=${dimensions.width}&height=${dimensions.height}&nologo=true&seed=${seed}`,
+          url: `https://image.pollinations.ai/prompt/${encodedPrompt}?width=${dimensions.width}&height=${dimensions.height}&nologo=true&enhance=false&seed=${seed}`,
         },
       ];
 
@@ -2122,7 +2210,7 @@ Retorne APENAS um JSON válido com este formato exato:
       }
 
       console.error(
-        `[OPENsketch ImageGen Error] All Pollinations attempts failed | attempts=[${attemptSummaries.join(', ')}] | lastStatus=${lastStatus}`
+        `[OPENsketch ImageGen Error] All Pollinations attempts failed | attempts=[${attemptSummaries.join(', ')}] | lastStatus=${lastStatus} | promptSource=${promptSource} | englishPrompt="${imagePrompt}"`
       );
       await aiQuotaGuard.refundDailyAdImageQuota(context.userId, isOwner);
       return reply.status(sawRateLimit || lastStatus === 429 ? 429 : 503).send({
