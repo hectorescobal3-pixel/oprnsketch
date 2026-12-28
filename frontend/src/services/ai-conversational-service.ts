@@ -5,6 +5,7 @@
 // ==============================================================================
 
 import { AppStorage, ScopeType, normalizeWorkspaceEnv } from './app-storage';
+import { CloudSyncService } from './cloud-sync-service';
 import { applyAuthenticatedPlanState, getActiveRuntimePlan, getApiBaseUrl, isActiveOwner } from './user-plan-service';
 import { fetchWithAuthRetry, getCurrentFirebaseIdToken } from './firebase-client';
 import { getByokGeminiKey, hasByokGeminiKey } from './byok-key-store';
@@ -13,6 +14,7 @@ import {
   ProfessionAiProfile,
   resolveProfessionConfig,
 } from '../config/professionsConfig';
+import { getDynamicPlaybooksForProfile } from '../config/playbooksConfig';
 import { asErrorLike, logClientWarning } from '../utils/safe-log';
 
 export interface ChatHistoryMessage {
@@ -26,6 +28,19 @@ export interface WorkspaceContextSnapshot {
   scope: ScopeType;
   environmentName: 'Meu Trabalho' | 'Minha Empresa';
   isCorporate: boolean;
+  todayPriorities?: {
+    date: string;
+    todayActionsCount: number;
+    dailyTarget: number;
+    metasBelowPace: boolean;
+    pendingOrHotClients: Array<{
+      name: string;
+      status: string;
+      segment: string;
+      notes?: string;
+    }>;
+    todayHighlights: string[];
+  };
   profile: {
     fullName: string;
     profession: string;
@@ -33,6 +48,35 @@ export interface WorkspaceContextSnapshot {
     email: string;
     clientRegistrationMode: ClientRegistrationMode;
     aiProfile: ProfessionAiProfile;
+  };
+  metas: {
+    goalTitle: string;
+    metaTotal: number;
+    realizadoTotal: number;
+    percentage: number;
+    deadline: string;
+    cycleName: string;
+    dailyProgress?: {
+      todayDate: string;
+      todayTotal: number;
+      last7DaysTotal: number;
+      todayByModule: Record<'clientes' | 'prospeccao' | 'anuncios' | 'financeiro' | 'biblioteca' | 'home', number>;
+      last7DaysByModule: Record<'clientes' | 'prospeccao' | 'anuncios' | 'financeiro' | 'biblioteca' | 'home', number>;
+    };
+    distribution: Array<{
+      label: string;
+      percentage: number;
+      description?: string;
+    }>;
+  };
+  playbooks?: {
+    profileDisplay: string;
+    categoryLabel: string;
+    items: Array<{
+      title: string;
+      agent: string;
+      preview: string;
+    }>;
   };
   clients: Array<{
     id: string;
@@ -54,19 +98,6 @@ export interface WorkspaceContextSnapshot {
     caption?: string;
     lastUpdated: string;
   }>;
-  metas: {
-    goalTitle: string;
-    metaTotal: number;
-    realizadoTotal: number;
-    percentage: number;
-    deadline: string;
-    cycleName: string;
-    distribution: Array<{
-      label: string;
-      percentage: number;
-      description?: string;
-    }>;
-  };
   documents: Array<{
     id: string;
     fileName: string;
@@ -175,10 +206,100 @@ export class AiConversationalService {
       rawProfile.clientRegistrationModeOverride
     );
 
+    const todayKey = AppStorage.getLocalDateKey();
+    const sevenDaysAgoMs = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    const activityLog = Array.isArray(rawMetas.activityLog) ? rawMetas.activityLog : [];
+    const emptyModuleCounters = () => ({
+      clientes: 0,
+      prospeccao: 0,
+      anuncios: 0,
+      financeiro: 0,
+      biblioteca: 0,
+      home: 0,
+    });
+    const todayByModule = emptyModuleCounters();
+    const last7DaysByModule = emptyModuleCounters();
+    let todayTotal = 0;
+    let last7DaysTotal = 0;
+    const todayHighlights: string[] = [];
+
+    for (const evt of activityLog) {
+      const mod = evt.module as keyof typeof todayByModule;
+      const isKnownMod = mod in todayByModule;
+      const evtMs = Date.parse(evt.timestamp || '');
+      if (evt.date === todayKey) {
+        todayTotal += 1;
+        if (isKnownMod) todayByModule[mod] += 1;
+        if (todayHighlights.length < 4 && evt.summary) {
+          todayHighlights.push(`${evt.module}: ${evt.summary}`);
+        }
+      }
+      if (Number.isFinite(evtMs) && evtMs >= sevenDaysAgoMs) {
+        last7DaysTotal += 1;
+        if (isKnownMod) last7DaysByModule[mod] += 1;
+      }
+    }
+
+    const dailyTarget = rawMetas.dailyTarget || 5;
+    const pendingOrHotClients = clients
+      .filter((c) => {
+        const st = String(c.status || '').toLowerCase();
+        return !/(inativo|cancelado|perdido|arquivado)/i.test(st);
+      })
+      .slice(0, 5)
+      .map((c) => ({
+        name: c.name,
+        status: c.status || 'Em andamento',
+        segment: c.segment || 'Geral',
+        ...(c.notes ? { notes: c.notes.slice(0, 80) } : {}),
+      }));
+
+    const dynamicPlaybooks = getDynamicPlaybooksForProfile(
+      rawProfile.profession,
+      rawProfile.segment
+    );
+
     return {
       scope,
       environmentName,
       isCorporate,
+      todayPriorities: {
+        date: todayKey,
+        todayActionsCount: todayTotal,
+        dailyTarget,
+        metasBelowPace: percentage < 60 || todayTotal < dailyTarget,
+        pendingOrHotClients,
+        todayHighlights,
+      },
+      metas: {
+        goalTitle: rawMetas.goalTitle || 'Progresso e Metas de Trabalho',
+        metaTotal: rawMetas.metaTotal,
+        realizadoTotal: rawMetas.realizadoTotal,
+        percentage,
+        deadline: rawMetas.deadline || '31/12/2026',
+        cycleName: rawMetas.cycleName || 'Ciclo Vigente',
+        dailyProgress: {
+          todayDate: todayKey,
+          todayTotal,
+          last7DaysTotal,
+          todayByModule,
+          last7DaysByModule,
+        },
+        distribution: (rawMetas.distribution || []).map((d) => ({
+          label: d.label,
+          percentage: d.percentage,
+          description: d.description,
+        })),
+      },
+      playbooks: {
+        profileDisplay: dynamicPlaybooks.profileDisplay,
+        categoryLabel: dynamicPlaybooks.categoryLabel,
+        items: dynamicPlaybooks.playbooks.slice(0, 4).map((pb) => ({
+          title: pb.title,
+          agent: pb.agent,
+          preview: pb.text.slice(0, 140),
+        })),
+      },
       profile: {
         fullName: rawProfile.fullName || 'Usuário',
         profession: rawProfile.profession || (isCorporate ? 'Gestor Empresarial' : 'Profissional Autônomo'),
@@ -207,19 +328,6 @@ export class AiConversationalService {
         caption: a.caption || '',
         lastUpdated: a.lastUpdated,
       })),
-      metas: {
-        goalTitle: rawMetas.goalTitle || 'Progresso e Metas de Trabalho',
-        metaTotal: rawMetas.metaTotal,
-        realizadoTotal: rawMetas.realizadoTotal,
-        percentage,
-        deadline: rawMetas.deadline || '31/12/2026',
-        cycleName: rawMetas.cycleName || 'Ciclo Vigente',
-        distribution: (rawMetas.distribution || []).map((d) => ({
-          label: d.label,
-          percentage: d.percentage,
-          description: d.description,
-        })),
-      },
       documents: documents.map((d) => ({
         id: d.id,
         fileName: d.fileName,
@@ -465,10 +573,16 @@ Para começar sua base de contatos, acesse a aba **Clientes** no menu lateral e 
       }
       const list = snapshot.clients
         .slice(0, 10)
-        .map((c) => `• **${c.name}** — ${c.phone || 'Sem telefone'} | Status: ${c.status}`)
+        .map((c) => {
+          const segLabel = c.segment && c.segment !== 'Geral' ? ` (${c.segment})` : '';
+          return `• **${c.name}**${segLabel} — ${c.phone || 'Sem telefone'} | Status: **${c.status || 'Em andamento'}**`;
+        })
         .join('\n');
+      const activeCount = snapshot.clients.filter(
+        (c) => !/(inativo|cancelado|perdido|arquivado)/i.test(String(c.status || ''))
+      ).length;
       return {
-        text: `Você tem **${snapshot.clients.length} cliente(s) cadastrado(s)** em **${snapshot.environmentName}**:\n\n${list}\n\nPara editar, filtrar ou adicionar novos contatos, acesse a aba **Clientes**.`,
+        text: `Você tem **${snapshot.clients.length} cliente(s) cadastrado(s)** (${activeCount} em acompanhamento/ativos) em **${snapshot.environmentName}**:\n\n${list}\n\nPara editar, filtrar ou adicionar novos contatos, acesse a aba **Clientes**.`,
         consumedAiQuota: false,
         agentUsed: alyaMeta,
         toolAction: {
@@ -548,6 +662,7 @@ Para começar sua base de contatos, acesse a aba **Clientes** no menu lateral e 
     }
 
     const cleanQuery = validation.sanitized;
+    await CloudSyncService.ensureWorkspaceHydrated(scope);
     const snapshot = this.collectActiveWorkspaceSnapshot(scope);
 
     // 1.5. MODO DE PESQUISA NA PLATAFORMA (somente consultas explícitas aos dados cadastrados):

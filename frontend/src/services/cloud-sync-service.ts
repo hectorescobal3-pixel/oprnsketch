@@ -365,6 +365,18 @@ class CloudSyncManager {
     }
   }
 
+  public async ensureWorkspaceHydrated(
+    scope: 'PERSONAL' | 'CORPORATE' | 'individual' | 'empresa'
+  ): Promise<void> {
+    const authUid = getFirebaseAuthClient()?.currentUser?.uid || this.activeUid;
+    if (!this.isSyncableUid(authUid)) return;
+    const env: ActiveWorkspace =
+      scope === 'CORPORATE' || scope === 'empresa' ? 'empresa' : 'individual';
+    const syncKey = `${authUid}:${env}`;
+    if (this.hasPulledEnv.has(syncKey)) return;
+    await this.pullWorkspaceFromCloud(authUid, env);
+  }
+
   public async pullWorkspaceFromCloud(uid: string, env: ActiveWorkspace): Promise<boolean> {
     if (!this.isSyncableUid(uid)) return false;
     if (this.isWorkspaceClosed(uid, env)) return false;

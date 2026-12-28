@@ -2388,7 +2388,50 @@ DIRETRIZ DE LIBERDADE DE CENÁRIO, ADEQUAÇÃO UNIVERSAL E PRECISÃO:
         return undefined;
       };
 
-      const safeSnapshotJson = JSON.stringify(sanitizeSnapshotValue(workspaceSnapshot || {}) || {}).slice(0, 4500);
+      const rawSanitizedSnapshot = sanitizeSnapshotValue(workspaceSnapshot || {});
+      const prioritizedSnapshot = (() => {
+        if (!rawSanitizedSnapshot || typeof rawSanitizedSnapshot !== 'object' || Array.isArray(rawSanitizedSnapshot)) {
+          return {};
+        }
+        const src = rawSanitizedSnapshot as Record<string, unknown>;
+        const out: Record<string, unknown> = {};
+        const priorityKeys = [
+          'todayPriorities',
+          'metas',
+          'playbooks',
+          'profile',
+          'environmentName',
+          'scope',
+          'isCorporate',
+          'clients',
+          'ads',
+          'documents',
+          'leads',
+        ];
+        const arrayCaps: Record<string, number> = {
+          clients: 8,
+          ads: 5,
+          documents: 5,
+          leads: 5,
+        };
+        for (const key of priorityKeys) {
+          if (src[key] === undefined) continue;
+          const val = src[key];
+          if (Array.isArray(val) && key in arrayCaps) {
+            out[key] = val.slice(0, arrayCaps[key]);
+          } else {
+            out[key] = val;
+          }
+        }
+        for (const [k, v] of Object.entries(src)) {
+          if (!(k in out) && v !== undefined) {
+            out[k] = v;
+          }
+        }
+        return out;
+      })();
+
+      const safeSnapshotJson = JSON.stringify(prioritizedSnapshot).slice(0, 4500);
 
       const userParts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [
         {

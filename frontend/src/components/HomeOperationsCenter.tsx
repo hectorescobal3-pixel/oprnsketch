@@ -133,12 +133,12 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
     biblioteca: {
       icon: '📚',
       label: 'Scripts e playbooks comerciais',
-      prompt: 'O que devo priorizar hoje no meu trabalho?',
+      prompt: 'Quais scripts e playbooks comerciais do meu subnicho devo usar agora?',
     },
     financeiro: {
       icon: '💰',
       label: 'Margem, comissão e finanças',
-      prompt: 'Como posso melhorar minhas metas e vender mais?',
+      prompt: 'Analise minha margem, comissões e finanças atuais para sugerir ajustes.',
     },
   };
   const orderedHomeCards = resolvedProfession.homePriorities

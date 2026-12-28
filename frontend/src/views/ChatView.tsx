@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { WorkspaceContext } from '../components/HeaderNavigation';
+import { CloudSyncService } from '../services/cloud-sync-service';
 import {
   AiConversationalService,
   ChatThreadSummary,
@@ -160,6 +161,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ context }) => {
     setMessages((prev) => [...prev, optimisticUserMsg]);
 
     try {
+      await CloudSyncService.ensureWorkspaceHydrated(context.type);
       const snapshot = AiConversationalService.collectActiveWorkspaceSnapshot(context.type);
 
       // MODO DE PESQUISA NA PLATAFORMA (somente consultas explícitas aos dados cadastrados, sem consumir cota)

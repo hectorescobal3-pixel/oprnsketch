@@ -59,6 +59,7 @@ const CATEGORY_KEYWORDS: Record<AgencyCategory, string[]> = {
   sales: [
     'clientes faltando', 'cliente faltando', 'reativar cliente', 'reativacao',
     'cliente que quer', 'fazer ele aceitar', 'fazer ela aceitar', 'convencer',
+    'script', 'scripts', 'playbook', 'playbooks',
     'venda', 'vendas', 'vender', 'proposta', 'funil', 'pipeline',
     'objecao', 'objecoes', 'fechamento', 'fechar', 'prospeccao', 'prospectar', 'abordagem',
     'follow-up', 'followup', 'whatsapp', 'cold', 'outbound', 'b2b',
