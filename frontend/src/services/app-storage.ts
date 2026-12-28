@@ -17,9 +17,10 @@ export function normalizeWorkspaceEnv(scope?: ScopeType): ActiveWorkspace {
 
 export const TAX_REGIME_OPTIONS = [
   { id: 'informal', label: 'Sem CNPJ / Informal (0%)', rate: 0 },
-  { id: 'mei', label: 'MEI (0%)', rate: 0 },
-  { id: 'simples', label: 'ME / Simples Nacional (6%)', rate: 6 },
-  { id: 'presumido', label: 'Ltda / Lucro Presumido (13,33%)', rate: 13.33 },
+  { id: 'cnpj_tecnico', label: 'CNPJ Técnico (0% por venda — DAS fixo / validar regra local)', rate: 0 },
+  { id: 'mei', label: 'MEI (0% por venda — DAS fixo)', rate: 0 },
+  { id: 'simples', label: 'ME / LTDA • Simples Nacional (6%)', rate: 6 },
+  { id: 'presumido', label: 'ME / LTDA • Lucro Presumido (13,33%)', rate: 13.33 },
   { id: 'real', label: 'Lucro Real (18,5%)', rate: 18.5 },
 ] as const;
 
@@ -34,6 +35,7 @@ export interface UserProfileData {
   email: string;
   taxRegime?: string;
   defaultTaxRate?: number;
+  companyCnpj?: string;
   teamLinkCode?: string;
   linkedCompany?: {
     companyUsername: string;

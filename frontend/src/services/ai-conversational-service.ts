@@ -4,7 +4,7 @@
 // Conformidade Estrita: 23 Regras de Segurança + 3 Regras de Isolamento Absoluto
 // ==============================================================================
 
-import { AppStorage, ScopeType, normalizeWorkspaceEnv } from './app-storage';
+import { AppStorage, ScopeType, TAX_REGIME_OPTIONS, normalizeWorkspaceEnv } from './app-storage';
 import { CloudSyncService } from './cloud-sync-service';
 import { applyAuthenticatedPlanState, getActiveRuntimePlan, getApiBaseUrl, isActiveOwner } from './user-plan-service';
 import { fetchWithAuthRetry, getCurrentFirebaseIdToken } from './firebase-client';
@@ -83,7 +83,10 @@ export interface WorkspaceContextSnapshot {
     hasSavedSimulation: boolean;
     note?: string;
     // Corporate (Minha Empresa)
+    hasCnpj?: boolean;
     taxRegime?: string;
+    taxRegimeLabel?: string;
+    cnpjRegistered?: boolean;
     defaultTaxRatePct?: number;
     price?: number;
     cost?: number;
@@ -315,6 +318,13 @@ export class AiConversationalService {
 
     let financeSnapshot: WorkspaceContextSnapshot['finance'];
     if (isCorporate) {
+      const activeTaxRegime = rawProfile.taxRegime || 'informal';
+      const hasCnpj = activeTaxRegime !== 'informal';
+      const taxRegimeLabel =
+        TAX_REGIME_OPTIONS.find((r) => r.id === activeTaxRegime)?.label || 'Sem CNPJ / Informal (0%)';
+      const cnpjRegistered =
+        hasCnpj && (rawProfile.companyCnpj || '').replace(/\D/g, '').length === 14;
+
       const hasSavedCorpSim =
         hasSimulated &&
         Boolean(
@@ -349,7 +359,10 @@ export class AiConversationalService {
         financeSnapshot = {
           mode: 'corporate',
           hasSavedSimulation: true,
-          taxRegime: rawProfile.taxRegime || 'informal',
+          hasCnpj,
+          taxRegime: activeTaxRegime,
+          taxRegimeLabel,
+          cnpjRegistered,
           defaultTaxRatePct,
           price,
           cost,
@@ -367,7 +380,10 @@ export class AiConversationalService {
         financeSnapshot = {
           mode: 'corporate',
           hasSavedSimulation: false,
-          taxRegime: rawProfile.taxRegime || 'informal',
+          hasCnpj,
+          taxRegime: activeTaxRegime,
+          taxRegimeLabel,
+          cnpjRegistered,
           defaultTaxRatePct,
           note: 'Nenhuma simulação financeira salva ainda em Minha Empresa. Peça os valores ao usuário antes de calcular.',
         };

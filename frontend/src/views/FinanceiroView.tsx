@@ -1158,6 +1158,11 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
                       </button>
                     )}
                   </div>
+                  {(activeProfile.taxRegime === 'cnpj_tecnico' || activeProfile.taxRegime === 'mei') && (
+                    <span style={{ fontSize: '11px', color: '#93C5FD', lineHeight: 1.4 }}>
+                      Não incide % automático por venda (sujeito a guia fixa/regra específica do enquadramento). Campo liberado se quiser simular manualmente.
+                    </span>
+                  )}
                 </div>
 
                 <label style={{ gridColumn: '1 / -1', fontSize: '12px', color: '#94A3B8', display: 'flex', flexDirection: 'column', gap: '5px' }}>

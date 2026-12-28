@@ -3,7 +3,17 @@ import { WorkspaceContext } from '../components/HeaderNavigation';
 import { AppStorage, TAX_REGIME_OPTIONS, UserProfileData, normalizeWorkspaceEnv } from '../services/app-storage';
 import { CloudSyncService } from '../services/cloud-sync-service';
 import { sanitizeAndCompressImage } from '../security/file-security';
+import { validateCpfCnpj } from '../security/cpf-cnpj-validator';
 import { sanitizePlainText, sanitizeEmail, sanitizePhone, escapeHtml } from '../security/sanitizer';
+
+function formatCnpjMask(raw: string): string {
+  const digits = String(raw || '').replace(/\D/g, '').slice(0, 14);
+  if (digits.length <= 2) return digits;
+  if (digits.length <= 5) return `${digits.slice(0, 2)}.${digits.slice(2)}`;
+  if (digits.length <= 8) return `${digits.slice(0, 2)}.${digits.slice(2, 5)}.${digits.slice(5)}`;
+  if (digits.length <= 12) return `${digits.slice(0, 2)}.${digits.slice(2, 5)}.${digits.slice(5, 8)}/${digits.slice(8)}`;
+  return `${digits.slice(0, 2)}.${digits.slice(2, 5)}.${digits.slice(5, 8)}/${digits.slice(8, 12)}-${digits.slice(12, 14)}`;
+}
 import { LegalModal, LegalTab } from '../components/LegalModal';
 import { AiConversationalService } from '../services/ai-conversational-service';
 import { fetchWithAuthRetry, getFirebaseAuthClient } from '../services/firebase-client';
@@ -289,6 +299,18 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isEditing || isSavingProfile) return;
+
+    const activeTaxRegime = isCorporate ? profile.taxRegime || 'informal' : undefined;
+    const requiresCnpj = isCorporate && activeTaxRegime !== 'informal';
+    const cleanCnpjDigits = (profile.companyCnpj || '').replace(/\D/g, '').slice(0, 14);
+    if (requiresCnpj) {
+      const cnpjCheck = validateCpfCnpj(cleanCnpjDigits);
+      if (cleanCnpjDigits.length !== 14 || cnpjCheck.status !== 'valid' || cnpjCheck.type !== 'CNPJ') {
+        showToast('⚠️ Informe um Número do CNPJ válido com 14 dígitos antes de salvar.', 4500);
+        return;
+      }
+    }
+
     setIsSavingProfile(true);
     try {
       const normalizedCover = profile.coverUrl || profile.coverImage || null;
@@ -310,6 +332,14 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
             : null,
         phone: cleanPhone,
         email: sanitizeEmail(profile.email) || userEmail,
+        ...(isCorporate
+          ? {
+              taxRegime: activeTaxRegime,
+              companyCnpj: requiresCnpj ? formatCnpjMask(cleanCnpjDigits) : '',
+            }
+          : {
+              companyCnpj: undefined,
+            }),
         coverImage: normalizedCover,
         coverUrl: normalizedCover,
         profilePhoto: normalizedAvatar,
@@ -1009,6 +1039,7 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                             ...profile,
                             taxRegime: selected.id,
                             defaultTaxRate: selected.rate,
+                            ...(selected.id === 'informal' ? { companyCnpj: '' } : {}),
                           });
                         }}
                         style={{
@@ -1025,6 +1056,60 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                       <div style={{ fontSize: '11.5px', color: mutedText, marginTop: '6px' }}>
                         Essa alíquota ({typeof profile.defaultTaxRate === 'number' ? `${profile.defaultTaxRate}%` : '0%'}) já vem preenchida automaticamente na calculadora do Centro de Inteligência.
                       </div>
+
+                      {(profile.taxRegime || 'informal') !== 'informal' && (() => {
+                        const rawDigits = (profile.companyCnpj || '').replace(/\D/g, '');
+                        const cnpjValidation = rawDigits.length > 0 ? validateCpfCnpj(rawDigits) : null;
+                        const isInvalidCnpj =
+                          rawDigits.length > 0 &&
+                          (rawDigits.length < 14 || cnpjValidation?.status !== 'valid' || cnpjValidation?.type !== 'CNPJ');
+                        return (
+                          <div style={{ marginTop: '12px' }}>
+                            <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: mutedText, marginBottom: '6px' }}>
+                              Número do CNPJ *
+                            </label>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              required
+                              maxLength={18}
+                              disabled={!isEditing}
+                              value={formatCnpjMask(profile.companyCnpj || '')}
+                              onChange={(e) =>
+                                setProfile({
+                                  ...profile,
+                                  companyCnpj: formatCnpjMask(e.target.value),
+                                })
+                              }
+                              placeholder="00.000.000/0000-00"
+                              style={{
+                                ...fieldStyle,
+                                borderColor: isInvalidCnpj && rawDigits.length === 14 ? '#EF4444' : borderColor,
+                              }}
+                            />
+                            {rawDigits.length > 0 && (
+                              <div
+                                style={{
+                                  fontSize: '11.5px',
+                                  marginTop: '4px',
+                                  color:
+                                    rawDigits.length === 14 && cnpjValidation?.status === 'valid' && cnpjValidation?.type === 'CNPJ'
+                                      ? '#10B981'
+                                      : rawDigits.length === 14
+                                      ? '#F87171'
+                                      : mutedText,
+                                }}
+                              >
+                                {rawDigits.length === 14 && cnpjValidation?.status === 'valid' && cnpjValidation?.type === 'CNPJ'
+                                  ? '✓ CNPJ válido'
+                                  : rawDigits.length === 14
+                                  ? 'CNPJ inválido — confira os dígitos verificadores.'
+                                  : `${rawDigits.length}/14 dígitos informados`}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   )}
 
