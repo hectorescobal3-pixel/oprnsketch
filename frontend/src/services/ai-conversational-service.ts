@@ -172,6 +172,7 @@ export interface ChatAttachment {
   mimeType: string;
   base64Data: string;
   previewText?: string;
+  previewUrl?: string;
 }
 
 export interface ChatThreadSummary {
@@ -206,6 +207,7 @@ export interface AiChatResponse {
   text: string;
   threadId?: string;
   consumedAiQuota?: boolean;
+  errorCode?: string;
   agentUsed?: AgentUsedMetadata | null;
   toolAction?: {
     label: string;
@@ -1174,6 +1176,9 @@ Para começar sua base de contatos, acesse a aba **Clientes** no menu lateral e 
           'INVALID_ATTACHMENT',
           'ATTACHMENT_TOO_LARGE',
           'MAGIC_BYTES_MISMATCH',
+          'EMPTY_ATTACHMENT',
+          'INVALID_XLSX_FILE',
+          'INVALID_DOCX_FILE',
           'PLAN_ENVIRONMENT_FORBIDDEN',
           'FORBIDDEN_BYOK_ACCESS',
           'AI_QUOTA_EXCEEDED',

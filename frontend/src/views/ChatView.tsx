@@ -3,9 +3,14 @@ import { WorkspaceContext } from '../components/HeaderNavigation';
 import { CloudSyncService } from '../services/cloud-sync-service';
 import {
   AiConversationalService,
+  ChatAttachment,
   ChatThreadSummary,
   PersistedChatMessage,
 } from '../services/ai-conversational-service';
+import {
+  DOC_ONLY_IMPORT_ACCEPT,
+  prepareDocumentOrImageForUpload,
+} from '../security/document-upload-validator';
 
 interface ChatViewProps {
   context: WorkspaceContext;
@@ -52,12 +57,28 @@ export const ChatView: React.FC<ChatViewProps> = ({ context }) => {
   const [isLoadingMessages, setIsLoadingMessages] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [pendingAttachment, setPendingAttachment] = useState<ChatAttachment | null>(null);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const [isAttachMenuOpen, setIsAttachMenuOpen] = useState<boolean>(false);
   const [isMobile, setIsMobile] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth <= 960 : false
   );
   const [mobileShowList, setMobileShowList] = useState<boolean>(false);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const docInputRef = useRef<HTMLInputElement | null>(null);
+  const attachMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const onOutsideClick = (ev: MouseEvent) => {
+      if (attachMenuRef.current && !attachMenuRef.current.contains(ev.target as Node)) {
+        setIsAttachMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onOutsideClick);
+    return () => document.removeEventListener('mousedown', onOutsideClick);
+  }, []);
 
   useEffect(() => {
     const onResize = () => setIsMobile(window.innerWidth <= 960);
@@ -111,6 +132,9 @@ export const ChatView: React.FC<ChatViewProps> = ({ context }) => {
   useEffect(() => {
     setActiveThreadId(null);
     setMessages([]);
+    setPendingAttachment(null);
+    setAttachError(null);
+    setIsAttachMenuOpen(false);
     void loadThreads(null);
   }, [scope, loadThreads]);
 
@@ -120,6 +144,9 @@ export const ChatView: React.FC<ChatViewProps> = ({ context }) => {
 
   const handleSelectThread = async (threadId: string) => {
     setActiveThreadId(threadId);
+    setPendingAttachment(null);
+    setAttachError(null);
+    setIsAttachMenuOpen(false);
     if (isMobile) setMobileShowList(false);
     await loadThreadMessages(threadId);
   };
@@ -127,17 +154,56 @@ export const ChatView: React.FC<ChatViewProps> = ({ context }) => {
   const handleNewThread = () => {
     if (isSending) return;
     setErrorMsg(null);
+    setPendingAttachment(null);
+    setAttachError(null);
+    setIsAttachMenuOpen(false);
     setActiveThreadId(null);
     setMessages([]);
     if (isMobile) setMobileShowList(false);
   };
 
+  const handleAttachmentSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    setIsAttachMenuOpen(false);
+    setAttachError(null);
+    if (!file) return;
+
+    try {
+      const prepared = await prepareDocumentOrImageForUpload(file);
+      if (!prepared.ok) {
+        setAttachError(prepared.reason);
+        return;
+      }
+
+      let previewText: string | undefined;
+      if (prepared.mimeType === 'text/plain' || prepared.mimeType === 'text/csv') {
+        previewText = await file.text();
+      }
+
+      setPendingAttachment({
+        fileName: file.name,
+        mimeType: prepared.mimeType,
+        base64Data: prepared.base64Data,
+        previewText,
+        previewUrl: prepared.mimeType.startsWith('image/') ? prepared.base64Data : undefined,
+      });
+    } catch {
+      setAttachError('Não foi possível carregar o arquivo selecionado.');
+    }
+  };
+
   const handleSendMessage = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     const trimmed = inputText.trim();
-    if (!trimmed || isSending) return;
+    const attachmentToSend = pendingAttachment;
+    if ((!trimmed && !attachmentToSend) || isSending) return;
+
+    const effectivePrompt =
+      trimmed || (attachmentToSend ? `Analise o anexo: ${attachmentToSend.fileName}` : '');
 
     setErrorMsg(null);
+    setAttachError(null);
     setInputText('');
     setIsSending(true);
 
@@ -145,7 +211,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ context }) => {
     const optimisticUserMsg: PersistedChatMessage = {
       id: `local-u-${Date.now()}`,
       role: 'user',
-      text: trimmed,
+      text: attachmentToSend ? `📎 ${attachmentToSend.fileName}\n${effectivePrompt}` : effectivePrompt,
       agentBadge: '',
       createdAt: nowIso,
       threadId: activeThreadId || 'pending',
@@ -164,39 +230,44 @@ export const ChatView: React.FC<ChatViewProps> = ({ context }) => {
       await CloudSyncService.ensureWorkspaceHydrated(context.type);
       const snapshot = AiConversationalService.collectActiveWorkspaceSnapshot(context.type);
 
-      // MODO DE PESQUISA NA PLATAFORMA (somente consultas explícitas aos dados cadastrados, sem consumir cota)
-      const localLookup = AiConversationalService.tryHandlePlatformDataLookup(trimmed, snapshot);
-      if (localLookup) {
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `local-a-${Date.now()}`,
-            role: 'assistant',
-            text: localLookup.text,
-            agentBadge: localLookup.agentUsed?.badge || 'Alya',
-            createdAt: new Date().toISOString(),
-            threadId: activeThreadId || 'local',
-          },
-        ]);
-        return;
+      // MODO DE PESQUISA NA PLATAFORMA (somente sem anexo e em consultas explícitas aos dados cadastrados)
+      if (!attachmentToSend) {
+        const localLookup = AiConversationalService.tryHandlePlatformDataLookup(effectivePrompt, snapshot);
+        if (localLookup) {
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `local-a-${Date.now()}`,
+              role: 'assistant',
+              text: localLookup.text,
+              agentBadge: localLookup.agentUsed?.badge || 'Alya',
+              createdAt: new Date().toISOString(),
+              threadId: activeThreadId || 'local',
+            },
+          ]);
+          return;
+        }
       }
 
       const result = await AiConversationalService.callBackendAiProxy(
-        trimmed,
+        effectivePrompt,
         snapshot,
         nextHistoryForApi,
         undefined,
-        undefined,
+        attachmentToSend || undefined,
         activeThreadId || undefined,
         !activeThreadId
       );
 
       if (result && (result as { errorCode?: string }).errorCode) {
+        if (attachmentToSend) setPendingAttachment(attachmentToSend);
         setErrorMsg(result.text || 'Limite ou restrição atingida ao consultar a IA.');
+        setMessages((prev) => prev.filter((m) => m.id !== optimisticUserMsg.id));
         return;
       }
 
       if (result && result.text) {
+        if (attachmentToSend) setPendingAttachment(null);
         const resolvedThreadId = result.threadId || activeThreadId || 'active';
         const assistantMsg: PersistedChatMessage = {
           id: `local-a-${Date.now()}`,
@@ -636,6 +707,94 @@ export const ChatView: React.FC<ChatViewProps> = ({ context }) => {
           flexShrink: 0,
         }}
       >
+        <input
+          ref={photoInputRef}
+          type="file"
+          accept=".jpg,.jpeg,.png,.webp,.heic,.heif,image/jpeg,image/png,image/webp,image/heic,image/heif"
+          style={{ display: 'none' }}
+          onChange={handleAttachmentSelect}
+        />
+        <input
+          ref={docInputRef}
+          type="file"
+          accept={DOC_ONLY_IMPORT_ACCEPT}
+          style={{ display: 'none' }}
+          onChange={handleAttachmentSelect}
+        />
+
+        {(pendingAttachment || attachError) && (
+          <div style={{ maxWidth: '820px', margin: '0 auto 8px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+            {attachError && (
+              <div
+                style={{
+                  padding: '8px 12px',
+                  borderRadius: '8px',
+                  backgroundColor: 'rgba(225, 29, 72, 0.14)',
+                  border: '1px solid #E11D48',
+                  color: '#FDA4AF',
+                  fontSize: '12px',
+                }}
+              >
+                {attachError}
+              </div>
+            )}
+            {pendingAttachment && (
+              <div
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '10px',
+                  width: 'fit-content',
+                  maxWidth: '100%',
+                  backgroundColor: '#1C1E22',
+                  border: '1px solid #3D5A73',
+                  borderRadius: '10px',
+                  padding: '6px 12px',
+                }}
+              >
+                {pendingAttachment.previewUrl ? (
+                  <img
+                    src={pendingAttachment.previewUrl}
+                    alt={pendingAttachment.fileName}
+                    style={{ width: '30px', height: '30px', borderRadius: '6px', objectFit: 'cover' }}
+                  />
+                ) : (
+                  <span style={{ fontSize: '16px' }}>📄</span>
+                )}
+                <span
+                  style={{
+                    fontSize: '12.5px',
+                    color: '#D9DEE4',
+                    fontWeight: 500,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    maxWidth: 'min(260px, 55vw)',
+                  }}
+                >
+                  {pendingAttachment.fileName}
+                </span>
+                <button
+                  type="button"
+                  aria-label="Remover anexo"
+                  onClick={() => setPendingAttachment(null)}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    color: '#8A96A3',
+                    fontSize: '16px',
+                    cursor: 'pointer',
+                    padding: '2px 6px',
+                    lineHeight: 1,
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
         <div
           style={{
             maxWidth: '820px',
@@ -649,6 +808,97 @@ export const ChatView: React.FC<ChatViewProps> = ({ context }) => {
             padding: '8px 10px',
           }}
         >
+          <div ref={attachMenuRef} style={{ position: 'relative', flexShrink: 0 }}>
+            <button
+              type="button"
+              disabled={isSending}
+              onClick={() => setIsAttachMenuOpen((prev) => !prev)}
+              title="Anexar foto ou documento"
+              aria-label="Anexar foto ou documento"
+              style={{
+                width: '34px',
+                height: '34px',
+                borderRadius: '8px',
+                backgroundColor: isAttachMenuOpen ? '#27323F' : '#121417',
+                border: '1px solid #2C333D',
+                color: '#D9DEE4',
+                fontSize: '18px',
+                fontWeight: 600,
+                cursor: isSending ? 'not-allowed' : 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              +
+            </button>
+            {isAttachMenuOpen && (
+              <div
+                style={{
+                  position: 'absolute',
+                  bottom: 'calc(100% + 10px)',
+                  left: 0,
+                  width: '268px',
+                  maxWidth: 'calc(100vw - 48px)',
+                  backgroundColor: '#1C1E22',
+                  border: '1px solid #3D5A73',
+                  borderRadius: '10px',
+                  padding: '6px',
+                  boxShadow: '0 8px 24px rgba(0,0,0,0.6)',
+                  zIndex: 120,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '4px',
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => photoInputRef.current?.click()}
+                  style={{
+                    width: '100%',
+                    padding: '8px 12px',
+                    backgroundColor: 'transparent',
+                    border: 'none',
+                    borderRadius: '6px',
+                    color: '#D9DEE4',
+                    fontSize: '13px',
+                    fontWeight: 500,
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                  }}
+                >
+                  <span>🖼️</span>
+                  <span>Foto (JPG, PNG, WebP, HEIC)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => docInputRef.current?.click()}
+                  style={{
+                    width: '100%',
+                    padding: '8px 12px',
+                    backgroundColor: 'transparent',
+                    border: 'none',
+                    borderRadius: '6px',
+                    color: '#D9DEE4',
+                    fontSize: '13px',
+                    fontWeight: 500,
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                  }}
+                >
+                  <span>📄</span>
+                  <span>Documento (PDF, TXT, CSV, XLSX, DOCX)</span>
+                </button>
+              </div>
+            )}
+          </div>
+
           <textarea
             value={inputText}
             onChange={(e) => setInputText(e.target.value)}
@@ -678,16 +928,16 @@ export const ChatView: React.FC<ChatViewProps> = ({ context }) => {
           />
           <button
             type="submit"
-            disabled={isSending || !inputText.trim()}
+            disabled={isSending || (!inputText.trim() && !pendingAttachment)}
             style={{
               padding: '8px 16px',
               borderRadius: '8px',
-              backgroundColor: isSending || !inputText.trim() ? '#1F2937' : '#2C4863',
-              color: isSending || !inputText.trim() ? '#64748B' : '#FFFFFF',
-              border: isSending || !inputText.trim() ? '1px solid #2C333D' : '1px solid #4A7296',
+              backgroundColor: isSending || (!inputText.trim() && !pendingAttachment) ? '#1F2937' : '#2C4863',
+              color: isSending || (!inputText.trim() && !pendingAttachment) ? '#64748B' : '#FFFFFF',
+              border: isSending || (!inputText.trim() && !pendingAttachment) ? '1px solid #2C333D' : '1px solid #4A7296',
               fontSize: '13px',
               fontWeight: 700,
-              cursor: isSending || !inputText.trim() ? 'not-allowed' : 'pointer',
+              cursor: isSending || (!inputText.trim() && !pendingAttachment) ? 'not-allowed' : 'pointer',
               flexShrink: 0,
             }}
           >

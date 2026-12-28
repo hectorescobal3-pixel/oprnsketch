@@ -224,27 +224,24 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
     return () => window.removeEventListener('paste', handlePaste);
   }, []);
 
-  const handlePastedImage = (file: File) => {
-    const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    const userMsg: ChatMessage = {
-      id: Math.random().toString(),
-      sender: 'user',
-      text: `📎 [Nota Fiscal ou Recibo colado: ${file.name || 'foto_da_nota.png'}]`,
-      timestamp: time,
-    };
-
-    const aiMsg: ChatMessage = {
-      id: (Math.random() + 1).toString(),
-      sender: 'assistant',
-      text: `Recebi a sua nota fiscal! A imagem está pronta para você conferir os dados e os valores com calma lado a lado.`,
-      timestamp: time,
-      toolAction: {
-        label: '🔍 Abrir e Conferir Nota Fiscal',
-        action: () => onFileReceived(file),
-      },
-    };
-
-    setMessages((prev) => [...prev, userMsg, aiMsg]);
+  const handlePastedImage = async (file: File) => {
+    void onFileReceived;
+    setAttachError(null);
+    try {
+      const prepared = await prepareDocumentOrImageForUpload(file);
+      if (!prepared.ok) {
+        setAttachError(prepared.reason);
+        return;
+      }
+      setPendingAttachment({
+        fileName: file.name || `imagem-colada-${Date.now()}.png`,
+        mimeType: prepared.mimeType,
+        base64Data: prepared.base64Data,
+        previewUrl: prepared.mimeType.startsWith('image/') ? prepared.base64Data : undefined,
+      });
+    } catch {
+      setAttachError('Não foi possível anexar a imagem colada.');
+    }
   };
 
   const handleSendMessage = async (textToSend?: string) => {
@@ -271,7 +268,6 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
     const currentWithUser = [...messages, userMsg];
     persistMessages(currentWithUser);
     setPromptQuery('');
-    setPendingAttachment(null);
     setAttachError(null);
     setIsThinking(true);
 
@@ -292,6 +288,20 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
           ? { threadId: activeThreadId }
           : { startNewThread: true }
       );
+
+      if (aiResponse.errorCode) {
+        // Preserva o anexo se a API rejeitou ou falhou, exibindo o erro real
+        if (attachmentToSend) {
+          setPendingAttachment(attachmentToSend);
+        }
+        setAttachError(aiResponse.text);
+        persistMessages(messages);
+        return;
+      }
+
+      if (attachmentToSend) {
+        setPendingAttachment(null);
+      }
 
       if (aiResponse.threadId && aiResponse.threadId !== activeThreadId) {
         setActiveThreadId(aiResponse.threadId);
@@ -381,6 +391,10 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
     } catch (err) {
       if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV) {
         console.error('OPENsketch AI Error:', err);
+      }
+      if (attachmentToSend) {
+        setPendingAttachment(attachmentToSend);
+        setAttachError('Falha ao enviar mensagem com anexo. Seu arquivo foi mantido para nova tentativa.');
       }
       const fallbackReply: ChatMessage = {
         id: Math.random().toString(),
@@ -762,7 +776,7 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
         <input
           ref={photoInputRef}
           type="file"
-          accept="image/jpeg,image/png,image/webp"
+          accept=".jpg,.jpeg,.png,.webp,.heic,.heif,image/jpeg,image/png,image/webp,image/heic,image/heif"
           style={{ display: 'none' }}
           onChange={handleAttachmentSelect}
         />
@@ -938,7 +952,7 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
                   position: 'absolute',
                   bottom: 'calc(100% + 10px)',
                   left: 0,
-                  width: '210px',
+                  width: '268px',
                   maxWidth: 'calc(100vw - 48px)',
                   backgroundColor: '#1C1E22',
                   border: '1px solid #3D5A73',
@@ -971,7 +985,7 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
                   }}
                 >
                   <span>🖼️</span>
-                  <span>Foto (JPG, PNG, WebP)</span>
+                  <span>Foto (JPG, PNG, WebP, HEIC)</span>
                 </button>
                 <button
                   type="button"
@@ -993,7 +1007,7 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
                   }}
                 >
                   <span>📄</span>
-                  <span>Documento (PDF, TXT)</span>
+                  <span>Documento (PDF, TXT, CSV, XLSX, DOCX)</span>
                 </button>
               </div>
             )}
