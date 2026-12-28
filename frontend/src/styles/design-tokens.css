@@ -254,3 +254,63 @@ button, input[type="button"], input[type="submit"], select {
     padding: 28px 24px !important;
   }
 }
+
+/* Modal Estúdio de Anúncios: 2 colunas no desktop, 1 coluna no mobile, header/footer fixos e scrollbar escura */
+.ads-studio-modal {
+  width: 92vw;
+  max-width: 980px;
+  max-height: 90vh;
+  max-height: 90dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.ads-studio-scroll-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: #3D5A73 #15181C;
+}
+
+.ads-studio-scroll-body::-webkit-scrollbar {
+  width: 6px;
+}
+
+.ads-studio-scroll-body::-webkit-scrollbar-track {
+  background: #15181C;
+  border-radius: 6px;
+}
+
+.ads-studio-scroll-body::-webkit-scrollbar-thumb {
+  background: #3D5A73;
+  border-radius: 6px;
+}
+
+.ads-studio-scroll-body::-webkit-scrollbar-thumb:hover {
+  background: #4E7291;
+}
+
+.ads-studio-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+@media (max-width: 768px) {
+  .ads-studio-modal {
+    width: calc(100vw - 24px);
+    max-width: calc(100vw - 24px);
+    max-height: 92vh;
+    max-height: 92dvh;
+  }
+
+  .ads-studio-columns {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+}

@@ -990,7 +990,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
           }}
         >
           <div
-            className="responsive-modal-card"
+            className="ads-studio-modal"
             role="dialog"
             aria-modal="true"
             aria-labelledby="anuncio-modal-title"
@@ -999,16 +999,20 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
               backgroundColor: '#1C1E22',
               border: '1px solid #3D5A73',
               borderRadius: '16px',
-              padding: '24px',
-              maxWidth: '500px',
-              width: 'calc(100% - 24px)',
-              maxHeight: '90vh',
-              overflowY: 'auto',
-              boxShadow: '0 8px 32px rgba(0,0,0,0.6)',
-              boxSizing: 'border-box',
+              boxShadow: '0 8px 32px rgba(0,0,0,0.65)',
             }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px' }}>
+            {/* Cabeçalho fixo */}
+            <div
+              style={{
+                flexShrink: 0,
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                padding: '18px 24px',
+                borderBottom: '1px solid #272C34',
+              }}
+            >
               <h2 id="anuncio-modal-title" style={{ margin: 0, fontSize: '20px', fontWeight: 600, color: '#D9DEE4' }}>
                 {editingAd ? 'Editar Anúncio' : 'Nova Ideia de Anúncio'}
               </h2>
@@ -1022,464 +1026,494 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
                   color: '#8A96A3',
                   fontSize: '20px',
                   cursor: 'pointer',
-                  minWidth: '44px',
-                  minHeight: '44px',
+                  minWidth: '40px',
+                  minHeight: '40px',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
+                  borderRadius: '8px',
                 }}
               >
                 ✕
               </button>
             </div>
 
-            <form onSubmit={handleSubmitAd}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
-                {/* 1. Título do Criativo */}
-                <div>
-                  <label style={simpleLabelStyle}>
-                    Título da Ideia ou Anúncio <span style={{ color: '#E11D48' }}>*</span>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    autoFocus
-                    value={formTitle}
-                    onChange={(e) => setFormTitle(e.target.value)}
-                    placeholder="Ex: Promoção Especial de Fim de Ano"
-                    style={simpleInputStyle}
-                  />
-                  <button
-                    type="button"
-                    disabled={isGeneratingIdea}
-                    onClick={() => void handleGenerateIdeaWithAi()}
-                    style={{
-                      marginTop: '8px',
-                      backgroundColor: isGeneratingIdea ? 'rgba(61, 90, 115, 0.45)' : 'rgba(61, 90, 115, 0.25)',
-                      border: '1px dashed #3D5A73',
-                      color: '#93C5FD',
-                      padding: '7px 12px',
-                      borderRadius: '6px',
-                      fontSize: '12px',
-                      fontWeight: 500,
-                      cursor: isGeneratingIdea ? 'wait' : 'pointer',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '6px',
-                      transition: 'all 0.15s ease',
-                      opacity: isGeneratingIdea ? 0.8 : 1,
-                    }}
-                  >
-                    <span>
-                      {isGeneratingIdea
-                        ? '⏳ Gerando ideia com IA...'
-                        : `✨ Sugerir Ideia para ${currentProfession}`}
-                    </span>
-                  </button>
-                </div>
-
-                {/* 2. Formato e Objetivo */}
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px' }}>
-                  <div>
-                    <label style={simpleLabelStyle}>Onde você vai postar?</label>
-                    <select
-                      value={formFormat}
-                      onChange={(e) => setFormFormat(e.target.value as AdItem['format'])}
-                      style={simpleInputStyle}
-                    >
-                      <option value="9:16">📱 Stories / Reels (9:16)</option>
-                      <option value="1:1">🖼️ Feed / Post (1:1)</option>
-                      <option value="16:9">💻 Vídeo / YouTube (16:9)</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label style={simpleLabelStyle}>Objetivo da IA</label>
-                    <select
-                      value={formObjective}
-                      onChange={(e) => setFormObjective(e.target.value as 'organic' | 'paid')}
-                      style={simpleInputStyle}
-                    >
-                      <option value="organic">📣 Orgânico / Conteúdo (Clowe)</option>
-                      <option value="paid">🎯 Anúncio Pago (Lois)</option>
-                    </select>
-                  </div>
-                </div>
-
-                {/* 3. Ideia do Texto / Legenda */}
-                <div>
-                  <label style={simpleLabelStyle}>Ideia do Texto ou Legenda para Postar</label>
-                  <textarea
-                    rows={3}
-                    value={formCaption}
-                    onChange={(e) => setFormCaption(e.target.value)}
-                    placeholder="Escreva aqui o que você quer falar na postagem ou clique em 'Sugerir Ideia'..."
-                    style={{ ...simpleInputStyle, resize: 'vertical' }}
-                  />
-                </div>
-
-                {/* 3.5 Roteiro Cena a Cena (para 9:16 e 16:9) */}
-                {(formFormat === '9:16' || formFormat === '16:9') && (
-                  <div
-                    style={{
-                      backgroundColor: 'rgba(18, 20, 23, 0.85)',
-                      border: '1px solid #2C4257',
-                      borderRadius: '10px',
-                      padding: '14px',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '10px',
-                    }}
-                  >
-                    <div style={{ fontSize: '13px', fontWeight: 600, color: '#93C5FD' }}>
-                      🎬 Roteiro Cena a Cena ({formFormat === '9:16' ? 'Stories / Reels' : 'Vídeo 16:9'})
-                    </div>
+            <form
+              onSubmit={handleSubmitAd}
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                flex: '1 1 auto',
+                minHeight: 0,
+                overflow: 'hidden',
+              }}
+            >
+              {/* Miolo rolável em 2 colunas no desktop e 1 no mobile */}
+              <div className="ads-studio-scroll-body" style={{ padding: '20px 24px' }}>
+                <div className="ads-studio-columns">
+                  {/* COLUNA ESQUERDA: Título, Sugerir Ideia, Formato/Objetivo e Legenda */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                    {/* 1. Título do Criativo */}
                     <div>
-                      <label style={{ ...simpleLabelStyle, fontSize: '12px', marginBottom: '4px', color: '#9AA6B2' }}>
-                        Gancho (0–3s)
+                      <label style={simpleLabelStyle}>
+                        Título da Ideia ou Anúncio <span style={{ color: '#E11D48' }}>*</span>
                       </label>
                       <input
                         type="text"
-                        value={formScriptHook}
-                        onChange={(e) => setFormScriptHook(e.target.value)}
-                        placeholder="Abertura visual ou frase direta para prender atenção nos 3 primeiros segundos..."
-                        style={{ ...simpleInputStyle, padding: '9px 12px', fontSize: '13px' }}
+                        required
+                        autoFocus
+                        value={formTitle}
+                        onChange={(e) => setFormTitle(e.target.value)}
+                        placeholder="Ex: Promoção Especial de Fim de Ano"
+                        style={simpleInputStyle}
                       />
-                    </div>
-                    <div>
-                      <label style={{ ...simpleLabelStyle, fontSize: '12px', marginBottom: '4px', color: '#9AA6B2' }}>
-                        Desenvolvimento / Prova
-                      </label>
-                      <textarea
-                        rows={2}
-                        value={formScriptDev}
-                        onChange={(e) => setFormScriptDev(e.target.value)}
-                        placeholder="Demonstração prática, bastidor ou prova concreta do resultado..."
-                        style={{ ...simpleInputStyle, padding: '9px 12px', fontSize: '13px', resize: 'vertical' }}
-                      />
-                    </div>
-                    <div>
-                      <label style={{ ...simpleLabelStyle, fontSize: '12px', marginBottom: '4px', color: '#9AA6B2' }}>
-                        Chamada para Ação (CTA)
-                      </label>
-                      <input
-                        type="text"
-                        value={formScriptCta}
-                        onChange={(e) => setFormScriptCta(e.target.value)}
-                        placeholder="Ex: Me chama no WhatsApp agora para ver as opções..."
-                        style={{ ...simpleInputStyle, padding: '9px 12px', fontSize: '13px' }}
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {/* 3.6 Direção Visual (pronta para produção / futura geração de imagem) */}
-                <div>
-                  <label style={simpleLabelStyle}>🎨 Direção Visual (Arte / Foto / Enquadramento)</label>
-                  <textarea
-                    rows={2}
-                    value={formVisualDirection}
-                    onChange={(e) => setFormVisualDirection(e.target.value)}
-                    placeholder="Sugestão de foto, cenário, iluminação ou layout da arte..."
-                    style={{ ...simpleInputStyle, fontSize: '13px', resize: 'vertical' }}
-                  />
-                </div>
-
-                {/* 4. Anexar Foto ou Gerar Arte com IA */}
-                <div>
-                  <label style={simpleLabelStyle}>Foto ou Arte do Anúncio (Opcional)</label>
-                  <div
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))',
-                      gap: '10px',
-                    }}
-                  >
-                    <label
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        gap: '8px',
-                        padding: '12px',
-                        backgroundColor: '#121417',
-                        border: '1px dashed #3D5A73',
-                        borderRadius: '8px',
-                        color: '#D9DEE4',
-                        fontSize: '13.5px',
-                        cursor: isCompressingImage || isGeneratingImage ? 'wait' : 'pointer',
-                        opacity: isCompressingImage || isGeneratingImage ? 0.75 : 1,
-                      }}
-                    >
-                      <span>📷</span>
-                      <span>
-                        {isCompressingImage
-                          ? 'Enviando imagem...'
-                          : formImagePreview
-                          ? 'Trocar Foto'
-                          : 'Escolher Foto'}
-                      </span>
-                      <input
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp"
-                        style={{ display: 'none' }}
-                        disabled={isCompressingImage || isGeneratingImage}
-                        onChange={handleImageUpload}
-                      />
-                    </label>
-
-                    <button
-                      type="button"
-                      disabled={isGeneratingImage || isCompressingImage || isGeneratingVideo}
-                      onClick={() => void handleGenerateImageWithAi()}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        gap: '8px',
-                        padding: '12px',
-                        backgroundColor: isGeneratingImage
-                          ? 'rgba(61, 90, 115, 0.45)'
-                          : 'rgba(61, 90, 115, 0.22)',
-                        border: '1px solid #3D5A73',
-                        borderRadius: '8px',
-                        color: '#93C5FD',
-                        fontSize: '13.5px',
-                        fontWeight: 600,
-                        cursor: isGeneratingImage || isCompressingImage || isGeneratingVideo ? 'wait' : 'pointer',
-                        opacity: isGeneratingImage || isCompressingImage || isGeneratingVideo ? 0.8 : 1,
-                      }}
-                    >
-                      <span>{isGeneratingImage ? '⏳' : formImagePreview && useReferenceImage ? '🔄' : '🎨'}</span>
-                      <span>
-                        {isGeneratingImage
-                          ? 'Gerando arte...'
-                          : formImagePreview && useReferenceImage
-                          ? 'Refazer / Variar com IA'
-                          : 'Gerar Arte com IA'}
-                      </span>
-                    </button>
-
-                    {(formFormat === '9:16' || formFormat === '16:9') && (
                       <button
                         type="button"
-                        disabled={isGeneratingVideo || isGeneratingImage || isCompressingImage}
-                        onClick={() => void handleGenerateVideoWithAi()}
+                        disabled={isGeneratingIdea}
+                        onClick={() => void handleGenerateIdeaWithAi()}
                         style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          gap: '8px',
-                          padding: '12px',
-                          backgroundColor: isGeneratingVideo
-                            ? 'rgba(16, 185, 129, 0.25)'
-                            : 'rgba(16, 185, 129, 0.14)',
-                          border: '1px solid #10B981',
-                          borderRadius: '8px',
-                          color: '#6EE7B7',
-                          fontSize: '13.5px',
-                          fontWeight: 600,
-                          cursor: isGeneratingVideo || isGeneratingImage || isCompressingImage ? 'wait' : 'pointer',
-                          opacity: isGeneratingVideo || isGeneratingImage || isCompressingImage ? 0.8 : 1,
-                        }}
-                      >
-                        <span>{isGeneratingVideo ? '⏳' : '🎬'}</span>
-                        <span>
-                          {isGeneratingVideo
-                            ? 'Gerando vídeo...'
-                            : formImagePreview && useReferenceImage
-                            ? 'Animar esta imagem em Vídeo'
-                            : 'Gerar Vídeo com IA'}
-                        </span>
-                      </button>
-                    )}
-                  </div>
-
-                  {isGeneratingVideo && (
-                    <div
-                      style={{
-                        marginTop: '10px',
-                        padding: '10px 12px',
-                        backgroundColor: 'rgba(16, 185, 129, 0.1)',
-                        border: '1px solid #10B981',
-                        borderRadius: '8px',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: '10px',
-                        flexWrap: 'wrap',
-                      }}
-                    >
-                      <span style={{ fontSize: '12.5px', color: '#A7F3D0' }}>
-                        ⏳ {videoProgressText || 'Renderizando vídeo com IA...'}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={handleCancelVideoWait}
-                        style={{
-                          background: 'none',
-                          border: '1px solid rgba(253, 164, 175, 0.5)',
-                          color: '#FDA4AF',
-                          padding: '4px 10px',
+                          marginTop: '8px',
+                          backgroundColor: isGeneratingIdea ? 'rgba(61, 90, 115, 0.45)' : 'rgba(61, 90, 115, 0.25)',
+                          border: '1px dashed #3D5A73',
+                          color: '#93C5FD',
+                          padding: '7px 12px',
                           borderRadius: '6px',
                           fontSize: '12px',
-                          cursor: 'pointer',
+                          fontWeight: 500,
+                          cursor: isGeneratingIdea ? 'wait' : 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '6px',
+                          transition: 'all 0.15s ease',
+                          opacity: isGeneratingIdea ? 0.8 : 1,
                         }}
                       >
-                        Cancelar espera
+                        <span>
+                          {isGeneratingIdea
+                            ? '⏳ Gerando ideia com IA...'
+                            : `✨ Sugerir Ideia para ${currentProfession}`}
+                        </span>
                       </button>
                     </div>
-                  )}
 
-                  {formVideoPreview && (formFormat === '9:16' || formFormat === '16:9') && (
-                    <div
-                      style={{
-                        marginTop: '12px',
-                        padding: '10px',
-                        backgroundColor: '#121417',
-                        border: '1px solid #2C4257',
-                        borderRadius: '8px',
-                      }}
-                    >
-                      <video
-                        src={formVideoPreview}
-                        controls
-                        playsInline
-                        style={{ width: '100%', maxHeight: '220px', borderRadius: '6px', backgroundColor: '#000' }}
-                      />
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginTop: '8px' }}>
-                        <span style={{ fontSize: '12.5px', color: '#10B981' }}>
-                          ✓ Vídeo MP4 pronto na sessão para download
-                        </span>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                          <button
-                            type="button"
-                            onClick={() => void handleDownloadMedia(formVideoPreview, formTitle || 'video', 'mp4')}
-                            style={{
-                              background: 'none',
-                              border: '1px solid #10B981',
-                              color: '#6EE7B7',
-                              padding: '4px 10px',
-                              borderRadius: '6px',
-                              fontSize: '12px',
-                              cursor: 'pointer',
-                            }}
-                          >
-                            ⬇ Baixar Vídeo
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setEphemeralVideoPreview(null)}
-                            style={{
-                              background: 'none',
-                              border: 'none',
-                              color: '#FDA4AF',
-                              fontSize: '12px',
-                              cursor: 'pointer',
-                            }}
-                          >
-                            Remover vídeo
-                          </button>
-                        </div>
+                    {/* 2. Formato e Objetivo */}
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '12px' }}>
+                      <div>
+                        <label style={simpleLabelStyle}>Onde você vai postar?</label>
+                        <select
+                          value={formFormat}
+                          onChange={(e) => setFormFormat(e.target.value as AdItem['format'])}
+                          style={simpleInputStyle}
+                        >
+                          <option value="9:16">📱 Stories / Reels (9:16)</option>
+                          <option value="1:1">🖼️ Feed / Post (1:1)</option>
+                          <option value="16:9">💻 Vídeo / YouTube (16:9)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label style={simpleLabelStyle}>Objetivo da IA</label>
+                        <select
+                          value={formObjective}
+                          onChange={(e) => setFormObjective(e.target.value as 'organic' | 'paid')}
+                          style={simpleInputStyle}
+                        >
+                          <option value="organic">📣 Orgânico / Conteúdo (Clowe)</option>
+                          <option value="paid">🎯 Anúncio Pago (Lois)</option>
+                        </select>
                       </div>
                     </div>
-                  )}
 
-                  {formImagePreview && (
-                    <div
-                      style={{
-                        marginTop: '12px',
-                        padding: '10px',
-                        backgroundColor: '#121417',
-                        border: '1px solid #272C34',
-                        borderRadius: '8px',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: '8px',
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-                        <img
-                          src={formImagePreview}
-                          alt="Prévia da arte"
-                          style={{ width: '56px', height: '56px', objectFit: 'cover', borderRadius: '6px' }}
-                        />
-                        <span style={{ fontSize: '13px', color: '#10B981' }}>
-                          ✓ Arte pronta na sessão para download
-                        </span>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginLeft: 'auto' }}>
-                          <button
-                            type="button"
-                            onClick={() => void handleDownloadMedia(formImagePreview, formTitle || 'arte', 'jpg')}
-                            style={{
-                              background: 'none',
-                              border: '1px solid #2C4257',
-                              color: '#93C5FD',
-                              padding: '4px 10px',
-                              borderRadius: '6px',
-                              fontSize: '12px',
-                              cursor: 'pointer',
-                            }}
-                          >
-                            ⬇ Baixar Imagem
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setFormImagePreview(null)}
-                            style={{
-                              background: 'none',
-                              border: 'none',
-                              color: '#FDA4AF',
-                              fontSize: '12px',
-                              cursor: 'pointer',
-                            }}
-                          >
-                            Remover
-                          </button>
-                        </div>
-                      </div>
-                      <label
+                    {/* 3. Ideia do Texto / Legenda */}
+                    <div style={{ display: 'flex', flexDirection: 'column', flex: 1 }}>
+                      <label style={simpleLabelStyle}>Ideia do Texto ou Legenda para Postar</label>
+                      <textarea
+                        rows={8}
+                        value={formCaption}
+                        onChange={(e) => setFormCaption(e.target.value)}
+                        placeholder="Escreva aqui o que você quer falar na postagem ou clique em 'Sugerir Ideia'..."
+                        style={{ ...simpleInputStyle, resize: 'vertical', minHeight: '170px', lineHeight: 1.5 }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* COLUNA DIREITA: Roteiro Cena a Cena, Direção Visual, Foto/Arte/Vídeo e Aviso */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                    {/* 3.5 Roteiro Cena a Cena (para 9:16 e 16:9) */}
+                    {(formFormat === '9:16' || formFormat === '16:9') && (
+                      <div
                         style={{
+                          backgroundColor: 'rgba(18, 20, 23, 0.85)',
+                          border: '1px solid #2C4257',
+                          borderRadius: '10px',
+                          padding: '14px',
                           display: 'flex',
-                          alignItems: 'center',
-                          gap: '8px',
-                          fontSize: '12.5px',
-                          color: '#CBD5E1',
-                          cursor: 'pointer',
-                          paddingTop: '4px',
-                          borderTop: '1px solid #1E242B',
+                          flexDirection: 'column',
+                          gap: '10px',
                         }}
                       >
-                        <input
-                          type="checkbox"
-                          checked={useReferenceImage}
-                          onChange={(e) => setUseReferenceImage(e.target.checked)}
-                          style={{ accentColor: '#3D5A73', cursor: 'pointer' }}
-                        />
-                        <span>Usar esta imagem como referência (Refazer/Variar ou Animar em Vídeo)</span>
-                      </label>
-                    </div>
-                  )}
+                        <div style={{ fontSize: '13px', fontWeight: 600, color: '#93C5FD' }}>
+                          🎬 Roteiro Cena a Cena ({formFormat === '9:16' ? 'Stories / Reels' : 'Vídeo 16:9'})
+                        </div>
+                        <div>
+                          <label style={{ ...simpleLabelStyle, fontSize: '12px', marginBottom: '4px', color: '#9AA6B2' }}>
+                            Gancho (0–3s)
+                          </label>
+                          <input
+                            type="text"
+                            value={formScriptHook}
+                            onChange={(e) => setFormScriptHook(e.target.value)}
+                            placeholder="Abertura visual ou frase direta para prender atenção nos 3 primeiros segundos..."
+                            style={{ ...simpleInputStyle, padding: '9px 12px', fontSize: '13px' }}
+                          />
+                        </div>
+                        <div>
+                          <label style={{ ...simpleLabelStyle, fontSize: '12px', marginBottom: '4px', color: '#9AA6B2' }}>
+                            Desenvolvimento / Prova
+                          </label>
+                          <textarea
+                            rows={2}
+                            value={formScriptDev}
+                            onChange={(e) => setFormScriptDev(e.target.value)}
+                            placeholder="Demonstração prática, bastidor ou prova concreta do resultado..."
+                            style={{ ...simpleInputStyle, padding: '9px 12px', fontSize: '13px', resize: 'vertical' }}
+                          />
+                        </div>
+                        <div>
+                          <label style={{ ...simpleLabelStyle, fontSize: '12px', marginBottom: '4px', color: '#9AA6B2' }}>
+                            Chamada para Ação (CTA)
+                          </label>
+                          <input
+                            type="text"
+                            value={formScriptCta}
+                            onChange={(e) => setFormScriptCta(e.target.value)}
+                            placeholder="Ex: Me chama no WhatsApp agora para ver as opções..."
+                            style={{ ...simpleInputStyle, padding: '9px 12px', fontSize: '13px' }}
+                          />
+                        </div>
+                      </div>
+                    )}
 
-                  <p
-                    style={{
-                      margin: '10px 0 0 0',
-                      fontSize: '12px',
-                      lineHeight: 1.45,
-                      color: '#8A96A3',
-                    }}
-                  >
-                    ℹ️ Imagens e vídeos ficam disponíveis nesta sessão para visualização e download imediato no seu dispositivo. Ao salvar, o título, legenda, roteiro e direção visual ficam guardados no seu histórico.
-                  </p>
+                    {/* 3.6 Direção Visual */}
+                    <div>
+                      <label style={simpleLabelStyle}>🎨 Direção Visual (Arte / Foto / Enquadramento)</label>
+                      <textarea
+                        rows={2}
+                        value={formVisualDirection}
+                        onChange={(e) => setFormVisualDirection(e.target.value)}
+                        placeholder="Sugestão de foto, cenário, iluminação ou layout da arte..."
+                        style={{ ...simpleInputStyle, fontSize: '13px', resize: 'vertical' }}
+                      />
+                    </div>
+
+                    {/* 4. Anexar Foto ou Gerar Arte / Vídeo com IA */}
+                    <div>
+                      <label style={simpleLabelStyle}>Foto ou Arte do Anúncio (Opcional)</label>
+                      <div
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+                          gap: '10px',
+                        }}
+                      >
+                        <label
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: '8px',
+                            padding: '11px 10px',
+                            backgroundColor: '#121417',
+                            border: '1px dashed #3D5A73',
+                            borderRadius: '8px',
+                            color: '#D9DEE4',
+                            fontSize: '13px',
+                            cursor: isCompressingImage || isGeneratingImage ? 'wait' : 'pointer',
+                            opacity: isCompressingImage || isGeneratingImage ? 0.75 : 1,
+                          }}
+                        >
+                          <span>📷</span>
+                          <span>
+                            {isCompressingImage
+                              ? 'Otimizando...'
+                              : formImagePreview
+                              ? 'Trocar Foto'
+                              : 'Escolher Foto'}
+                          </span>
+                          <input
+                            type="file"
+                            accept="image/jpeg,image/png,image/webp"
+                            style={{ display: 'none' }}
+                            disabled={isCompressingImage || isGeneratingImage}
+                            onChange={handleImageUpload}
+                          />
+                        </label>
+
+                        <button
+                          type="button"
+                          disabled={isGeneratingImage || isCompressingImage || isGeneratingVideo}
+                          onClick={() => void handleGenerateImageWithAi()}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: '8px',
+                            padding: '11px 10px',
+                            backgroundColor: isGeneratingImage
+                              ? 'rgba(61, 90, 115, 0.45)'
+                              : 'rgba(61, 90, 115, 0.22)',
+                            border: '1px solid #3D5A73',
+                            borderRadius: '8px',
+                            color: '#93C5FD',
+                            fontSize: '13px',
+                            fontWeight: 600,
+                            cursor: isGeneratingImage || isCompressingImage || isGeneratingVideo ? 'wait' : 'pointer',
+                            opacity: isGeneratingImage || isCompressingImage || isGeneratingVideo ? 0.8 : 1,
+                          }}
+                        >
+                          <span>{isGeneratingImage ? '⏳' : formImagePreview && useReferenceImage ? '🔄' : '🎨'}</span>
+                          <span>
+                            {isGeneratingImage
+                              ? 'Gerando arte...'
+                              : formImagePreview && useReferenceImage
+                              ? 'Refazer / Variar com IA'
+                              : 'Gerar Arte com IA'}
+                          </span>
+                        </button>
+
+                        {(formFormat === '9:16' || formFormat === '16:9') && (
+                          <button
+                            type="button"
+                            disabled={isGeneratingVideo || isGeneratingImage || isCompressingImage}
+                            onClick={() => void handleGenerateVideoWithAi()}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: '8px',
+                              padding: '11px 10px',
+                              backgroundColor: isGeneratingVideo
+                                ? 'rgba(16, 185, 129, 0.25)'
+                                : 'rgba(16, 185, 129, 0.14)',
+                              border: '1px solid #10B981',
+                              borderRadius: '8px',
+                              color: '#6EE7B7',
+                              fontSize: '13px',
+                              fontWeight: 600,
+                              cursor: isGeneratingVideo || isGeneratingImage || isCompressingImage ? 'wait' : 'pointer',
+                              opacity: isGeneratingVideo || isGeneratingImage || isCompressingImage ? 0.8 : 1,
+                            }}
+                          >
+                            <span>{isGeneratingVideo ? '⏳' : '🎬'}</span>
+                            <span>
+                              {isGeneratingVideo
+                                ? 'Gerando vídeo...'
+                                : formImagePreview && useReferenceImage
+                                ? 'Animar esta imagem em Vídeo'
+                                : 'Gerar Vídeo com IA'}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+
+                      {isGeneratingVideo && (
+                        <div
+                          style={{
+                            marginTop: '10px',
+                            padding: '10px 12px',
+                            backgroundColor: 'rgba(16, 185, 129, 0.1)',
+                            border: '1px solid #10B981',
+                            borderRadius: '8px',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '10px',
+                            flexWrap: 'wrap',
+                          }}
+                        >
+                          <span style={{ fontSize: '12.5px', color: '#A7F3D0' }}>
+                            ⏳ {videoProgressText || 'Renderizando vídeo com IA...'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleCancelVideoWait}
+                            style={{
+                              background: 'none',
+                              border: '1px solid rgba(253, 164, 175, 0.5)',
+                              color: '#FDA4AF',
+                              padding: '4px 10px',
+                              borderRadius: '6px',
+                              fontSize: '12px',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            Cancelar espera
+                          </button>
+                        </div>
+                      )}
+
+                      {formVideoPreview && (formFormat === '9:16' || formFormat === '16:9') && (
+                        <div
+                          style={{
+                            marginTop: '12px',
+                            padding: '10px',
+                            backgroundColor: '#121417',
+                            border: '1px solid #2C4257',
+                            borderRadius: '8px',
+                          }}
+                        >
+                          <video
+                            src={formVideoPreview}
+                            controls
+                            playsInline
+                            style={{ width: '100%', maxHeight: '220px', borderRadius: '6px', backgroundColor: '#000' }}
+                          />
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginTop: '8px' }}>
+                            <span style={{ fontSize: '12.5px', color: '#10B981' }}>
+                              ✓ Vídeo MP4 pronto na sessão para download
+                            </span>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                              <button
+                                type="button"
+                                onClick={() => void handleDownloadMedia(formVideoPreview, formTitle || 'video', 'mp4')}
+                                style={{
+                                  background: 'none',
+                                  border: '1px solid #10B981',
+                                  color: '#6EE7B7',
+                                  padding: '4px 10px',
+                                  borderRadius: '6px',
+                                  fontSize: '12px',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                ⬇ Baixar Vídeo
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEphemeralVideoPreview(null)}
+                                style={{
+                                  background: 'none',
+                                  border: 'none',
+                                  color: '#FDA4AF',
+                                  fontSize: '12px',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                Remover vídeo
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {formImagePreview && (
+                        <div
+                          style={{
+                            marginTop: '12px',
+                            padding: '10px',
+                            backgroundColor: '#121417',
+                            border: '1px solid #272C34',
+                            borderRadius: '8px',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '8px',
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                            <img
+                              src={formImagePreview}
+                              alt="Prévia da arte"
+                              style={{ width: '56px', height: '56px', objectFit: 'cover', borderRadius: '6px' }}
+                            />
+                            <span style={{ fontSize: '13px', color: '#10B981' }}>
+                              ✓ Arte pronta na sessão para download
+                            </span>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginLeft: 'auto' }}>
+                              <button
+                                type="button"
+                                onClick={() => void handleDownloadMedia(formImagePreview, formTitle || 'arte', 'jpg')}
+                                style={{
+                                  background: 'none',
+                                  border: '1px solid #2C4257',
+                                  color: '#93C5FD',
+                                  padding: '4px 10px',
+                                  borderRadius: '6px',
+                                  fontSize: '12px',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                ⬇ Baixar Imagem
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setFormImagePreview(null)}
+                                style={{
+                                  background: 'none',
+                                  border: 'none',
+                                  color: '#FDA4AF',
+                                  fontSize: '12px',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                Remover
+                              </button>
+                            </div>
+                          </div>
+                          <label
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '8px',
+                              fontSize: '12.5px',
+                              color: '#CBD5E1',
+                              cursor: 'pointer',
+                              paddingTop: '4px',
+                              borderTop: '1px solid #1E242B',
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={useReferenceImage}
+                              onChange={(e) => setUseReferenceImage(e.target.checked)}
+                              style={{ accentColor: '#3D5A73', cursor: 'pointer' }}
+                            />
+                            <span>Usar esta imagem como referência (Refazer/Variar ou Animar em Vídeo)</span>
+                          </label>
+                        </div>
+                      )}
+
+                      <p
+                        style={{
+                          margin: '10px 0 0 0',
+                          fontSize: '12px',
+                          lineHeight: 1.45,
+                          color: '#8A96A3',
+                        }}
+                      >
+                        ℹ️ Imagens e vídeos ficam disponíveis nesta sessão para visualização e download imediato no seu dispositivo. Ao salvar, o título, legenda, roteiro e direção visual ficam guardados no seu histórico.
+                      </p>
+                    </div>
+                  </div>
                 </div>
               </div>
 
-              {/* Botões Grandes e Claros */}
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', marginTop: '28px', flexWrap: 'wrap' }}>
+              {/* Rodapé fixo fora da área de rolagem */}
+              <div
+                style={{
+                  flexShrink: 0,
+                  display: 'flex',
+                  justifyContent: 'flex-end',
+                  gap: '12px',
+                  padding: '16px 24px',
+                  borderTop: '1px solid #272C34',
+                  backgroundColor: '#191B1F',
+                  flexWrap: 'wrap',
+                }}
+              >
                 <button
                   type="button"
                   onClick={() => setIsModalOpen(false)}
                   style={{
-                    padding: '12px 20px',
+                    padding: '11px 20px',
                     minHeight: '44px',
                     backgroundColor: 'transparent',
                     border: '1px solid #272C34',
@@ -1495,7 +1529,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
                   type="submit"
                   disabled={isSaving || isCompressingImage || isGeneratingImage || isGeneratingVideo}
                   style={{
-                    padding: '12px 24px',
+                    padding: '11px 24px',
                     minHeight: '44px',
                     backgroundColor: isSaving ? '#2C4257' : '#3D5A73',
                     border: 'none',
