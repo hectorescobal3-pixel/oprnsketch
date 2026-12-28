@@ -101,6 +101,7 @@ export const aiChatBodySchema = {
     prompt: { type: 'string', minLength: 1, maxLength: MAX_AI_INPUT_CHARS },
     agentId: { type: 'string', maxLength: 80 },
     threadId: { type: 'string', minLength: 4, maxLength: 64, pattern: '^[a-zA-Z0-9_-]+$' },
+    startNewThread: { type: 'boolean' },
     history: {
       type: 'array',
       maxItems: 12,

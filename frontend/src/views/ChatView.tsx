@@ -50,7 +50,6 @@ export const ChatView: React.FC<ChatViewProps> = ({ context }) => {
   const [isLoadingThreads, setIsLoadingThreads] = useState(true);
   const [isLoadingMessages, setIsLoadingMessages] = useState(false);
   const [isSending, setIsSending] = useState(false);
-  const [isCreatingThread, setIsCreatingThread] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isMobile, setIsMobile] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth <= 768 : false
@@ -124,22 +123,12 @@ export const ChatView: React.FC<ChatViewProps> = ({ context }) => {
     await loadThreadMessages(threadId);
   };
 
-  const handleNewThread = async () => {
-    if (isCreatingThread || isSending) return;
-    setIsCreatingThread(true);
+  const handleNewThread = () => {
+    if (isSending) return;
     setErrorMsg(null);
-    try {
-      const created = await AiConversationalService.createNewChatThread(scope);
-      if (created?.threadId) {
-        setActiveThreadId(created.threadId);
-        setMessages([]);
-        if (isMobile) setMobileShowList(false);
-      } else {
-        setErrorMsg('Não foi possível iniciar uma nova conversa agora.');
-      }
-    } finally {
-      setIsCreatingThread(false);
-    }
+    setActiveThreadId(null);
+    setMessages([]);
+    if (isMobile) setMobileShowList(false);
   };
 
   const handleSendMessage = async (e?: React.FormEvent) => {
@@ -196,7 +185,8 @@ export const ChatView: React.FC<ChatViewProps> = ({ context }) => {
         nextHistoryForApi,
         undefined,
         undefined,
-        activeThreadId || undefined
+        activeThreadId || undefined,
+        !activeThreadId
       );
 
       if (result && (result as { errorCode?: string }).errorCode) {
@@ -272,7 +262,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ context }) => {
         <button
           type="button"
           onClick={handleNewThread}
-          disabled={isCreatingThread || isSending}
+          disabled={isSending}
           style={{
             padding: '8px 12px',
             borderRadius: '8px',
@@ -281,12 +271,12 @@ export const ChatView: React.FC<ChatViewProps> = ({ context }) => {
             border: '1px solid #4A7296',
             fontSize: '12px',
             fontWeight: 700,
-            cursor: isCreatingThread || isSending ? 'not-allowed' : 'pointer',
-            opacity: isCreatingThread || isSending ? 0.6 : 1,
+            cursor: isSending ? 'not-allowed' : 'pointer',
+            opacity: isSending ? 0.6 : 1,
             whiteSpace: 'nowrap',
           }}
         >
-          {isCreatingThread ? 'Criando...' : '+ Nova conversa'}
+          + Nova conversa
         </button>
       </div>
 
@@ -440,7 +430,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ context }) => {
           <button
             type="button"
             onClick={handleNewThread}
-            disabled={isCreatingThread || isSending}
+            disabled={isSending}
             style={{
               padding: '6px 10px',
               borderRadius: '8px',

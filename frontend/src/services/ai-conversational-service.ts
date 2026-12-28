@@ -124,6 +124,7 @@ export interface AgentUsedMetadata {
 
 export interface AiChatResponse {
   text: string;
+  threadId?: string;
   consumedAiQuota?: boolean;
   agentUsed?: AgentUsedMetadata | null;
   toolAction?: {
@@ -533,7 +534,8 @@ Para começar sua base de contatos, acesse a aba **Clientes** no menu lateral e 
     query: string,
     scope: ScopeType,
     history: ChatHistoryMessage[] = [],
-    attachment?: ChatAttachment
+    attachment?: ChatAttachment,
+    threadOptions?: { threadId?: string; startNewThread?: boolean }
   ): Promise<AiChatResponse> {
     // 1. Validação de Segurança Prévia
     const effectiveQuery = query.trim() || (attachment ? `Analise o arquivo anexo: ${attachment.fileName}` : '');
@@ -559,7 +561,15 @@ Para começar sua base de contatos, acesse a aba **Clientes** no menu lateral e 
 
     // 2. MODO CONSULTIVO / ESTRATÉGIA (PADRÃO): envia diretamente ao backend real (POST /api/ai/chat)
     try {
-      const backendAiResult = await this.callBackendAiProxy(cleanQuery, snapshot, history, undefined, attachment);
+      const backendAiResult = await this.callBackendAiProxy(
+        cleanQuery,
+        snapshot,
+        history,
+        undefined,
+        attachment,
+        threadOptions?.threadId,
+        threadOptions?.startNewThread
+      );
       if (backendAiResult) {
         return backendAiResult;
       }
@@ -761,7 +771,8 @@ Para começar sua base de contatos, acesse a aba **Clientes** no menu lateral e 
     _history: ChatHistoryMessage[] = [],
     customFetch?: typeof fetch,
     attachment?: ChatAttachment,
-    threadId?: string
+    threadId?: string,
+    startNewThread?: boolean
   ): Promise<(AiChatResponse & { threadId?: string }) | null> {
     if (!customFetch && typeof window === 'undefined' && !getApiBaseUrl()) {
       return null;
@@ -798,6 +809,7 @@ Para começar sua base de contatos, acesse a aba **Clientes** no menu lateral e 
       const chatBody = JSON.stringify({
         prompt: query.slice(0, 1500),
         ...(threadId ? { threadId } : {}),
+        ...(startNewThread && !threadId ? { startNewThread: true } : {}),
         ...(sanitizedHistoryPayload.length > 0 ? { history: sanitizedHistoryPayload } : {}),
         workspaceSnapshot: snapshot,
         attachment: attachment

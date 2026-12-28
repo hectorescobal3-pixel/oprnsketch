@@ -56,6 +56,7 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
 }) => {
   const [promptQuery, setPromptQuery] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [isThinking, setIsThinking] = useState(false);
 
   const isFreePlan = !isOwner && userPlan === 'free';
@@ -155,10 +156,11 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
     return () => document.removeEventListener('mousedown', handleOutside);
   }, []);
 
-  // Sessão efêmera: inicia sempre zerado ao montar ou trocar ambiente
+  // Sessão efêmera: inicia sempre zerado e sem threadId ativo ao montar, recarregar ou trocar ambiente
   useEffect(() => {
     AppStorage.getChatMessages(context.type); // Limpa qualquer resíduo legado
     setMessages([]);
+    setActiveThreadId(null);
     setPromptQuery('');
     setIsThinking(false);
     setPendingAttachment(null);
@@ -274,7 +276,8 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
     setIsThinking(true);
 
     try {
-      // Passa apenas o histórico ANTERIOR (sem duplicar a mensagem atual `userMsg`, que já vai em `prompt`)
+      // Passa apenas o histórico ANTERIOR (sem duplicar a mensagem atual `userMsg`, que já vai em `prompt`).
+      // Na 1ª mensagem da Home (activeThreadId === null), solicita uma NOVA thread no backend.
       const aiResponse = await AiConversationalService.generateResponse(
         query,
         context.type,
@@ -284,8 +287,15 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
           text: m.text,
           timestamp: m.timestamp,
         })),
-        attachmentToSend || undefined
+        attachmentToSend || undefined,
+        activeThreadId
+          ? { threadId: activeThreadId }
+          : { startNewThread: true }
       );
+
+      if (aiResponse.threadId && aiResponse.threadId !== activeThreadId) {
+        setActiveThreadId(aiResponse.threadId);
+      }
 
       // Só contabiliza na cota diária gratuita quando a IA real do backend realmente respondeu
       if (isFreePlan && aiResponse.consumedAiQuota === true) {

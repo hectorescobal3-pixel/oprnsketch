@@ -1966,9 +1966,10 @@ Retorne APENAS um JSON válido com este formato:
 
   app.post('/api/ai/chat', { bodyLimit: 8 * 1024 * 1024, schema: { body: aiChatBodySchema }, preHandler: [requireAuth] }, async (req, reply) => {
     // 1. Prompt Validation (limite rígido de 1.500 caracteres)
-    const { prompt, workspaceSnapshot, attachment, agentId, history, threadId } = (req.body as {
+    const { prompt, workspaceSnapshot, attachment, agentId, history, threadId, startNewThread } = (req.body as {
       prompt?: string;
       threadId?: string;
+      startNewThread?: boolean;
       history?: Array<{ sender: 'user' | 'assistant'; text: string }>;
       workspaceSnapshot?: {
         environmentName?: string;
@@ -2154,12 +2155,17 @@ Retorne APENAS um JSON válido com este formato:
       );
       const effectiveProfSignature = hasProfileProfInSnapshot ? chatProfCtx.professionSignature : undefined;
 
+      const shouldForceNewThread = startNewThread === true && !(typeof threadId === 'string' && threadId.trim());
       const [persistedMemory, alyaIntroCompleted, hasPreviousThreads] = await Promise.all([
-        chatMemoryService.getRecentMessages(authUser.userId, chatScope, {
-          threadId: typeof threadId === 'string' ? threadId : undefined,
-          limit: 12,
-          professionSignature: effectiveProfSignature,
-        }),
+        shouldForceNewThread
+          ? chatMemoryService
+              .startNewThread(authUser.userId, chatScope, effectiveProfSignature)
+              .then((created) => ({ threadId: created.threadId, messages: [] }))
+          : chatMemoryService.getRecentMessages(authUser.userId, chatScope, {
+              threadId: typeof threadId === 'string' ? threadId : undefined,
+              limit: 12,
+              professionSignature: effectiveProfSignature,
+            }),
         chatMemoryService.getAlyaIntroCompleted(authUser.userId),
         chatMemoryService.hasPreviousThreads(authUser.userId),
       ]);
