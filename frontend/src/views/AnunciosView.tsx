@@ -20,10 +20,10 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
 
   // Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [modalMediaMode, setModalMediaMode] = useState<'image' | 'video'>('image');
   const [isSaving, setIsSaving] = useState(false);
   const [isGeneratingIdea, setIsGeneratingIdea] = useState(false);
   const [isGeneratingImage, setIsGeneratingImage] = useState(false);
-  const [videoModalAd, setVideoModalAd] = useState<AdItem | null>(null);
   const [isGeneratingVideo, setIsGeneratingVideo] = useState(false);
   const [videoProgressText, setVideoProgressText] = useState('');
   const [videoErrorText, setVideoErrorText] = useState<string | null>(null);
@@ -103,8 +103,19 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
     };
   }, []);
 
+  const handleCloseModal = () => {
+    videoPollingCancelledRef.current = true;
+    setIsGeneratingVideo(false);
+    setVideoProgressText('');
+    setVideoErrorText(null);
+    setEphemeralVideoPreview(null);
+    setIsModalOpen(false);
+  };
+
   const handleOpenCreateModal = () => {
+    videoPollingCancelledRef.current = true;
     setEditingAd(null);
+    setModalMediaMode('image');
     setFormTitle('');
     setFormFormat('9:16');
     setFormObjective('organic');
@@ -112,27 +123,45 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
     setFormCta('');
     setInternalVisualDirection('');
     setFormImagePreview(null);
+    setEphemeralVideoPreview(null);
+    setVideoErrorText(null);
+    setVideoProgressText('');
     setUseReferenceImage(true);
     setIsSaving(false);
     setIsGeneratingIdea(false);
     setIsGeneratingImage(false);
+    setIsGeneratingVideo(false);
     setIsModalOpen(true);
   };
 
-  const handleOpenEditModal = (ad: AdItem) => {
+  const handleOpenEditModal = (ad: AdItem, initialMode: 'image' | 'video' = 'image') => {
+    videoPollingCancelledRef.current = true;
     setEditingAd(ad);
+    setModalMediaMode(initialMode);
     setFormTitle(ad.title);
-    setFormFormat(ad.format);
+    setFormFormat(initialMode === 'video' && ad.format === '1:1' ? '9:16' : ad.format);
     setFormObjective(ad.objective === 'paid' ? 'paid' : 'organic');
     setFormCaption(ad.caption || '');
     setFormCta(ad.scriptScenes?.cta || '');
     setInternalVisualDirection(ad.visualDirection || '');
     setFormImagePreview(ad.imageUrl || null);
+    setEphemeralVideoPreview(null);
+    setVideoErrorText(null);
+    setVideoProgressText('');
     setUseReferenceImage(Boolean(ad.imageUrl));
     setIsSaving(false);
     setIsGeneratingIdea(false);
     setIsGeneratingImage(false);
+    setIsGeneratingVideo(false);
     setIsModalOpen(true);
+  };
+
+  const handleSwitchMediaMode = (mode: 'image' | 'video') => {
+    setModalMediaMode(mode);
+    setVideoErrorText(null);
+    if (mode === 'video' && formFormat === '1:1') {
+      setFormFormat('9:16');
+    }
   };
 
   const buildReferenceImagePayload = (): {
@@ -340,15 +369,6 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
     }
   };
 
-  const handleCloseVideoModal = () => {
-    videoPollingCancelledRef.current = true;
-    setIsGeneratingVideo(false);
-    setVideoProgressText('');
-    setVideoErrorText(null);
-    setEphemeralVideoPreview(null);
-    setVideoModalAd(null);
-  };
-
   const handleCancelVideoWait = () => {
     videoPollingCancelledRef.current = true;
     setIsGeneratingVideo(false);
@@ -356,16 +376,30 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
     showToast('Espera do vídeo cancelada.');
   };
 
-  const handleGenerateVideoForAd = async (ad: AdItem) => {
-    if (isGeneratingVideo) return;
-    const targetFormat: '9:16' | '16:9' = ad.format === '16:9' ? '16:9' : '9:16';
+  const handleGenerateVideoWithAi = async () => {
+    if (isGeneratingVideo || isGeneratingImage || isCompressingImage) return;
+    const targetFormat: '9:16' | '16:9' = formFormat === '16:9' ? '16:9' : '9:16';
+    const refPayload = buildReferenceImagePayload();
 
-    setVideoModalAd(ad);
+    if (
+      !formTitle.trim() &&
+      !formCaption.trim() &&
+      !internalVisualDirection.trim() &&
+      !refPayload.referenceImageBase64
+    ) {
+      showToast('Preencha o nome do anúncio, descreva a ideia ou escolha uma foto base antes de gerar o vídeo.', 4000);
+      return;
+    }
+
     setEphemeralVideoPreview(null);
     setVideoErrorText(null);
     videoPollingCancelledRef.current = false;
     setIsGeneratingVideo(true);
-    setVideoProgressText('Enviando anúncio para renderização do vídeo com IA...');
+    setVideoProgressText(
+      refPayload.referenceImageBase64
+        ? 'Enviando sua foto base para animação em vídeo...'
+        : 'Enviando anúncio para renderização do vídeo com IA...'
+    );
 
     try {
       const apiBase = getApiBaseUrl();
@@ -376,20 +410,21 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
           'X-Workspace-Context': scope === 'CORPORATE' ? 'corporate' : 'personal',
         },
         body: JSON.stringify({
-          title: ad.title || undefined,
+          title: formTitle.trim() || undefined,
           visualDirection:
-            (ad.visualDirection || ad.caption || ad.title || '').trim().slice(0, 600) || undefined,
+            (internalVisualDirection || formCaption || formTitle || '').trim().slice(0, 600) || undefined,
           scriptScenes:
-            ad.scriptScenes?.hook || ad.scriptScenes?.development || ad.scriptScenes?.cta || ad.caption
+            formCaption.trim() || formCta.trim() || formTitle.trim()
               ? {
-                  hook: (ad.scriptScenes?.hook || ad.title || '').slice(0, 320) || undefined,
-                  development: (ad.scriptScenes?.development || ad.caption || '').slice(0, 500) || undefined,
-                  cta: (ad.scriptScenes?.cta || '').slice(0, 280) || undefined,
+                  hook: formTitle.trim().slice(0, 320) || undefined,
+                  development: formCaption.trim().slice(0, 500) || undefined,
+                  cta: formCta.trim().slice(0, 280) || undefined,
                 }
               : undefined,
           format: targetFormat,
           profession: profile.profession || undefined,
           segment: profile.segment || undefined,
+          ...refPayload,
         }),
       });
 
@@ -855,7 +890,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
                 )}
                 <button
                   type="button"
-                  onClick={() => void handleGenerateVideoForAd(ad)}
+                  onClick={() => handleOpenEditModal(ad, 'video')}
                   style={{
                     padding: '8px 12px',
                     backgroundColor: 'rgba(16, 185, 129, 0.12)',
@@ -942,7 +977,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
       {/* ================= MODAL TOTALMENTE CORRIGIDO E FUNCIONAL ================= */}
       {isModalOpen && (
         <div
-          onClick={() => !isSaving && setIsModalOpen(false)}
+          onClick={() => !isSaving && !isGeneratingVideo && handleCloseModal()}
           style={{
             position: 'fixed',
             inset: 0,
@@ -969,40 +1004,97 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
               boxShadow: '0 8px 32px rgba(0,0,0,0.65)',
             }}
           >
-            {/* Cabeçalho fixo */}
+            {/* Cabeçalho fixo + Seletor Imagem / Vídeo */}
             <div
               style={{
                 flexShrink: 0,
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                padding: '18px 24px',
+                padding: '16px 24px 14px 24px',
                 borderBottom: '1px solid #272C34',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '12px',
               }}
             >
-              <h2 id="anuncio-modal-title" style={{ margin: 0, fontSize: '20px', fontWeight: 600, color: '#D9DEE4' }}>
-                {editingAd ? 'Editar Anúncio' : 'Nova Ideia de Anúncio'}
-              </h2>
-              <button
-                type="button"
-                aria-label="Fechar modal"
-                onClick={() => setIsModalOpen(false)}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <h2 id="anuncio-modal-title" style={{ margin: 0, fontSize: '20px', fontWeight: 600, color: '#F1F5F9' }}>
+                  {editingAd ? 'Editar Anúncio' : 'Nova Ideia de Anúncio'}
+                </h2>
+                <button
+                  type="button"
+                  aria-label="Fechar modal"
+                  onClick={handleCloseModal}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    color: '#9AA6B2',
+                    fontSize: '20px',
+                    cursor: 'pointer',
+                    minWidth: '40px',
+                    minHeight: '40px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    borderRadius: '8px',
+                  }}
+                >
+                  ✕
+                </button>
+              </div>
+
+              {/* Segmented Control: Imagem | Vídeo */}
+              <div
+                role="tablist"
+                aria-label="Tipo de mídia do anúncio"
                 style={{
-                  background: 'none',
-                  border: 'none',
-                  color: '#8A96A3',
-                  fontSize: '20px',
-                  cursor: 'pointer',
-                  minWidth: '40px',
-                  minHeight: '40px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  borderRadius: '8px',
+                  display: 'inline-grid',
+                  gridTemplateColumns: '1fr 1fr',
+                  gap: '6px',
+                  padding: '4px',
+                  backgroundColor: '#121417',
+                  border: '1px solid #272C34',
+                  borderRadius: '10px',
+                  width: 'min(100%, 280px)',
                 }}
               >
-                ✕
-              </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={modalMediaMode === 'image'}
+                  onClick={() => handleSwitchMediaMode('image')}
+                  style={{
+                    padding: '8px 14px',
+                    borderRadius: '7px',
+                    border: modalMediaMode === 'image' ? '1px solid #60A5FA' : '1px solid transparent',
+                    backgroundColor: modalMediaMode === 'image' ? '#2563EB' : 'transparent',
+                    color: modalMediaMode === 'image' ? '#FFFFFF' : '#9AA6B2',
+                    fontSize: '13.5px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    transition: 'all 0.15s ease',
+                  }}
+                >
+                  🖼️ Imagem
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={modalMediaMode === 'video'}
+                  onClick={() => handleSwitchMediaMode('video')}
+                  style={{
+                    padding: '8px 14px',
+                    borderRadius: '7px',
+                    border: modalMediaMode === 'video' ? '1px solid #34D399' : '1px solid transparent',
+                    backgroundColor: modalMediaMode === 'video' ? '#059669' : 'transparent',
+                    color: modalMediaMode === 'video' ? '#FFFFFF' : '#9AA6B2',
+                    fontSize: '13.5px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    transition: 'all 0.15s ease',
+                  }}
+                >
+                  🎬 Vídeo
+                </button>
+              </div>
             </div>
 
             <form
@@ -1113,168 +1205,412 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
                       />
                     </div>
 
-                    <div>
-                      <label style={simpleLabelStyle}>Imagem (opcional)</label>
-                      <div
-                        style={{
-                          display: 'grid',
-                          gridTemplateColumns: '1fr 1fr',
-                          gap: '10px',
-                        }}
-                      >
-                        <label
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            gap: '8px',
-                            padding: '11px 10px',
-                            backgroundColor: '#121417',
-                            border: '1px dashed #3D5A73',
-                            borderRadius: '8px',
-                            color: '#D9DEE4',
-                            fontSize: '13px',
-                            cursor: isCompressingImage || isGeneratingImage ? 'wait' : 'pointer',
-                            opacity: isCompressingImage || isGeneratingImage ? 0.75 : 1,
-                          }}
-                        >
-                          <span>📷</span>
-                          <span>
-                            {isCompressingImage
-                              ? 'Otimizando...'
-                              : formImagePreview
-                              ? 'Trocar foto'
-                              : 'Escolher foto'}
-                          </span>
-                          <input
-                            type="file"
-                            accept="image/jpeg,image/png,image/webp"
-                            style={{ display: 'none' }}
-                            disabled={isCompressingImage || isGeneratingImage}
-                            onChange={handleImageUpload}
-                          />
-                        </label>
-
-                        <button
-                          type="button"
-                          disabled={isGeneratingImage || isCompressingImage}
-                          onClick={() => void handleGenerateImageWithAi()}
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            gap: '8px',
-                            padding: '11px 10px',
-                            backgroundColor: isGeneratingImage
-                              ? 'rgba(61, 90, 115, 0.45)'
-                              : 'rgba(61, 90, 115, 0.22)',
-                            border: '1px solid #3D5A73',
-                            borderRadius: '8px',
-                            color: '#93C5FD',
-                            fontSize: '13px',
-                            fontWeight: 600,
-                            cursor: isGeneratingImage || isCompressingImage ? 'wait' : 'pointer',
-                            opacity: isGeneratingImage || isCompressingImage ? 0.8 : 1,
-                          }}
-                        >
-                          <span>{isGeneratingImage ? '⏳' : formImagePreview && useReferenceImage ? '🔄' : '🎨'}</span>
-                          <span>
-                            {isGeneratingImage
-                              ? 'Gerando arte...'
-                              : formImagePreview && useReferenceImage
-                              ? 'Refazer / Variar com IA'
-                              : 'Gerar arte com IA'}
-                          </span>
-                        </button>
-                      </div>
-
-                      {formImagePreview && (
+                    {modalMediaMode === 'image' ? (
+                      <div>
+                        <label style={simpleLabelStyle}>Imagem (opcional)</label>
                         <div
                           style={{
-                            marginTop: '12px',
-                            padding: '10px',
-                            backgroundColor: '#121417',
-                            border: '1px solid #272C34',
-                            borderRadius: '8px',
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: '8px',
+                            display: 'grid',
+                            gridTemplateColumns: '1fr 1fr',
+                            gap: '10px',
                           }}
                         >
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-                            <img
-                              src={formImagePreview}
-                              alt="Prévia da arte"
-                              style={{ width: '56px', height: '56px', objectFit: 'cover', borderRadius: '6px' }}
-                            />
-                            <span style={{ fontSize: '13px', color: '#10B981' }}>
-                              ✓ Arte pronta na sessão para download
-                            </span>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginLeft: 'auto' }}>
-                              <button
-                                type="button"
-                                onClick={() => void handleDownloadMedia(formImagePreview, formTitle || 'arte', 'jpg')}
-                                style={{
-                                  background: 'none',
-                                  border: '1px solid #2C4257',
-                                  color: '#93C5FD',
-                                  padding: '4px 10px',
-                                  borderRadius: '6px',
-                                  fontSize: '12px',
-                                  cursor: 'pointer',
-                                }}
-                              >
-                                ⬇ Baixar imagem
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setFormImagePreview(null)}
-                                style={{
-                                  background: 'none',
-                                  border: 'none',
-                                  color: '#FDA4AF',
-                                  fontSize: '12px',
-                                  cursor: 'pointer',
-                                }}
-                              >
-                                Remover
-                              </button>
-                            </div>
-                          </div>
                           <label
                             style={{
                               display: 'flex',
                               alignItems: 'center',
+                              justifyContent: 'center',
                               gap: '8px',
-                              fontSize: '12.5px',
-                              color: '#CBD5E1',
-                              cursor: 'pointer',
-                              paddingTop: '4px',
-                              borderTop: '1px solid #1E242B',
+                              padding: '11px 10px',
+                              backgroundColor: '#121417',
+                              border: '1px dashed #3D5A73',
+                              borderRadius: '8px',
+                              color: '#D9DEE4',
+                              fontSize: '13px',
+                              cursor: isCompressingImage || isGeneratingImage ? 'wait' : 'pointer',
+                              opacity: isCompressingImage || isGeneratingImage ? 0.75 : 1,
                             }}
                           >
+                            <span>📷</span>
+                            <span>
+                              {isCompressingImage
+                                ? 'Otimizando...'
+                                : formImagePreview
+                                ? 'Trocar foto'
+                                : 'Escolher foto'}
+                            </span>
                             <input
-                              type="checkbox"
-                              checked={useReferenceImage}
-                              onChange={(e) => setUseReferenceImage(e.target.checked)}
-                              style={{ accentColor: '#3D5A73', cursor: 'pointer' }}
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp"
+                              style={{ display: 'none' }}
+                              disabled={isCompressingImage || isGeneratingImage}
+                              onChange={handleImageUpload}
                             />
-                            <span>Usar esta imagem como referência ao clicar em "Refazer / Variar com IA"</span>
                           </label>
-                        </div>
-                      )}
 
-                      <p
-                        style={{
-                          margin: '10px 0 0 0',
-                          fontSize: '12px',
-                          lineHeight: 1.45,
-                          color: '#8A96A3',
-                        }}
-                      >
-                        ℹ️ A imagem fica disponível nesta sessão para visualização e download imediato. Ao salvar, guardamos o nome, descrição e chamada para ação no seu histórico — e você pode gerar o vídeo direto no card salvo.
-                      </p>
-                    </div>
+                          <button
+                            type="button"
+                            disabled={isGeneratingImage || isCompressingImage}
+                            onClick={() => void handleGenerateImageWithAi()}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: '8px',
+                              padding: '11px 10px',
+                              backgroundColor: isGeneratingImage
+                                ? 'rgba(37, 99, 235, 0.35)'
+                                : 'rgba(37, 99, 235, 0.18)',
+                              border: '1px solid #3B82F6',
+                              borderRadius: '8px',
+                              color: '#BFDBFE',
+                              fontSize: '13px',
+                              fontWeight: 600,
+                              cursor: isGeneratingImage || isCompressingImage ? 'wait' : 'pointer',
+                              opacity: isGeneratingImage || isCompressingImage ? 0.8 : 1,
+                            }}
+                          >
+                            <span>{isGeneratingImage ? '⏳' : formImagePreview && useReferenceImage ? '🔄' : '🎨'}</span>
+                            <span>
+                              {isGeneratingImage
+                                ? 'Gerando arte...'
+                                : formImagePreview && useReferenceImage
+                                ? 'Refazer / Variar com IA'
+                                : 'Gerar arte com IA'}
+                            </span>
+                          </button>
+                        </div>
+
+                        {formImagePreview && (
+                          <div
+                            style={{
+                              marginTop: '12px',
+                              padding: '10px',
+                              backgroundColor: '#121417',
+                              border: '1px solid #272C34',
+                              borderRadius: '8px',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: '8px',
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                              <img
+                                src={formImagePreview}
+                                alt="Prévia da arte"
+                                style={{ width: '56px', height: '56px', objectFit: 'cover', borderRadius: '6px' }}
+                              />
+                              <span style={{ fontSize: '13px', color: '#10B981' }}>
+                                ✓ Arte pronta na sessão para download
+                              </span>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginLeft: 'auto' }}>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDownloadMedia(formImagePreview, formTitle || 'arte', 'jpg')}
+                                  style={{
+                                    background: 'none',
+                                    border: '1px solid #2C4257',
+                                    color: '#93C5FD',
+                                    padding: '4px 10px',
+                                    borderRadius: '6px',
+                                    fontSize: '12px',
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  ⬇ Baixar imagem
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setFormImagePreview(null)}
+                                  style={{
+                                    background: 'none',
+                                    border: 'none',
+                                    color: '#FDA4AF',
+                                    fontSize: '12px',
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  Remover
+                                </button>
+                              </div>
+                            </div>
+                            <label
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '8px',
+                                fontSize: '12.5px',
+                                color: '#CBD5E1',
+                                cursor: 'pointer',
+                                paddingTop: '4px',
+                                borderTop: '1px solid #1E242B',
+                              }}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={useReferenceImage}
+                                onChange={(e) => setUseReferenceImage(e.target.checked)}
+                                style={{ accentColor: '#2563EB', cursor: 'pointer' }}
+                              />
+                              <span>Usar esta imagem como referência ao clicar em "Refazer / Variar com IA"</span>
+                            </label>
+                          </div>
+                        )}
+
+                        <p
+                          style={{
+                            margin: '10px 0 0 0',
+                            fontSize: '12px',
+                            lineHeight: 1.45,
+                            color: '#8A96A3',
+                          }}
+                        >
+                          ℹ️ A mídia (imagem ou vídeo) fica disponível nesta sessão para visualização e download imediato no seu dispositivo. Ao salvar, guardamos o nome, descrição e chamada para ação no seu histórico.
+                        </p>
+                      </div>
+                    ) : (
+                      <div>
+                        <label style={simpleLabelStyle}>Vídeo (opcional)</label>
+                        <div
+                          style={{
+                            display: 'grid',
+                            gridTemplateColumns: '1fr 1fr',
+                            gap: '10px',
+                          }}
+                        >
+                          <label
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: '8px',
+                              padding: '11px 10px',
+                              backgroundColor: '#121417',
+                              border: '1px dashed #3D5A73',
+                              borderRadius: '8px',
+                              color: '#D9DEE4',
+                              fontSize: '13px',
+                              cursor: isCompressingImage || isGeneratingVideo ? 'wait' : 'pointer',
+                              opacity: isCompressingImage || isGeneratingVideo ? 0.75 : 1,
+                            }}
+                          >
+                            <span>📷</span>
+                            <span>
+                              {isCompressingImage
+                                ? 'Otimizando...'
+                                : formImagePreview
+                                ? 'Trocar foto base'
+                                : 'Escolher foto base'}
+                            </span>
+                            <input
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp"
+                              style={{ display: 'none' }}
+                              disabled={isCompressingImage || isGeneratingVideo}
+                              onChange={handleImageUpload}
+                            />
+                          </label>
+
+                          <button
+                            type="button"
+                            disabled={isGeneratingVideo || isCompressingImage}
+                            onClick={() => void handleGenerateVideoWithAi()}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: '8px',
+                              padding: '11px 10px',
+                              backgroundColor: isGeneratingVideo
+                                ? 'rgba(5, 150, 105, 0.35)'
+                                : 'rgba(5, 150, 105, 0.2)',
+                              border: '1px solid #10B981',
+                              borderRadius: '8px',
+                              color: '#A7F3D0',
+                              fontSize: '13px',
+                              fontWeight: 600,
+                              cursor: isGeneratingVideo || isCompressingImage ? 'wait' : 'pointer',
+                              opacity: isGeneratingVideo || isCompressingImage ? 0.8 : 1,
+                            }}
+                          >
+                            <span>{isGeneratingVideo ? '⏳' : '🎬'}</span>
+                            <span>{isGeneratingVideo ? 'Gerando vídeo...' : 'Gerar vídeo com IA'}</span>
+                          </button>
+                        </div>
+
+                        {formImagePreview && (
+                          <div
+                            style={{
+                              marginTop: '10px',
+                              padding: '8px 10px',
+                              backgroundColor: '#121417',
+                              border: '1px solid #272C34',
+                              borderRadius: '8px',
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '10px',
+                              flexWrap: 'wrap',
+                            }}
+                          >
+                            <img
+                              src={formImagePreview}
+                              alt="Foto base"
+                              style={{ width: '42px', height: '42px', objectFit: 'cover', borderRadius: '6px' }}
+                            />
+                            <label
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                fontSize: '12px',
+                                color: '#CBD5E1',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={useReferenceImage}
+                                onChange={(e) => setUseReferenceImage(e.target.checked)}
+                                style={{ accentColor: '#10B981', cursor: 'pointer' }}
+                              />
+                              <span>Animar esta foto base</span>
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => setFormImagePreview(null)}
+                              style={{
+                                background: 'none',
+                                border: 'none',
+                                color: '#FDA4AF',
+                                fontSize: '12px',
+                                cursor: 'pointer',
+                                marginLeft: 'auto',
+                              }}
+                            >
+                              Remover
+                            </button>
+                          </div>
+                        )}
+
+                        {isGeneratingVideo && (
+                          <div
+                            style={{
+                              marginTop: '12px',
+                              padding: '12px',
+                              backgroundColor: 'rgba(16, 185, 129, 0.1)',
+                              border: '1px solid #10B981',
+                              borderRadius: '8px',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: '10px',
+                              flexWrap: 'wrap',
+                            }}
+                          >
+                            <span style={{ fontSize: '12.5px', color: '#A7F3D0' }}>
+                              ⏳ {videoProgressText || 'Renderizando vídeo com IA...'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={handleCancelVideoWait}
+                              style={{
+                                background: 'none',
+                                border: '1px solid rgba(253, 164, 175, 0.5)',
+                                color: '#FDA4AF',
+                                padding: '4px 10px',
+                                borderRadius: '6px',
+                                fontSize: '12px',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              Cancelar espera
+                            </button>
+                          </div>
+                        )}
+
+                        {!isGeneratingVideo && videoErrorText && (
+                          <div
+                            style={{
+                              marginTop: '10px',
+                              padding: '10px 12px',
+                              backgroundColor: 'rgba(225, 29, 72, 0.1)',
+                              border: '1px solid #E11D48',
+                              borderRadius: '8px',
+                              color: '#FDA4AF',
+                              fontSize: '12.5px',
+                              lineHeight: 1.45,
+                            }}
+                          >
+                            {videoErrorText}
+                          </div>
+                        )}
+
+                        {formVideoPreview && (
+                          <div
+                            style={{
+                              marginTop: '12px',
+                              padding: '10px',
+                              backgroundColor: '#121417',
+                              border: '1px solid #2C4257',
+                              borderRadius: '8px',
+                            }}
+                          >
+                            <video
+                              src={formVideoPreview}
+                              controls
+                              playsInline
+                              style={{ width: '100%', maxHeight: '220px', borderRadius: '6px', backgroundColor: '#000' }}
+                            />
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginTop: '8px' }}>
+                              <span style={{ fontSize: '12.5px', color: '#10B981' }}>
+                                ✓ Vídeo MP4 pronto na sessão
+                              </span>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDownloadMedia(formVideoPreview, formTitle || 'video', 'mp4')}
+                                  style={{
+                                    background: 'none',
+                                    border: '1px solid #10B981',
+                                    color: '#6EE7B7',
+                                    padding: '4px 10px',
+                                    borderRadius: '6px',
+                                    fontSize: '12px',
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  ⬇ Baixar vídeo
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEphemeralVideoPreview(null)}
+                                  style={{
+                                    background: 'none',
+                                    border: 'none',
+                                    color: '#FDA4AF',
+                                    fontSize: '12px',
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  Remover
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                        <p
+                          style={{
+                            margin: '10px 0 0 0',
+                            fontSize: '12px',
+                            lineHeight: 1.45,
+                            color: '#8A96A3',
+                          }}
+                        >
+                          ℹ️ A mídia (imagem ou vídeo) fica disponível nesta sessão para visualização e download imediato no seu dispositivo. Ao salvar, guardamos o nome, descrição e chamada para ação no seu histórico.
+                        </p>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1294,15 +1630,16 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
               >
                 <button
                   type="button"
-                  onClick={() => setIsModalOpen(false)}
+                  onClick={handleCloseModal}
                   style={{
                     padding: '11px 20px',
                     minHeight: '44px',
                     backgroundColor: 'transparent',
-                    border: '1px solid #272C34',
-                    color: '#8A96A3',
+                    border: '1px solid #334155',
+                    color: '#CBD5E1',
                     borderRadius: '8px',
                     fontSize: '15px',
+                    fontWeight: 500,
                     cursor: 'pointer',
                   }}
                 >
@@ -1310,12 +1647,12 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
                 </button>
                 <button
                   type="submit"
-                  disabled={isSaving || isCompressingImage || isGeneratingImage}
+                  disabled={isSaving || isCompressingImage || isGeneratingImage || isGeneratingVideo}
                   style={{
                     padding: '11px 24px',
                     minHeight: '44px',
-                    backgroundColor: isSaving ? '#2C4257' : '#3D5A73',
-                    border: 'none',
+                    backgroundColor: isSaving ? '#1D4ED8' : '#2563EB',
+                    border: '1px solid #60A5FA',
                     color: '#FFFFFF',
                     borderRadius: '8px',
                     fontSize: '15px',
@@ -1324,226 +1661,13 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
                     display: 'flex',
                     alignItems: 'center',
                     gap: '6px',
+                    boxShadow: '0 2px 10px rgba(37, 99, 235, 0.35)',
                   }}
                 >
                   <span>{isSaving ? 'Salvando...' : 'Salvar anúncio'}</span>
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
-
-      {/* ================= MODAL DEDICADO DE GERAÇÃO DE VÍDEO (ACIONADO PELO CARD SALVO) ================= */}
-      {videoModalAd && (
-        <div
-          onClick={() => !isGeneratingVideo && handleCloseVideoModal()}
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(0,0,0,0.75)',
-            backdropFilter: 'blur(4px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: '16px',
-            boxSizing: 'border-box',
-            zIndex: 2100,
-          }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="video-modal-title"
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              backgroundColor: '#1C1E22',
-              border: '1px solid #10B981',
-              borderRadius: '16px',
-              width: 'min(92vw, 560px)',
-              maxHeight: '90dvh',
-              display: 'flex',
-              flexDirection: 'column',
-              overflow: 'hidden',
-              boxShadow: '0 8px 32px rgba(0,0,0,0.65)',
-            }}
-          >
-            <div
-              style={{
-                flexShrink: 0,
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                padding: '16px 20px',
-                borderBottom: '1px solid #272C34',
-              }}
-            >
-              <div>
-                <h2 id="video-modal-title" style={{ margin: 0, fontSize: '18px', fontWeight: 600, color: '#D9DEE4' }}>
-                  🎬 Gerar Vídeo — {videoModalAd.title}
-                </h2>
-                <span style={{ fontSize: '12px', color: '#8A96A3' }}>
-                  Formato: {videoModalAd.format === '16:9' ? '16:9 (Horizontal)' : '9:16 (Stories / Reels)'}
-                </span>
-              </div>
-              <button
-                type="button"
-                aria-label="Fechar janela de vídeo"
-                onClick={handleCloseVideoModal}
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  color: '#8A96A3',
-                  fontSize: '20px',
-                  cursor: 'pointer',
-                  minWidth: '40px',
-                  minHeight: '40px',
-                }}
-              >
-                ✕
-              </button>
-            </div>
-
-            <div className="ads-studio-scroll-body" style={{ padding: '20px' }}>
-              {isGeneratingVideo && (
-                <div
-                  style={{
-                    padding: '20px 16px',
-                    backgroundColor: 'rgba(16, 185, 129, 0.08)',
-                    border: '1px solid #10B981',
-                    borderRadius: '10px',
-                    textAlign: 'center',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    alignItems: 'center',
-                    gap: '12px',
-                  }}
-                >
-                  <div style={{ fontSize: '14px', color: '#A7F3D0', fontWeight: 500 }}>
-                    ⏳ {videoProgressText || 'Renderizando vídeo com IA...'}
-                  </div>
-                  <p style={{ margin: 0, fontSize: '12px', color: '#8A96A3' }}>
-                    Isso pode levar até 1–2 minutos. Você pode cancelar a espera a qualquer momento.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={handleCancelVideoWait}
-                    style={{
-                      background: 'none',
-                      border: '1px solid rgba(253, 164, 175, 0.5)',
-                      color: '#FDA4AF',
-                      padding: '6px 14px',
-                      borderRadius: '6px',
-                      fontSize: '12.5px',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    Cancelar espera
-                  </button>
-                </div>
-              )}
-
-              {!isGeneratingVideo && videoErrorText && (
-                <div
-                  style={{
-                    padding: '14px 16px',
-                    backgroundColor: 'rgba(225, 29, 72, 0.1)',
-                    border: '1px solid #E11D48',
-                    borderRadius: '10px',
-                    color: '#FDA4AF',
-                    fontSize: '13.5px',
-                    lineHeight: 1.5,
-                  }}
-                >
-                  {videoErrorText}
-                </div>
-              )}
-
-              {formVideoPreview && (
-                <div
-                  style={{
-                    padding: '12px',
-                    backgroundColor: '#121417',
-                    border: '1px solid #2C4257',
-                    borderRadius: '10px',
-                  }}
-                >
-                  <video
-                    src={formVideoPreview}
-                    controls
-                    playsInline
-                    style={{ width: '100%', maxHeight: '360px', borderRadius: '8px', backgroundColor: '#000' }}
-                  />
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap', marginTop: '12px' }}>
-                    <span style={{ fontSize: '12.5px', color: '#10B981' }}>
-                      ✓ Vídeo MP4 pronto nesta sessão para download
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => void handleDownloadMedia(formVideoPreview, videoModalAd.title, 'mp4')}
-                      style={{
-                        backgroundColor: 'rgba(16, 185, 129, 0.16)',
-                        border: '1px solid #10B981',
-                        color: '#6EE7B7',
-                        padding: '8px 14px',
-                        borderRadius: '8px',
-                        fontSize: '13px',
-                        fontWeight: 600,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      ⬇ Baixar vídeo
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div
-              style={{
-                flexShrink: 0,
-                display: 'flex',
-                justifyContent: 'flex-end',
-                gap: '10px',
-                padding: '14px 20px',
-                borderTop: '1px solid #272C34',
-                backgroundColor: '#191B1F',
-              }}
-            >
-              {!isGeneratingVideo && (
-                <button
-                  type="button"
-                  onClick={() => void handleGenerateVideoForAd(videoModalAd)}
-                  style={{
-                    padding: '9px 16px',
-                    backgroundColor: 'rgba(16, 185, 129, 0.14)',
-                    border: '1px solid #10B981',
-                    color: '#6EE7B7',
-                    borderRadius: '8px',
-                    fontSize: '13.5px',
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                  }}
-                >
-                  🔄 Gerar novamente
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={handleCloseVideoModal}
-                style={{
-                  padding: '9px 18px',
-                  backgroundColor: 'transparent',
-                  border: '1px solid #272C34',
-                  color: '#D9DEE4',
-                  borderRadius: '8px',
-                  fontSize: '13.5px',
-                  cursor: 'pointer',
-                }}
-              >
-                Fechar
-              </button>
-            </div>
           </div>
         </div>
       )}
