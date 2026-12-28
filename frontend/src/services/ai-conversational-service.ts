@@ -4,7 +4,15 @@
 // Conformidade Estrita: 23 Regras de Segurança + 3 Regras de Isolamento Absoluto
 // ==============================================================================
 
-import { AppStorage, ScopeType, TAX_REGIME_OPTIONS, normalizeWorkspaceEnv } from './app-storage';
+import {
+  AppStorage,
+  CnpjTecnicoTier,
+  ScopeType,
+  TAX_REGIME_OPTIONS,
+  getCnpjTecnicoRateByProfession,
+  normalizeWorkspaceEnv,
+  resolveEffectiveProfileTaxRate,
+} from './app-storage';
 import { CloudSyncService } from './cloud-sync-service';
 import { applyAuthenticatedPlanState, getActiveRuntimePlan, getApiBaseUrl, isActiveOwner } from './user-plan-service';
 import { fetchWithAuthRetry, getCurrentFirebaseIdToken } from './firebase-client';
@@ -88,6 +96,11 @@ export interface WorkspaceContextSnapshot {
     taxRegimeLabel?: string;
     cnpjRegistered?: boolean;
     defaultTaxRatePct?: number;
+    profession?: string;
+    subniche?: string;
+    cnpjTecnicoTier?: CnpjTecnicoTier | null;
+    cnpjTecnicoSuggestedRatePct?: number | null;
+    cnpjTecnicoNote?: string | null;
     price?: number;
     cost?: number;
     commissionPct?: number;
@@ -311,10 +324,7 @@ export class AiConversationalService {
     const round2 = (n: number) => Math.round((Number.isFinite(n) ? n : 0) * 100) / 100;
     const rawFinSim = AppStorage.getFinancialSim(scope);
     const hasSimulated = rawFinSim.hasSimulated === 'true';
-    const defaultTaxRatePct =
-      typeof rawProfile.defaultTaxRate === 'number' && Number.isFinite(rawProfile.defaultTaxRate)
-        ? rawProfile.defaultTaxRate
-        : 0;
+    const defaultTaxRatePct = resolveEffectiveProfileTaxRate(rawProfile);
 
     let financeSnapshot: WorkspaceContextSnapshot['finance'];
     if (isCorporate) {
@@ -324,6 +334,22 @@ export class AiConversationalService {
         TAX_REGIME_OPTIONS.find((r) => r.id === activeTaxRegime)?.label || 'Sem CNPJ / Informal (0%)';
       const cnpjRegistered =
         hasCnpj && (rawProfile.companyCnpj || '').replace(/\D/g, '').length === 14;
+      const cnpjTecInfo =
+        activeTaxRegime === 'cnpj_tecnico'
+          ? getCnpjTecnicoRateByProfession(rawProfile.profession, rawProfile.segment)
+          : null;
+      const corpFiscalMeta = {
+        hasCnpj,
+        taxRegime: activeTaxRegime,
+        taxRegimeLabel,
+        cnpjRegistered,
+        defaultTaxRatePct,
+        profession: rawProfile.profession || '',
+        subniche: rawProfile.segment || '',
+        cnpjTecnicoTier: cnpjTecInfo ? cnpjTecInfo.tier : null,
+        cnpjTecnicoSuggestedRatePct: cnpjTecInfo ? cnpjTecInfo.ratePct : null,
+        cnpjTecnicoNote: cnpjTecInfo ? cnpjTecInfo.note : null,
+      };
 
       const hasSavedCorpSim =
         hasSimulated &&
@@ -359,11 +385,7 @@ export class AiConversationalService {
         financeSnapshot = {
           mode: 'corporate',
           hasSavedSimulation: true,
-          hasCnpj,
-          taxRegime: activeTaxRegime,
-          taxRegimeLabel,
-          cnpjRegistered,
-          defaultTaxRatePct,
+          ...corpFiscalMeta,
           price,
           cost,
           commissionPct,
@@ -380,11 +402,7 @@ export class AiConversationalService {
         financeSnapshot = {
           mode: 'corporate',
           hasSavedSimulation: false,
-          hasCnpj,
-          taxRegime: activeTaxRegime,
-          taxRegimeLabel,
-          cnpjRegistered,
-          defaultTaxRatePct,
+          ...corpFiscalMeta,
           note: 'Nenhuma simulação financeira salva ainda em Minha Empresa. Peça os valores ao usuário antes de calcular.',
         };
       }

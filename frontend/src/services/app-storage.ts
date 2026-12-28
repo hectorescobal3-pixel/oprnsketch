@@ -17,12 +17,81 @@ export function normalizeWorkspaceEnv(scope?: ScopeType): ActiveWorkspace {
 
 export const TAX_REGIME_OPTIONS = [
   { id: 'informal', label: 'Sem CNPJ / Informal (0%)', rate: 0 },
-  { id: 'cnpj_tecnico', label: 'CNPJ Técnico (0% por venda — DAS fixo / validar regra local)', rate: 0 },
+  { id: 'cnpj_tecnico', label: 'CNPJ Técnico / PFAE (CPF — alíquota por profissão, ref. 2027)', rate: 10.5 },
   { id: 'mei', label: 'MEI (0% por venda — DAS fixo)', rate: 0 },
   { id: 'simples', label: 'ME / LTDA • Simples Nacional (6%)', rate: 6 },
   { id: 'presumido', label: 'ME / LTDA • Lucro Presumido (13,33%)', rate: 13.33 },
   { id: 'real', label: 'Lucro Real (18,5%)', rate: 18.5 },
 ] as const;
+
+export type CnpjTecnicoTier = 'saude_60' | 'liberal_30' | 'geral_cheia';
+
+export interface CnpjTecnicoRateInfo {
+  ratePct: number;
+  tier: CnpjTecnicoTier;
+  reductionLabel: string;
+  note: string;
+}
+
+/**
+ * Estima a faixa nominal de referência (CBS/IBS — transição 2027) para CNPJ Técnico / PFAE
+ * com base na profissão e no subnicho cadastrados no perfil da empresa.
+ */
+export function getCnpjTecnicoRateByProfession(
+  profession?: string,
+  subniche?: string
+): CnpjTecnicoRateInfo {
+  const combined = `${profession || ''} ${subniche || ''}`
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+
+  if (
+    /(saude|medic|dentist|odonto|psicolog|fisioterap|nutricion|biomed|enferm|fonoaudi|terapia ocup|farmac|veterin|clinica med|clinica odonto|oftalmo|dermato|ortoped|pediatr|cardiolog)/.test(
+      combined
+    )
+  ) {
+    return {
+      ratePct: 4.2,
+      tier: 'saude_60',
+      reductionLabel: 'Saúde (redução 60%)',
+      note: 'Ref. 2027 (CBS/IBS): Saúde com redução de 60% (~4,2% nominal). Não é DAS fixo; IRPF/INSS seguem no CPF.',
+    };
+  }
+
+  if (
+    /(advog|juridic|direito|contab|contador|auditor|arquitet|engenh|educacao fisica|personal trainer|econom|administra|estatistic|corretor|perit|biolog|quimic|geolog|jornal|relacoes public)/.test(
+      combined
+    )
+  ) {
+    return {
+      ratePct: 7.35,
+      tier: 'liberal_30',
+      reductionLabel: 'Profissão liberal regulamentada (redução 30%)',
+      note: 'Ref. 2027 (CBS/IBS): Profissão liberal regulamentada com redução de 30% (~7,35% nominal). Não é DAS fixo; IRPF/INSS seguem no CPF.',
+    };
+  }
+
+  return {
+    ratePct: 10.5,
+    tier: 'geral_cheia',
+    reductionLabel: 'Serviços / autônomos em geral (alíquota cheia)',
+    note: 'Ref. 2027 (CBS/IBS): Serviços em geral (~10,5% nominal). Não é DAS fixo; IRPF/INSS seguem no CPF.',
+  };
+}
+
+export function resolveEffectiveProfileTaxRate(
+  profile: Pick<UserProfileData, 'taxRegime' | 'defaultTaxRate' | 'profession' | 'segment'>
+): number {
+  if (profile.taxRegime === 'cnpj_tecnico') {
+    return getCnpjTecnicoRateByProfession(profile.profession, profile.segment).ratePct;
+  }
+  if (typeof profile.defaultTaxRate === 'number' && Number.isFinite(profile.defaultTaxRate)) {
+    return profile.defaultTaxRate;
+  }
+  const found = TAX_REGIME_OPTIONS.find((r) => r.id === profile.taxRegime);
+  return found ? found.rate : 0;
+}
 
 export interface UserProfileData {
   ownerUid?: string;

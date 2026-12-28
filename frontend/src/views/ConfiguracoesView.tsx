@@ -1,6 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { WorkspaceContext } from '../components/HeaderNavigation';
-import { AppStorage, TAX_REGIME_OPTIONS, UserProfileData, normalizeWorkspaceEnv } from '../services/app-storage';
+import {
+  AppStorage,
+  TAX_REGIME_OPTIONS,
+  UserProfileData,
+  getCnpjTecnicoRateByProfession,
+  normalizeWorkspaceEnv,
+} from '../services/app-storage';
 import { CloudSyncService } from '../services/cloud-sync-service';
 import { sanitizeAndCompressImage } from '../security/file-security';
 import { validateCpfCnpj } from '../security/cpf-cnpj-validator';
@@ -335,6 +341,10 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
         ...(isCorporate
           ? {
               taxRegime: activeTaxRegime,
+              defaultTaxRate:
+                activeTaxRegime === 'cnpj_tecnico'
+                  ? getCnpjTecnicoRateByProfession(cleanProfession, cleanSegment).ratePct
+                  : profile.defaultTaxRate,
               companyCnpj: requiresCnpj ? formatCnpjMask(cleanCnpjDigits) : '',
             }
           : {
@@ -1035,10 +1045,14 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                         onChange={(e) => {
                           const selected = TAX_REGIME_OPTIONS.find((r) => r.id === e.target.value);
                           if (!selected) return;
+                          const resolvedRate =
+                            selected.id === 'cnpj_tecnico'
+                              ? getCnpjTecnicoRateByProfession(profile.profession, profile.segment).ratePct
+                              : selected.rate;
                           setProfile({
                             ...profile,
                             taxRegime: selected.id,
-                            defaultTaxRate: selected.rate,
+                            defaultTaxRate: resolvedRate,
                             ...(selected.id === 'informal' ? { companyCnpj: '' } : {}),
                           });
                         }}
@@ -1053,9 +1067,20 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                           </option>
                         ))}
                       </select>
-                      <div style={{ fontSize: '11.5px', color: mutedText, marginTop: '6px' }}>
-                        Essa alíquota ({typeof profile.defaultTaxRate === 'number' ? `${profile.defaultTaxRate}%` : '0%'}) já vem preenchida automaticamente na calculadora do Centro de Inteligência.
-                      </div>
+                      {profile.taxRegime === 'cnpj_tecnico' ? (() => {
+                        const cnpjTecInfo = getCnpjTecnicoRateByProfession(profile.profession, profile.segment);
+                        return (
+                          <div style={{ fontSize: '11.5px', color: '#93C5FD', marginTop: '6px', lineHeight: 1.45 }}>
+                            Referência 2027 para sua profissão ({cnpjTecInfo.reductionLabel}): ~
+                            {cnpjTecInfo.ratePct.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 2 })}%
+                            {' '}nominal (CBS/IBS) — editável na calculadora; IRPF/INSS seguem à parte no CPF.
+                          </div>
+                        );
+                      })() : (
+                        <div style={{ fontSize: '11.5px', color: mutedText, marginTop: '6px' }}>
+                          Essa alíquota ({typeof profile.defaultTaxRate === 'number' ? `${profile.defaultTaxRate.toLocaleString('pt-BR')}%` : '0%'}) já vem preenchida automaticamente na calculadora do Centro de Inteligência.
+                        </div>
+                      )}
 
                       {(profile.taxRegime || 'informal') !== 'informal' && (() => {
                         const rawDigits = (profile.companyCnpj || '').replace(/\D/g, '');

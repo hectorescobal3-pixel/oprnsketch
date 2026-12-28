@@ -1,7 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { WorkspaceContext } from '../components/HeaderNavigation';
 import { AiConversationalService } from '../services/ai-conversational-service';
-import { AppStorage, TAX_REGIME_OPTIONS } from '../services/app-storage';
+import {
+  AppStorage,
+  TAX_REGIME_OPTIONS,
+  getCnpjTecnicoRateByProfession,
+  resolveEffectiveProfileTaxRate,
+} from '../services/app-storage';
 import { fetchWithAuthRetry } from '../services/firebase-client';
 import { getActiveRuntimePlan, getApiBaseUrl, isActiveOwner } from '../services/user-plan-service';
 import { formatBRL } from '../utils/formatters';
@@ -99,7 +104,7 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
 
   const loadDefaultTaxFromProfile = () => {
     const profile = AppStorage.getProfile(context.type);
-    return typeof profile.defaultTaxRate === 'number' ? String(profile.defaultTaxRate) : '0';
+    return String(resolveEffectiveProfileTaxRate(profile));
   };
 
   const initialSim = AppStorage.getFinancialSim(context.type);
@@ -1158,9 +1163,17 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
                       </button>
                     )}
                   </div>
-                  {(activeProfile.taxRegime === 'cnpj_tecnico' || activeProfile.taxRegime === 'mei') && (
+                  {activeProfile.taxRegime === 'cnpj_tecnico' && (() => {
+                    const cnpjTecInfo = getCnpjTecnicoRateByProfession(activeProfile.profession, activeProfile.segment);
+                    return (
+                      <span style={{ fontSize: '11px', color: '#93C5FD', lineHeight: 1.4 }}>
+                        Estimativa nominal 2027 (CBS/IBS) para {cnpjTecInfo.reductionLabel} (~{formatPctBR(cnpjTecInfo.ratePct, cnpjTecInfo.ratePct % 1 === 0 ? 1 : 2)}) — ajuste manualmente se desejar. Não é DAS fixo; IRPF e INSS continuam no CPF.
+                      </span>
+                    );
+                  })()}
+                  {activeProfile.taxRegime === 'mei' && (
                     <span style={{ fontSize: '11px', color: '#93C5FD', lineHeight: 1.4 }}>
-                      Não incide % automático por venda (sujeito a guia fixa/regra específica do enquadramento). Campo liberado se quiser simular manualmente.
+                      MEI paga guia fixa mensal (DAS) — não incide % automático por venda.
                     </span>
                   )}
                 </div>
