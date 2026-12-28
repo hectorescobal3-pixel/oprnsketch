@@ -54,9 +54,11 @@ const CATEGORY_KEYWORDS: Record<AgencyCategory, string[]> = {
     'financa', 'financas', 'financeiro', 'financeira', 'fluxo de caixa', 'dre', 'lucro', 'margem',
     'imposto', 'impostos', 'tributo', 'fiscal', 'preco', 'precificacao', 'orcamento',
     'custo', 'custos', 'despesa', 'faturamento', 'investimento', 'roi', 'payback', 'contabil',
+    'avulso', 'avulsa', 'assinatura', 'recorrente', 'mensal', 'mensalidade', 'unico', 'auditoria', 'ancoragem',
   ],
   sales: [
     'clientes faltando', 'cliente faltando', 'reativar cliente', 'reativacao',
+    'cliente que quer', 'fazer ele aceitar', 'fazer ela aceitar', 'convencer',
     'venda', 'vendas', 'vender', 'proposta', 'funil', 'pipeline',
     'objecao', 'objecoes', 'fechamento', 'fechar', 'prospeccao', 'prospectar', 'abordagem',
     'follow-up', 'followup', 'whatsapp', 'cold', 'outbound', 'b2b',
@@ -411,6 +413,7 @@ export function selectAgentsForPrompt(
   }
 
   // 3. Pontuar todas as categorias para detectar ação única ou ação híbrida multiagente
+  const monetaryMatches = prompt.match(/(?:r\$\s*\d[\d.,]*|\b\d{1,6},\d{2}\b)/gi) || [];
   const categoryScores: Array<{ category: AgencyCategory; score: number }> = [];
   for (const cat of Object.keys(CATEGORY_KEYWORDS) as AgencyCategory[]) {
     let score = 0;
@@ -418,6 +421,9 @@ export function selectAgentsForPrompt(
       if (normPrompt.includes(kw)) {
         score += kw.includes(' ') ? 3 : 2;
       }
+    }
+    if (cat === 'finance' && monetaryMatches.length > 0) {
+      score += monetaryMatches.length >= 2 ? 4 : 3;
     }
     categoryScores.push({ category: cat, score });
   }
