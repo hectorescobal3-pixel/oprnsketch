@@ -674,6 +674,89 @@ export const ProspeccaoView: React.FC = () => {
     };
   })();
 
+  // URL precisa no Google Maps para cada empresa/lead da tabela (nome + nicho limpo + endereço útil + cidade, Estado por extenso)
+  const buildLeadGoogleMapsUrl = (lead: B2BLead): string | null => {
+    const matchedOpp = opportunities.find((o) => o.id === lead.id);
+    const companyName = String(lead.companyName || '').trim();
+    if (!companyName) return null;
+
+    const useProfileSubniche =
+      selectedProfession === 'Todas as Profissões' ||
+      (userProfession && selectedProfession.toLowerCase() === userProfession.toLowerCase());
+    let cleanTerm = getCleanSearchTerm(
+      selectedProfession,
+      useProfileSubniche ? userSpecialty : undefined
+    );
+    if (cleanTerm === 'empresas' && (matchedOpp?.profession || lead.segment)) {
+      cleanTerm = getCleanSearchTerm(matchedOpp?.profession || lead.segment || '');
+    }
+
+    const normName = companyName
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+    const normTerm = cleanTerm
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+    const termRoot = normTerm.split(/\s+/)[0]?.slice(0, 6) || '';
+    const nameAlreadyHasTerm =
+      !normTerm ||
+      normTerm === 'empresas' ||
+      normName.includes(normTerm) ||
+      (termRoot.length >= 5 && normName.includes(termRoot));
+
+    // Resolve cidade e nome completo do estado
+    const regionParts = String(lead.region || '')
+      .split(/\s*-\s*/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+    const city = (matchedOpp?.city || regionParts[0] || cityOrSearchInput || '').trim();
+    const rawUf = (matchedOpp?.state || regionParts[1] || (selectedState !== 'TODOS' ? selectedState : '')).trim().toUpperCase();
+    const stateEntry = STATES_LIST.find((s) => s.uf === rawUf);
+    const fullStateName = rawUf && rawUf !== 'TODOS' ? (stateEntry?.name || rawUf) : '';
+
+    // Extrai endereço útil (rua/bairro) sem duplicar cidade - UF
+    let usefulAddress = '';
+    const rawAddr = String(matchedOpp?.formattedAddress || '').trim();
+    if (rawAddr) {
+      const addrPieces = rawAddr
+        .split('•')
+        .map((p) => p.trim())
+        .filter((p) => {
+          if (!p) return false;
+          const pNorm = p.toLowerCase();
+          if (city && rawUf && pNorm === `${city.toLowerCase()} - ${rawUf.toLowerCase()}`) return false;
+          if (city && pNorm === city.toLowerCase()) return false;
+          return true;
+        });
+      const joinedAddr = addrPieces.join(', ').trim();
+      if (joinedAddr.length >= 4) {
+        usefulAddress = joinedAddr;
+      }
+    }
+
+    const locationLabel =
+      city && fullStateName
+        ? `${city}, ${fullStateName}`
+        : fullStateName
+        ? fullStateName
+        : city
+        ? `${city}, Brasil`
+        : 'Brasil';
+
+    const queryParts = [
+      companyName,
+      nameAlreadyHasTerm ? '' : cleanTerm,
+      usefulAddress,
+      locationLabel,
+    ].filter(Boolean);
+
+    return toSafeExternalHttpUrl(
+      `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(queryParts.join(' '))}`
+    );
+  };
+
   // Copiar frase para o clipboard
   const handleCopyPhrase = async (id: string, text: string) => {
     try {
@@ -2243,11 +2326,7 @@ export const ProspeccaoView: React.FC = () => {
                     <td style={{ padding: '14px 16px', textAlign: 'right' }}>
                       <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                         {(() => {
-                          const leadMapsUrl = toSafeExternalHttpUrl(
-                            `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
-                              `${lead.companyName} ${lead.region || ''}`.trim()
-                            )}`
-                          );
+                          const leadMapsUrl = buildLeadGoogleMapsUrl(lead);
                           return leadMapsUrl ? (
                             <a
                               href={leadMapsUrl}
