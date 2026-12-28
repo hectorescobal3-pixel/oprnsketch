@@ -2032,13 +2032,17 @@ Retorne APENAS um JSON válido com este formato exato:
         new Set(
           [
             process.env.GEMINI_IMAGE_MODEL?.trim(),
+            'gemini-3.1-flash-lite-image',
+            'gemini-3.1-flash-image',
             'gemini-2.5-flash-image',
-            'gemini-3.1-flash-image-preview',
           ].filter((m): m is string => Boolean(m))
         )
       );
 
       let lastStatus = 503;
+      let sawRateLimitOrQuota = false;
+      const attemptSummaries: string[] = [];
+
       for (const modelName of candidateModels) {
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 25000);
@@ -2063,17 +2067,38 @@ Retorne APENAS um JSON válido com este formato exato:
           });
           clearTimeout(timeout);
           lastStatus = response.status;
+          if (response.status === 429) {
+            sawRateLimitOrQuota = true;
+          }
 
           if (!response.ok) {
             const errTxt = await response.text().catch(() => '');
-            console.warn(
-              `[OPENsketch ImageGen] HTTP ${response.status} on ${modelName}: ${errTxt.slice(0, 220)}`
+            let providerStatus = '';
+            let providerMsg = '';
+            try {
+              const parsedErr = JSON.parse(errTxt) as {
+                error?: { status?: string; message?: string };
+              };
+              providerStatus = String(parsedErr?.error?.status || '');
+              providerMsg = String(parsedErr?.error?.message || '');
+            } catch {
+              providerMsg = errTxt;
+            }
+            const safeMsg = (providerMsg || errTxt || 'empty_error_body')
+              .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_KEY]')
+              .replace(/\s+/g, ' ')
+              .trim()
+              .slice(0, 260);
+            attemptSummaries.push(`${modelName}:HTTP_${response.status}${providerStatus ? `(${providerStatus})` : ''}`);
+            console.error(
+              `[OPENsketch ImageGen Error] status=${response.status} model=${modelName}${providerStatus ? ` providerStatus=${providerStatus}` : ''} message=${safeMsg}`
             );
             continue;
           }
 
           const data = (await response.json()) as {
             candidates?: Array<{
+              finishReason?: string;
               content?: {
                 parts?: Array<{
                   inlineData?: { mimeType?: string; data?: string };
@@ -2081,7 +2106,8 @@ Retorne APENAS um JSON válido com este formato exato:
               };
             }>;
           };
-          const parts = data?.candidates?.[0]?.content?.parts || [];
+          const firstCandidate = data?.candidates?.[0];
+          const parts = firstCandidate?.content?.parts || [];
           const imagePart = parts.find(
             (p) => p?.inlineData?.data && /^image\/(png|jpeg|webp)$/i.test(p.inlineData.mimeType || '')
           );
@@ -2095,17 +2121,36 @@ Retorne APENAS um JSON válido com este formato exato:
               quota: quotaCheck,
             });
           }
+
+          const finishReason = String(firstCandidate?.finishReason || 'UNKNOWN');
+          attemptSummaries.push(`${modelName}:NO_IMAGE(${finishReason})`);
+          console.error(
+            `[OPENsketch ImageGen Error] status=200 model=${modelName} reason=NO_IMAGE_PART finishReason=${finishReason}`
+          );
         } catch (err: unknown) {
           clearTimeout(timeout);
+          const errMsg =
+            err instanceof Error
+              ? `${err.name}: ${err.message}`
+              : 'Unknown network/abort error';
+          attemptSummaries.push(`${modelName}:EXCEPTION`);
+          console.error(
+            `[OPENsketch ImageGen Error] status=EXCEPTION model=${modelName} message=${errMsg
+              .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_KEY]')
+              .slice(0, 200)}`
+          );
           logNonFatalError(`Server.generateAdImage.${modelName}`, err);
         }
       }
 
+      console.error(
+        `[OPENsketch ImageGen Error] All models failed | attempts=[${attemptSummaries.join(', ')}] | lastStatus=${lastStatus}`
+      );
       await aiQuotaGuard.refundDailyAdImageQuota(context.userId, isOwner);
-      return reply.status(lastStatus === 429 ? 429 : 503).send({
+      return reply.status(sawRateLimitOrQuota || lastStatus === 429 ? 429 : 503).send({
         error: 'IMAGE_GENERATION_UNAVAILABLE',
         message:
-          lastStatus === 429
+          sawRateLimitOrQuota || lastStatus === 429
             ? 'O provedor de geração de imagens está temporariamente ocupado. Tente novamente em instantes (sua cota não foi descontada).'
             : 'O modelo de geração de arte não está disponível neste ambiente no momento (sua cota não foi descontada). Você pode anexar uma foto do computador normalmente.',
       });
