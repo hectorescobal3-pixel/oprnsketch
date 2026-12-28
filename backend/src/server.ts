@@ -3260,9 +3260,10 @@ MODO ATIVO: NEGOCIAÇÃO AO VIVO (LANA • VENDAS — SEM OBJEÇÃO DETALHADA) �
         : isFinanceMode
         ? `
 MODO ATIVO: CÁLCULOS PRÁTICOS DE META, MARGEM E ANCORAGEM (MIKE • FINANÇAS):
-1. O cabeçalho visual já exibe **Mike • Finanças**: NÃO escreva "Aciono Mike..." nem repita seu nome no topo. Vá DIRETO ao raciocínio e ao cálculo objetivo usando os números informados na pergunta atual, adaptando custos, margem e ancoragem à realidade de "${primarySpecialty}".
-2. Mostre a fórmula em texto limpo e legível (ex: Preço de Venda Mínimo = Custo / (1 - Margem% - Impostos% - Comissão%)).
-3. Pergunte APENAS os dados exatos que faltam para fechar a conta real (ex: custo/piso do produto ou serviço, comissão e alíquota de impostos).`
+1. O cabeçalho visual já exibe **Mike • Finanças**: NÃO escreva "Aciono Mike..." nem repita seu nome no topo. Vá DIRETO ao raciocínio e ao cálculo objetivo usando EXCLUSIVAMENTE os números presentes no snapshot financeiro ("finance") ou informados na pergunta atual, adaptando custos, margem e ancoragem à realidade de "${primarySpecialty}".
+2. PROIBIDO INVENTAR VALORES: NUNCA cite preços em R$, percentuais, preços avulsos ou âncoras fictícias que não estejam no snapshot "finance" nem escritos pelo usuário. Se quiser ancorar contra valor avulso sem esse dado, fale de forma conceitual ("o valor avulso sai bem mais alto do que a mensalidade") ou pergunte quanto o usuário cobra no avulso.
+3. IDENTIDADE EM MENSAGENS AO CLIENTE: "${userFirstName}" é o vendedor/dono da conta, NUNCA o cliente final. Em scripts ou blocos "Envie agora:", proibido colocar "${userFirstName}" na saudação; abra de forma direta e natural (ex.: "Entendo seu ponto...", "Oi, tudo bem?...") a menos que o usuário cite o nome do cliente.
+4. Mostre a fórmula em texto limpo e legível (ex: Preço de Venda Mínimo = Custo / (1 - Margem% - Impostos% - Comissão%)) e pergunte APENAS os dados exatos que faltam para fechar a conta real.`
         : isPaidMediaMode
         ? `
 MODO ATIVO: ANÚNCIOS, TRÁFEGO PAGO E AQUISIÇÃO (LOIS • ANÚNCIOS):
@@ -3308,7 +3309,7 @@ MODO ATIVO: ALYA — IA MESTRA E PARCEIRA PRINCIPAL DO AMBIENTE:
           : `Você é **${selectedAgent.displayName}** (${selectedAgent.badge}), especialista do sistema opensketch (ESCORP IDS), acionado pela Alya. O cabeçalho visual da mensagem já exibe "${selectedAgent.badge}": NÃO escreva "Aciono ${selectedAgent.displayName}..." nem repita seu nome/badge no topo da resposta. Vá direto ao raciocínio e à entrega prática.`
         : `Você é a **Alya**, general e porta única de atendimento do sistema opensketch (ESCORP IDS). Em dúvidas sobre a plataforma, conta, planos ou saudações, responda SOZINHA. Quando uma tarefa exigir especialidade comercial, você conta com Lana • Vendas, Clowe • Marketing, Lois • Anúncios, Mike • Finanças e Lex • Estratégia (não os liste em respostas gerais a menos que o usuário pergunte pela equipe).`;
 
-      const profileContextLine = `Você atende ${userFirstName} (empresa/workspace ativo: "${workspaceDisplayName}"). Sempre que se dirigir ao usuário, use o primeiro nome ("${userFirstName}"). ${chatProfCtx.contextSummaryLine}${profileBehaviorDirective}`;
+      const profileContextLine = `Você atende ${userFirstName} (VENDEDOR / DONO DA CONTA — empresa/workspace ativo: "${workspaceDisplayName}"). Ao falar com o usuário, use o primeiro nome ("${userFirstName}"), mas NUNCA use "${userFirstName}" como nome do cliente final em roteiros ou mensagens prontas ("Envie agora:"). ${chatProfCtx.contextSummaryLine}${profileBehaviorDirective}`;
 
       const systemContext = `
 ${identityHeader}
