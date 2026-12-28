@@ -50,8 +50,10 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
 
   // Pop-up Dedicado de Mídia Efêmera (acionado ao clicar no card salvo)
   const [mediaStudioAd, setMediaStudioAd] = useState<AdItem | null>(null);
+  const [modalMediaMode, setModalMediaMode] = useState<'image' | 'video'>('image');
   const [mediaStudioStage, setMediaStudioStage] = useState<'choose' | 'result'>('choose');
   const [resultMediaType, setResultMediaType] = useState<'image' | 'video'>('image');
+  const [isGeneratingImage, setIsGeneratingImage] = useState(false);
   const [formImagePreview, setFormImagePreview] = useState<string | null>(null);
   const [composedArtVariants, setComposedArtVariants] = useState<ComposedAdArtResult | null>(null);
   const [artOverlayMode, setArtOverlayMode] = useState<'with_text' | 'bg_only'>('with_text');
@@ -153,8 +155,10 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
 
   const handleOpenMediaStudio = (ad: AdItem) => {
     setMediaStudioAd(ad);
+    setModalMediaMode('image');
     setMediaStudioStage('choose');
     setResultMediaType('image');
+    setIsGeneratingImage(false);
     setFormImagePreview(null);
     setComposedArtVariants(null);
     setArtOverlayMode('with_text');
@@ -165,6 +169,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
   };
 
   const handleCloseMediaStudio = () => {
+    setIsGeneratingImage(false);
     setFormImagePreview(null);
     setComposedArtVariants(null);
     setArtOverlayMode('with_text');
@@ -349,6 +354,90 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
       if (e.target) e.target.value = '';
     } finally {
       setIsCompressingImage(false);
+    }
+  };
+
+  const handleGenerateImageWithAi = async () => {
+    if (!mediaStudioAd || isGeneratingImage || isCompressingImage) return;
+    const adCaption = mediaStudioAd.caption || '';
+    const adCta = mediaStudioAd.scriptScenes?.cta || '';
+    const adVisual =
+      mediaStudioAd.visualDirection ||
+      [adCaption, adCta].filter(Boolean).join(' — ').slice(0, 600);
+    const refSource = composedArtVariants?.bgOnlyDataUrl || formImagePreview;
+    const refPayload =
+      refSource && refSource.startsWith('data:image/')
+        ? { referenceImageBase64: refSource }
+        : {};
+
+    setIsGeneratingImage(true);
+    try {
+      const apiBase = getApiBaseUrl();
+      const response = await fetchWithAuthRetry(`${apiBase}/api/ads/generate-image`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Workspace-Context': scope === 'CORPORATE' ? 'corporate' : 'personal',
+        },
+        body: JSON.stringify({
+          visualDirection: adVisual || undefined,
+          title: mediaStudioAd.title || undefined,
+          caption: adCaption || undefined,
+          profession: profile.profession || undefined,
+          segment: profile.segment || undefined,
+          format: mediaStudioAd.format,
+          ...refPayload,
+        }),
+      });
+
+      const data = (await response.json().catch(() => ({}))) as {
+        imageDataUrl?: string;
+        message?: string;
+        error?: string;
+      };
+
+      if (!response.ok || !data.imageDataUrl) {
+        throw new Error(
+          data.message ||
+            (response.status === 403
+              ? 'A geração de arte com IA está disponível nos planos Essencial e Vitalício.'
+              : 'Não foi possível gerar a arte agora. Você pode escolher uma foto ou copiar o prompt.')
+        );
+      }
+
+      let finalWithText = data.imageDataUrl;
+      let finalBgOnly = data.imageDataUrl;
+      try {
+        const composed = await composeAdArtVariants({
+          baseImageDataUrl: data.imageDataUrl,
+          format: mediaStudioAd.format,
+          title: mediaStudioAd.title,
+          caption: adCaption,
+          cta: adCta,
+        });
+        finalWithText = composed.withTextDataUrl;
+        finalBgOnly = composed.bgOnlyDataUrl;
+      } catch {
+        // fallback seguro caso o navegador falhe ao montar o canvas
+      }
+
+      setComposedArtVariants({
+        withTextDataUrl: finalWithText,
+        bgOnlyDataUrl: finalBgOnly,
+      });
+      setArtOverlayMode('with_text');
+      setFormImagePreview(finalWithText);
+      setResultMediaType('image');
+      setMediaStudioStage('result');
+      notifySuccess('🎨 Arte gerada! Alterne "Com texto" / "Só fundo" ou clique em Download.');
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Não foi possível gerar a arte com IA neste momento.';
+      notifyError(msg, 5000);
+    } finally {
+      setIsGeneratingImage(false);
     }
   };
 
@@ -716,7 +805,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
                   </div>
                 )}
                 <div style={{ marginTop: '12px', fontSize: '12px', color: '#93C5FD', fontWeight: 500 }}>
-                  ✨ Clique no card para prompts e arte
+                  ✨ Clique no card para gerar imagem ou vídeo
                 </div>
               </div>
 
@@ -1069,7 +1158,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
       {/* ================= MODAL 2: POP-UP DEDICADO DE MÍDIA EFÊMERA (2 ESTADOS: ESCOLHA -> RESULTADO) ================= */}
       {mediaStudioAd && (
         <div
-          onClick={() => !isCompressingImage && handleCloseMediaStudio()}
+          onClick={() => !isCompressingImage && !isGeneratingImage && handleCloseMediaStudio()}
           style={{
             position: 'fixed',
             inset: 0,
@@ -1093,7 +1182,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
               backgroundColor: '#1C1E22',
               border: '1px solid #3D5A73',
               borderRadius: '16px',
-              maxWidth: '660px',
+              maxWidth: '880px',
               boxShadow: '0 8px 32px rgba(0,0,0,0.65)',
             }}
           >
@@ -1112,8 +1201,8 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
                 <div>
                   <h2 id="media-studio-title" style={{ margin: 0, fontSize: '19px', fontWeight: 600, color: '#F1F5F9' }}>
                     {mediaStudioStage === 'result'
-                      ? '🖼️ Arte pronta para download'
-                      : '✨ Prompts e Arte do Anúncio'}
+                      ? '🖼️ Imagem pronta para download'
+                      : '✨ Gerar imagem / vídeo'}
                   </h2>
                   <p style={{ margin: '4px 0 0 0', fontSize: '13px', color: '#9AA6B2' }}>
                     {mediaStudioAd.title} • {mediaStudioAd.format === '16:9' ? '16:9 (Vídeo)' : mediaStudioAd.format === '1:1' ? '1:1 (Feed)' : '9:16 (Stories/Reels)'}
@@ -1140,13 +1229,76 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
                   ✕
                 </button>
               </div>
+
+              {/* Abas originais: Imagem | Vídeo */}
+              {mediaStudioStage === 'choose' && (
+                <div
+                  role="tablist"
+                  aria-label="Tipo de mídia"
+                  style={{
+                    display: 'inline-grid',
+                    gridTemplateColumns: '1fr 1fr',
+                    gap: '6px',
+                    padding: '4px',
+                    backgroundColor: '#121417',
+                    border: '1px solid #272C34',
+                    borderRadius: '10px',
+                    width: 'min(100%, 280px)',
+                  }}
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={modalMediaMode === 'image'}
+                    onClick={() => {
+                      setModalMediaMode('image');
+                      setShowFullPrompts(false);
+                    }}
+                    style={{
+                      padding: '8px 14px',
+                      borderRadius: '7px',
+                      border: modalMediaMode === 'image' ? '1px solid #60A5FA' : '1px solid transparent',
+                      backgroundColor: modalMediaMode === 'image' ? '#2563EB' : 'transparent',
+                      color: modalMediaMode === 'image' ? '#FFFFFF' : '#CBD5E1',
+                      fontSize: '13.5px',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      transition: 'all 0.15s ease',
+                    }}
+                  >
+                    🖼️ Imagem
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={modalMediaMode === 'video'}
+                    onClick={() => {
+                      setModalMediaMode('video');
+                      setShowFullPrompts(false);
+                    }}
+                    style={{
+                      padding: '8px 14px',
+                      borderRadius: '7px',
+                      border: modalMediaMode === 'video' ? '1px solid #34D399' : '1px solid transparent',
+                      backgroundColor: modalMediaMode === 'video' ? '#059669' : 'transparent',
+                      color: modalMediaMode === 'video' ? '#FFFFFF' : '#CBD5E1',
+                      fontSize: '13.5px',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      transition: 'all 0.15s ease',
+                    }}
+                  >
+                    🎬 Vídeo
+                  </button>
+                </div>
+              )}
             </div>
 
-            {/* Miolo rolável em coluna única centralizada */}
+            {/* Miolo rolável em 2 colunas no desktop e 1 no mobile */}
             <div className="ads-studio-scroll-body" style={{ padding: '20px 24px' }}>
               {mediaStudioStage === 'choose' ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                  {/* Bloco compacto: IDEIA SALVA */}
+                <div className="ads-studio-columns">
+                  {/* COLUNA ESQUERDA: IDEIA SALVA */}
                   <div
                     style={{
                       backgroundColor: '#121417',
@@ -1190,6 +1342,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
                     )}
                   </div>
 
+                  {/* COLUNA DIREITA: Ações da aba ativa (Imagem ou Vídeo) */}
                   {(() => {
                     const readyImgPrompt = buildReadyImagePrompt({
                       title: mediaStudioAd.title,
@@ -1206,93 +1359,125 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
                       specialty: currentProfession,
                     });
 
-                    return (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                        {/* Legenda discreta de uma linha */}
-                        <p style={{ margin: 0, fontSize: '12.5px', color: '#9AA6B2' }}>
-                          Copie um prompt para gerar fora ou suba uma foto para montar a arte.
-                        </p>
-
-                        {/* Faixa limpa de botões lado a lado */}
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px' }}>
-                          <button
-                            type="button"
-                            onClick={() => void handleCopyReadyPrompt('image', readyImgPrompt)}
-                            style={{
-                              flex: '1 1 175px',
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              gap: '7px',
-                              padding: '11px 12px',
-                              borderRadius: '8px',
-                              border: copiedPromptKind === 'image' ? '1px solid #10B981' : '1px solid #334155',
-                              backgroundColor: copiedPromptKind === 'image' ? 'rgba(16, 185, 129, 0.16)' : '#121417',
-                              color: copiedPromptKind === 'image' ? '#A7F3D0' : '#E2E8F0',
-                              fontSize: '13px',
-                              fontWeight: 600,
-                              cursor: 'pointer',
-                            }}
-                          >
-                            <span>{copiedPromptKind === 'image' ? '✓' : '🖼️'}</span>
-                            <span>{copiedPromptKind === 'image' ? 'Prompt copiado!' : 'Copiar prompt de imagem'}</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => void handleCopyReadyPrompt('video', readyVidPrompt)}
-                            style={{
-                              flex: '1 1 175px',
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              gap: '7px',
-                              padding: '11px 12px',
-                              borderRadius: '8px',
-                              border: copiedPromptKind === 'video' ? '1px solid #10B981' : '1px solid #334155',
-                              backgroundColor: copiedPromptKind === 'video' ? 'rgba(16, 185, 129, 0.16)' : '#121417',
-                              color: copiedPromptKind === 'video' ? '#A7F3D0' : '#E2E8F0',
-                              fontSize: '13px',
-                              fontWeight: 600,
-                              cursor: 'pointer',
-                            }}
-                          >
-                            <span>{copiedPromptKind === 'video' ? '✓' : '🎬'}</span>
-                            <span>{copiedPromptKind === 'video' ? 'Prompt copiado!' : 'Copiar prompt de vídeo'}</span>
-                          </button>
-
+                    return modalMediaMode === 'image' ? (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                        <label style={{ ...simpleLabelStyle, marginBottom: 0 }}>Gerar ou escolher imagem</label>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                           <label
                             style={{
-                              flex: '1 1 150px',
                               display: 'flex',
                               alignItems: 'center',
                               justifyContent: 'center',
-                              gap: '7px',
-                              padding: '11px 14px',
-                              backgroundColor: '#2563EB',
+                              gap: '8px',
+                              padding: '13px 10px',
+                              backgroundColor: '#161B22',
+                              border: '1px dashed #4B6B88',
+                              borderRadius: '8px',
+                              color: '#F1F5F9',
+                              fontSize: '13.5px',
+                              fontWeight: 600,
+                              cursor: isCompressingImage || isGeneratingImage ? 'wait' : 'pointer',
+                              opacity: isCompressingImage || isGeneratingImage ? 0.75 : 1,
+                            }}
+                          >
+                            <span>📷</span>
+                            <span>
+                              {isCompressingImage
+                                ? 'Montando...'
+                                : formImagePreview
+                                ? 'Trocar foto'
+                                : 'Escolher foto'}
+                            </span>
+                            <input
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp"
+                              style={{ display: 'none' }}
+                              disabled={isCompressingImage || isGeneratingImage}
+                              onChange={handleImageUpload}
+                            />
+                          </label>
+
+                          <button
+                            type="button"
+                            disabled={isGeneratingImage || isCompressingImage}
+                            onClick={() => void handleGenerateImageWithAi()}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: '8px',
+                              padding: '13px 10px',
+                              backgroundColor: isGeneratingImage ? '#1E3A8A' : '#2563EB',
                               border: '1px solid #60A5FA',
                               borderRadius: '8px',
                               color: '#FFFFFF',
                               fontSize: '13.5px',
                               fontWeight: 600,
-                              cursor: isCompressingImage ? 'wait' : 'pointer',
-                              opacity: isCompressingImage ? 0.75 : 1,
+                              cursor: isGeneratingImage || isCompressingImage ? 'wait' : 'pointer',
+                              opacity: isGeneratingImage || isCompressingImage ? 0.85 : 1,
                             }}
                           >
-                            <span>📷</span>
-                            <span>{isCompressingImage ? 'Montando...' : 'Escolher foto'}</span>
-                            <input
-                              type="file"
-                              accept="image/jpeg,image/png,image/webp"
-                              style={{ display: 'none' }}
-                              disabled={isCompressingImage}
-                              onChange={handleImageUpload}
-                            />
-                          </label>
+                            <span>{isGeneratingImage ? '⏳' : '🎨'}</span>
+                            <span>{isGeneratingImage ? 'Gerando arte...' : 'Gerar arte com IA'}</span>
+                          </button>
                         </div>
 
-                        {/* Accordion discreto recolhido por padrão */}
-                        <div style={{ marginTop: '2px' }}>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyReadyPrompt('image', readyImgPrompt)}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: '8px',
+                            padding: '10px 14px',
+                            backgroundColor: copiedPromptKind === 'image' ? '#065F46' : '#141922',
+                            border: copiedPromptKind === 'image' ? '1px solid #34D399' : '1px solid #3B5570',
+                            borderRadius: '8px',
+                            color: copiedPromptKind === 'image' ? '#ECFDF5' : '#E2E8F0',
+                            fontSize: '13px',
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <span>{copiedPromptKind === 'image' ? '✓' : '📋'}</span>
+                          <span>{copiedPromptKind === 'image' ? 'Prompt copiado!' : 'Copiar prompt'}</span>
+                        </button>
+
+                        <p style={{ margin: '2px 0 0 0', fontSize: '12.5px', lineHeight: 1.45, color: '#9AA6B2' }}>
+                          Baixe logo após gerar — a mídia não fica salva.
+                        </p>
+                      </div>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                        <label style={{ ...simpleLabelStyle, marginBottom: 0 }}>Prompt pronto para Vídeo</label>
+                        <p style={{ margin: 0, fontSize: '13px', lineHeight: 1.5, color: '#CBD5E1' }}>
+                          Copie o prompt pronto com título, descrição, formato e chamada para ação deste anúncio para gerar seu vídeo na IA que preferir.
+                        </p>
+
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyReadyPrompt('video', readyVidPrompt)}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: '8px',
+                            padding: '13px 16px',
+                            backgroundColor: copiedPromptKind === 'video' ? '#047857' : '#059669',
+                            border: '1px solid #34D399',
+                            borderRadius: '8px',
+                            color: '#FFFFFF',
+                            fontSize: '14px',
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <span>{copiedPromptKind === 'video' ? '✓' : '📋'}</span>
+                          <span>{copiedPromptKind === 'video' ? 'Prompt copiado!' : 'Copiar prompt'}</span>
+                        </button>
+
+                        <div>
                           <button
                             type="button"
                             onClick={() => setShowFullPrompts((prev) => !prev)}
@@ -1300,47 +1485,30 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
                               background: 'none',
                               border: 'none',
                               padding: '4px 0',
-                              color: '#93C5FD',
+                              color: '#6EE7B7',
                               fontSize: '12.5px',
                               fontWeight: 500,
                               cursor: 'pointer',
                             }}
                           >
-                            {showFullPrompts ? '▾ Ocultar prompts completos' : '▸ Ver prompts completos'}
+                            {showFullPrompts ? '▾ Ocultar prompt completo' : '▸ Ver prompt completo'}
                           </button>
 
                           {showFullPrompts && (
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '8px' }}>
-                              <div
-                                style={{
-                                  backgroundColor: '#121417',
-                                  border: '1px solid #272C34',
-                                  borderRadius: '8px',
-                                  padding: '10px 12px',
-                                }}
-                              >
-                                <div style={{ fontSize: '11.5px', fontWeight: 700, color: '#93C5FD', marginBottom: '5px' }}>
-                                  Prompt de Imagem
-                                </div>
-                                <div style={{ fontSize: '12.5px', lineHeight: 1.5, color: '#CBD5E1', userSelect: 'all' }}>
-                                  {readyImgPrompt}
-                                </div>
-                              </div>
-                              <div
-                                style={{
-                                  backgroundColor: '#121417',
-                                  border: '1px solid #272C34',
-                                  borderRadius: '8px',
-                                  padding: '10px 12px',
-                                }}
-                              >
-                                <div style={{ fontSize: '11.5px', fontWeight: 700, color: '#6EE7B7', marginBottom: '5px' }}>
-                                  Prompt de Vídeo
-                                </div>
-                                <div style={{ fontSize: '12.5px', lineHeight: 1.5, color: '#CBD5E1', userSelect: 'all' }}>
-                                  {readyVidPrompt}
-                                </div>
-                              </div>
+                            <div
+                              style={{
+                                marginTop: '8px',
+                                backgroundColor: '#121417',
+                                border: '1px solid #272C34',
+                                borderRadius: '8px',
+                                padding: '10px 12px',
+                                fontSize: '12.5px',
+                                lineHeight: 1.5,
+                                color: '#CBD5E1',
+                                userSelect: 'all',
+                              }}
+                            >
+                              {readyVidPrompt}
                             </div>
                           )}
                         </div>
@@ -1349,8 +1517,8 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
                   })()}
                 </div>
               ) : (
-                /* ESTADO 2 — RESULTADO PRONTO EM COLUNA ÚNICA */
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                /* ESTADO 2 — RESULTADO PRONTO */
+                <div className="ads-studio-columns">
                   <div
                     style={{
                       backgroundColor: '#0B0D10',
