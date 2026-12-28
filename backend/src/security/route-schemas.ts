@@ -331,12 +331,21 @@ export const teamLinkGenerateBodySchema = {
   },
 } as const;
 
+export const teamLinkLookupBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['code'],
+  properties: {
+    code: { type: 'string', minLength: 4, maxLength: 32 },
+  },
+} as const;
+
 export const teamLinkRedeemBodySchema = {
   type: 'object',
   additionalProperties: false,
-  required: ['companyUsername', 'code'],
+  required: ['code'],
   properties: {
-    companyUsername: { type: 'string', minLength: 1, maxLength: 60 },
+    companyUsername: { type: 'string', maxLength: 60 },
     code: { type: 'string', minLength: 4, maxLength: 32 },
   },
 } as const;

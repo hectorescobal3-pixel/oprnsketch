@@ -67,6 +67,7 @@ import {
   activationStatusQuerySchema,
   completeActivationBodySchema,
   teamLinkGenerateBodySchema,
+  teamLinkLookupBodySchema,
   teamLinkRedeemBodySchema,
   clientSensitiveFieldsBodySchema,
 } from './security/route-schemas';
@@ -1177,7 +1178,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
     const code = `ESC-${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
     const ttlSeconds = 90;
     const expiresAt = Date.now() + ttlSeconds * 1000;
-    const keyHash = hashTokenSha256(`${normalizedUsername}:${code}`);
+    const keyHash = hashTokenSha256(`team_code:${code}`);
     const payload = {
       companyUid: user.userId,
       companyUsername: `@${normalizedUsername}`,
@@ -1371,6 +1372,88 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
     return nextCount;
   };
 
+  app.post('/api/team/link-code/lookup', { schema: { body: teamLinkLookupBodySchema }, preHandler: [requireAuth] }, async (req, reply) => {
+    const user = (req as AuthenticatedFastifyRequest).userSession!;
+    const subnet = normalizeIpToSubnet(req.ip || 'anon');
+    const allowed = await enforceRateLimit('team_link_lookup', `${user.userId}:${subnet}`, 15, 60, reply);
+    if (!allowed) {
+      return reply.status(429).send({ ok: false, error: 'RATE_LIMIT_EXCEEDED', message: 'Muitas consultas. Aguarde um minuto.' });
+    }
+
+    const body = (req.body as { code?: string }) || {};
+    const normalizedCode = String(body.code || '').trim().toUpperCase();
+    if (!/^ESC-[A-F0-9]{12}$/.test(normalizedCode)) {
+      return reply.status(404).send({ ok: false, message: 'Código inválido ou expirado.' });
+    }
+
+    const keyHash = hashTokenSha256(`team_code:${normalizedCode}`);
+    let found: { companyUid: string; companyUsername: string; companyName: string; expiresAt: number } | null = null;
+
+    if (redis.status === 'ready' && typeof redis.get === 'function') {
+      try {
+        const raw = await redis.get(`team_link:${keyHash}`);
+        if (raw) {
+          found = JSON.parse(raw) as typeof found;
+        }
+      } catch (err: unknown) {
+        logNonFatalError('Server.teamLinkLookup.redis', err);
+      }
+    }
+
+    if (!found) {
+      const projectId = getFirestoreProjectId();
+      if (projectId) {
+        try {
+          const client = await firestoreAuth.getClient();
+          const token = (await client.getAccessToken())?.token;
+          if (token) {
+            const url = `${getFirestoreDocumentsBaseUrl(projectId)}/team_link_codes/${encodeURIComponent(keyHash)}`;
+            const res = await fetchWithTimeout(url, { headers: { Authorization: `Bearer ${token}` } }, 5000);
+            if (res.ok) {
+              const doc = (await res.json()) as {
+                fields?: {
+                  companyUid?: { stringValue?: string };
+                  companyUsername?: { stringValue?: string };
+                  companyName?: { stringValue?: string };
+                  expiresAtMs?: { integerValue?: string | number };
+                };
+              };
+              const f = doc?.fields;
+              if (f?.companyUid?.stringValue) {
+                found = {
+                  companyUid: String(f.companyUid.stringValue),
+                  companyUsername: String(f.companyUsername?.stringValue || ''),
+                  companyName: String(f.companyName?.stringValue || 'Minha Empresa'),
+                  expiresAt: Number(f.expiresAtMs?.integerValue || 0),
+                };
+              }
+            }
+          }
+        } catch (err: unknown) {
+          logNonFatalError('Server.teamLinkLookup.firestore', err);
+        }
+      }
+    }
+
+    if (!found && teamLinkMemoryStore.has(keyHash)) {
+      found = teamLinkMemoryStore.get(keyHash)!;
+    }
+
+    if (!found || found.expiresAt <= Date.now() || !found.companyUsername) {
+      return reply.status(404).send({
+        ok: false,
+        message: 'Código inválido ou expirado.',
+      });
+    }
+
+    return reply.send({
+      ok: true,
+      companyUsername: found.companyUsername,
+      companyName: found.companyName,
+      expiresAt: found.expiresAt,
+    });
+  });
+
   app.post('/api/team/link-account', { schema: { body: teamLinkRedeemBodySchema }, preHandler: [requireAuth] }, async (req, reply) => {
     const user = (req as AuthenticatedFastifyRequest).userSession!;
     const subnet = normalizeIpToSubnet(req.ip || 'anon');
@@ -1386,14 +1469,14 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
       .replace(/^@+/, '')
       .replace(/[^a-z0-9._-]/g, '');
     const normalizedCode = String(body.code || '').trim().toUpperCase();
-    if (!normalizedUsername || !normalizedCode) {
+    if (!normalizedCode) {
       return reply.status(400).send({
         ok: false,
-        message: 'Informe o @ da empresa e o código temporário.',
+        message: 'Informe o código temporário da empresa.',
       });
     }
 
-    const keyHash = hashTokenSha256(`${normalizedUsername}:${normalizedCode}`);
+    const keyHash = hashTokenSha256(`team_code:${normalizedCode}`);
     let matched: { companyUid: string; companyUsername: string; companyName: string; expiresAt: number } | null = null;
 
     if (redis.status === 'ready') {
@@ -1469,10 +1552,18 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
       teamLinkMemoryStore.delete(keyHash);
     }
 
-    if (!matched || matched.expiresAt <= Date.now()) {
-      const failCount = await incrementTeamCodeFailCounter(normalizedUsername);
+    const handleMismatch =
+      Boolean(normalizedUsername) &&
+      Boolean(matched) &&
+      matched!.companyUsername.replace(/^@+/, '').toLowerCase() !== normalizedUsername;
+
+    if (!matched || matched.expiresAt <= Date.now() || handleMismatch) {
+      const failBucket = normalizedUsername || `user:${user.userId}`;
+      const failCount = await incrementTeamCodeFailCounter(failBucket);
       if (failCount >= MAX_TEAM_CODE_FAILED_ATTEMPTS) {
-        await invalidateActiveTeamCodeForCompany(normalizedUsername);
+        if (normalizedUsername) {
+          await invalidateActiveTeamCodeForCompany(normalizedUsername);
+        }
         return reply.status(429).send({
           ok: false,
           error: 'TEAM_CODE_INVALIDATED',
@@ -1486,10 +1577,12 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
     }
 
     // Limpa contador de erros e ponteiro ativo após vínculo bem-sucedido
-    teamLinkActiveByCompany.delete(normalizedUsername);
+    const effectiveUsername =
+      matched.companyUsername.replace(/^@+/, '').toLowerCase() || normalizedUsername;
+    teamLinkActiveByCompany.delete(effectiveUsername);
     if (redis.status === 'ready' && typeof redis.del === 'function') {
-      await redis.del(`team_link_fail:${normalizedUsername}`).catch(() => undefined);
-      await redis.del(`team_link_active:${normalizedUsername}`).catch(() => undefined);
+      await redis.del(`team_link_fail:${effectiveUsername}`).catch(() => undefined);
+      await redis.del(`team_link_active:${effectiveUsername}`).catch(() => undefined);
     }
 
     // Persistência real multi-dispositivo em companies/{companyUid}/members/{memberUid} (server-only)

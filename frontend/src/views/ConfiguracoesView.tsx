@@ -102,6 +102,71 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
   const [linkStatusMessage, setLinkStatusMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [isGeneratingCode, setIsGeneratingCode] = useState<boolean>(false);
   const [isLinkingCompany, setIsLinkingCompany] = useState<boolean>(false);
+  const [isLookingUpCode, setIsLookingUpCode] = useState<boolean>(false);
+  const [lookupCompanyInfo, setLookupCompanyInfo] = useState<{ companyUsername: string; companyName: string } | null>(null);
+  const [lookupError, setLookupError] = useState<string | null>(null);
+  const lastLookedUpCodeRef = useRef<string>('');
+
+  // Lookup automático da empresa assim que o usuário digitar/colar código ESC-XXXXXXXXXXXX válido
+  useEffect(() => {
+    if (isCorporate) return;
+    const normalized = linkCodeInput.trim().toUpperCase();
+    if (!/^ESC-[A-F0-9]{12}$/.test(normalized)) {
+      if (lookupCompanyInfo || lookupError) {
+        setLookupCompanyInfo(null);
+        setLookupError(null);
+      }
+      lastLookedUpCodeRef.current = '';
+      return;
+    }
+    if (lastLookedUpCodeRef.current === normalized) return;
+
+    let cancelled = false;
+    lastLookedUpCodeRef.current = normalized;
+    setIsLookingUpCode(true);
+    setLookupError(null);
+
+    (async () => {
+      try {
+        const apiBase = getApiBaseUrl();
+        if (!apiBase || !getFirebaseAuthClient()?.currentUser) return;
+        const resp = await fetchWithAuthRetry(`${apiBase}/api/team/link-code/lookup`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code: normalized }),
+        });
+        if (cancelled) return;
+        const payload = (await resp.json().catch(() => ({}))) as {
+          ok?: boolean;
+          companyUsername?: string;
+          companyName?: string;
+          message?: string;
+        };
+        if (resp.ok && payload.ok && payload.companyUsername) {
+          setLookupCompanyInfo({
+            companyUsername: payload.companyUsername,
+            companyName: payload.companyName || payload.companyUsername,
+          });
+          setLinkUsernameInput(payload.companyUsername);
+          setLookupError(null);
+        } else {
+          setLookupCompanyInfo(null);
+          setLookupError(payload.message || 'Código inválido ou expirado.');
+        }
+      } catch (err: unknown) {
+        if (!cancelled) {
+          logClientWarning('ConfiguracoesView.lookupTeamLinkCode', err);
+          setLookupCompanyInfo(null);
+        }
+      } finally {
+        if (!cancelled) setIsLookingUpCode(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [linkCodeInput, isCorporate]);
 
   // BYOK Gemini API Key & Monthly AI Quota State
   const [userGeminiKey, setUserGeminiKey] = useState<string>(() => getByokGeminiKey());
@@ -178,6 +243,9 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
     setLinkCodeInput('');
     setLinkUsernameInput(hydratedProfile.linkedCompany?.companyUsername || '');
     setLinkStatusMessage(null);
+    setLookupCompanyInfo(null);
+    setLookupError(null);
+    lastLookedUpCodeRef.current = '';
     userTouchedFormRef.current = false;
     setIsEditing(!Boolean(hydratedProfile.fullName?.trim() && hydratedProfile.profession?.trim()));
 
@@ -1355,21 +1423,42 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                             type="text"
                             value={linkCodeInput}
                             onChange={(e) => setLinkCodeInput(e.target.value.toUpperCase())}
-                            placeholder="Ex: ESC-A1B2C3D4E5F6"
+                            placeholder="Cole o código Ex: ESC-A1B2C3D4E5F6"
                             style={{ ...fieldStyle, opacity: 1, cursor: 'text', fontFamily: 'monospace' }}
                           />
+                          {isLookingUpCode && (
+                            <div style={{ fontSize: '11.5px', color: '#93C5FD', marginTop: '4px' }}>
+                              ⏳ Identificando empresa pelo código...
+                            </div>
+                          )}
+                          {lookupCompanyInfo && !isLookingUpCode && (
+                            <div style={{ fontSize: '11.5px', color: '#10B981', fontWeight: 600, marginTop: '4px' }}>
+                              ✓ Empresa identificada: {lookupCompanyInfo.companyName} ({lookupCompanyInfo.companyUsername})
+                            </div>
+                          )}
+                          {lookupError && !isLookingUpCode && (
+                            <div style={{ fontSize: '11.5px', color: '#F87171', marginTop: '4px' }}>
+                              {lookupError}
+                            </div>
+                          )}
                         </div>
                         <div>
                           <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: mutedText, marginBottom: '4px' }}>
-                            @ da Empresa
+                            @ da Empresa {lookupCompanyInfo ? '(preenchido automaticamente)' : '(opcional)'}
                           </label>
                           <input
                             className="opensketch-profile-input"
                             type="text"
+                            readOnly={Boolean(lookupCompanyInfo)}
                             value={linkUsernameInput}
                             onChange={(e) => setLinkUsernameInput(e.target.value)}
-                            placeholder="Ex: @escorpids"
-                            style={{ ...fieldStyle, opacity: 1, cursor: 'text' }}
+                            placeholder="Preenchido automaticamente ao colar o código"
+                            style={{
+                              ...fieldStyle,
+                              opacity: lookupCompanyInfo ? 0.9 : 1,
+                              cursor: lookupCompanyInfo ? 'default' : 'text',
+                              borderColor: lookupCompanyInfo ? '#10B981' : borderColor,
+                            }}
                           />
                         </div>
                         <button
@@ -1378,6 +1467,7 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                           onClick={async () => {
                             if (isLinkingCompany) return;
                             setIsLinkingCompany(true);
+                            setLinkStatusMessage(null);
                             try {
                               const apiBase = getApiBaseUrl();
                               if (!apiBase || !getFirebaseAuthClient()?.currentUser) {
@@ -1387,15 +1477,18 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                                 });
                                 return;
                               }
+                              const bodyPayload: { code: string; companyUsername?: string } = {
+                                code: linkCodeInput.trim().toUpperCase(),
+                              };
+                              if (linkUsernameInput.trim()) {
+                                bodyPayload.companyUsername = linkUsernameInput.trim();
+                              }
                               const resp = await fetchWithAuthRetry(`${apiBase}/api/team/link-account`, {
                                 method: 'POST',
                                 headers: {
                                   'Content-Type': 'application/json',
                                 },
-                                body: JSON.stringify({
-                                  companyUsername: linkUsernameInput,
-                                  code: linkCodeInput,
-                                }),
+                                body: JSON.stringify(bodyPayload),
                               });
                               const payload = (await resp.json().catch(() => ({}))) as {
                                 ok?: boolean;
@@ -1409,6 +1502,12 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                                   linkedCompany: payload.linkedCompany,
                                 });
                                 setProfile((prev) => ({ ...prev, linkedCompany: saved.linkedCompany }));
+                                setLinkUsernameInput(saved.linkedCompany?.companyUsername || '');
+                                setLinkCodeInput('');
+                                setLookupCompanyInfo(null);
+                                setLookupError(null);
+                                lastLookedUpCodeRef.current = '';
+                                window.dispatchEvent(new Event('opensketch:profile-updated'));
                                 setLinkStatusMessage({
                                   ok: true,
                                   text: payload.message || '✓ Conta vinculada com sucesso!',
