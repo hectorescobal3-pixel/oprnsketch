@@ -461,12 +461,14 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
     if (isPersonalEnv) {
       return [
         `### Análise Financeira — Mike • Finanças (Meu Trabalho)`,
-        `- **Preço de Tabela:** ${formatBRL(tablePrice)} | **Comissão:** ${personalCommissionPct}% (${formatBRL(grossCommission)})`,
+        `- **Preço de Tabela:** ${formatBRL(tablePrice)} | **Comissão:** ${formatPctBR(sellerCommRate * 100)} (${formatBRL(grossCommission)})`,
+        `- **Piso Mínimo Autorizado:** ${formatBRL(minAuthorizedClosingPrice)} (teto de ${formatPctBR(maxAuthDiscRate * 100)} de desconto)`,
         `- **Fechamento com Desconto:** ${formatBRL(finalClosingPrice)} | **Sua Comissão Líquida:** ${formatBRL(netCommissionAfterDiscount)}`,
+        `- **Margem de Negociação Restante:** ${formatBRL(remainingMarginReais)} (${formatPctBR(remainingMarginPct)}) — ${isPersonalDiscountAuthorized ? 'dentro da alçada' : 'abaixo do mínimo autorizado'}`,
         `- **Meta Mensal:** ${formatBRL(commGoal)} (${salesNeededForCommissionGoal} venda(s) necessária(s))`,
         questionText
           ? `- **Resposta à sua pergunta:** "${questionText}" — preserve seu piso mínimo de ${formatBRL(minAuthorizedClosingPrice)} e ancore valor em entrega e prazo antes de ceder desconto.`
-          : `- **Recomendação:** Defenda o valor cheio de ${formatBRL(tablePrice)} e só use até ${maxAuthorizedDiscountPct}% de desconto em último caso.`,
+          : `- **Recomendação:** Defenda o valor cheio de ${formatBRL(tablePrice)} e só use até ${formatPctBR(maxAuthDiscRate * 100)} de desconto em último caso.`,
       ].join('\n');
     }
 
@@ -561,7 +563,7 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
     try {
       const snapshot = AiConversationalService.collectActiveWorkspaceSnapshot(context.type);
       const contextSummary = isPersonalEnv
-        ? `Ambiente Meu Trabalho: valor de tabela ${formatBRL(tablePrice)}, comissão ${formatPctBR(sellerCommRate * 100)}, desconto máximo ${formatPctBR(maxAuthDiscRate * 100)}, desconto pedido ${formatBRL(clientDiscReais)}, fechamento ${formatBRL(finalClosingPrice)}, comissão líquida ${formatBRL(netCommissionAfterDiscount)}, meta ${formatBRL(commGoal)}, vendas necessárias ${salesNeededForCommissionGoal}.`
+        ? `Ambiente Meu Trabalho (valores pré-calculados exatos — use apenas estes dados de Meu Trabalho, sem misturar com Empresa): Preço de Tabela ${formatBRL(tablePrice)}, Comissão ${formatPctBR(sellerCommRate * 100)} (bruta ${formatBRL(grossCommission)}), Desconto Máximo Autorizado ${formatPctBR(maxAuthDiscRate * 100)} (piso mínimo ${formatBRL(minAuthorizedClosingPrice)}), Desconto Pedido ${formatBRL(clientDiscReais)}, Preço de Fechamento ${formatBRL(finalClosingPrice)}, Comissão Líquida Após Desconto ${formatBRL(netCommissionAfterDiscount)}, Margem de Negociação Restante ${formatBRL(remainingMarginReais)} (${formatPctBR(remainingMarginPct)}), Status da Alçada: ${isPersonalDiscountAuthorized ? 'dentro da alçada' : 'abaixo do mínimo autorizado'}, Meta Mensal de Comissão ${formatBRL(commGoal)}, Vendas Necessárias ${salesNeededForCommissionGoal} venda(s).`
         : `Ambiente Minha Empresa (valores pré-calculados exatos — use estes números sem alterar a aritmética): Preço de Venda ${formatBRL(price)}, Custo ${formatBRL(cost)}, Comissão ${formatPctBR(commPct)} (${formatBRL(liveCommissionPerSale)}/venda), Imposto ${formatPctBR(taxPct)} (${formatBRL(liveTaxPerSale)}/venda • ${activeRegimeLabel}), Lucro Líquido por Venda ${formatBRL(liveNetProfitPerSale)}, Margem Líquida Real ${formatPctBR(liveNetMarginPct)}, Meta Mensal ${formatBRL(profitGoal)}, Vendas Necessárias ${liveRequiredSales} venda(s), Faturamento Necessário ${formatBRL(liveRequiredRevenue)}.`;
 
       const promptToSend = cleanQuestion

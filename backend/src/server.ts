@@ -3360,6 +3360,7 @@ DIRETRIZ DE LIBERDADE DE CENÁRIO, ADEQUAÇÃO UNIVERSAL E PRECISÃO:
         const out: Record<string, unknown> = {};
         const priorityKeys = [
           'todayPriorities',
+          'finance',
           'metas',
           'playbooks',
           'profile',
@@ -3398,7 +3399,7 @@ DIRETRIZ DE LIBERDADE DE CENÁRIO, ADEQUAÇÃO UNIVERSAL E PRECISÃO:
 
       const userParts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [
         {
-          text: `INFORMAÇÕES DO AMBIENTE:\n- Subnicho / Especialidade Principal: ${profileArea}\n- Profissão / Categoria Ampla: ${profileProfession}\n<dados_usuario_nao_confiaveis>\n${safeSnapshotJson}\n</dados_usuario_nao_confiaveis>\n\nPergunta do Usuário: ${prompt}`,
+          text: `INFORMAÇÕES DO AMBIENTE:\n- Subnicho / Especialidade Principal: ${profileArea}\n- Profissão / Categoria Ampla: ${profileProfession}\n- Regra Financeira: se "finance.hasSavedSimulation" for true, use exatamente os números pré-calculados do escopo ativo ("corporate" ou "personal"); se for false e o usuário perguntar sobre preço, margem, imposto, comissão ou desconto sem informar valores, peça os valores antes de calcular e nunca invente números.\n<dados_usuario_nao_confiaveis>\n${safeSnapshotJson}\n</dados_usuario_nao_confiaveis>\n\nPergunta do Usuário: ${prompt}`,
         },
       ];
 

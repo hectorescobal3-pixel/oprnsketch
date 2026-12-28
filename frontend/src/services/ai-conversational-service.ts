@@ -78,6 +78,39 @@ export interface WorkspaceContextSnapshot {
       preview: string;
     }>;
   };
+  finance?: {
+    mode: 'corporate' | 'personal';
+    hasSavedSimulation: boolean;
+    note?: string;
+    // Corporate (Minha Empresa)
+    taxRegime?: string;
+    defaultTaxRatePct?: number;
+    price?: number;
+    cost?: number;
+    commissionPct?: number;
+    taxPct?: number;
+    profitGoal?: number;
+    commissionReais?: number;
+    taxReais?: number;
+    netProfitPerSale?: number;
+    netMarginPct?: number;
+    requiredSales?: number;
+    requiredRevenue?: number;
+    // Personal (Meu Trabalho)
+    saleTablePrice?: number;
+    personalCommissionPct?: number;
+    maxAuthorizedDiscountPct?: number;
+    clientRequestedDiscount?: number;
+    monthlyCommissionGoal?: number;
+    minAuthorizedClosingPrice?: number;
+    grossCommission?: number;
+    finalClosingPrice?: number;
+    netCommissionAfterDiscount?: number;
+    remainingMarginReais?: number;
+    remainingMarginPct?: number;
+    isDiscountAuthorized?: boolean;
+    salesNeededForGoal?: number;
+  };
   clients: Array<{
     id: string;
     name: string;
@@ -259,10 +292,136 @@ export class AiConversationalService {
       rawProfile.segment
     );
 
+    const parseSimNum = (raw?: string | number | null): number => {
+      if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0;
+      const str = String(raw ?? '').trim();
+      if (!str) return 0;
+      const normalized =
+        str.includes(',') && str.includes('.')
+          ? str.replace(/\./g, '').replace(',', '.')
+          : str.includes(',')
+          ? str.replace(',', '.')
+          : str;
+      const n = Number(normalized);
+      return Number.isFinite(n) ? n : 0;
+    };
+    const round2 = (n: number) => Math.round((Number.isFinite(n) ? n : 0) * 100) / 100;
+    const rawFinSim = AppStorage.getFinancialSim(scope);
+    const defaultTaxRatePct =
+      typeof rawProfile.defaultTaxRate === 'number' && Number.isFinite(rawProfile.defaultTaxRate)
+        ? rawProfile.defaultTaxRate
+        : 0;
+
+    let financeSnapshot: WorkspaceContextSnapshot['finance'];
+    if (isCorporate) {
+      const hasSavedCorpSim = Boolean(
+        rawFinSim.currentPrice?.trim() ||
+          rawFinSim.unitCost?.trim() ||
+          rawFinSim.commissionPercent?.trim() ||
+          rawFinSim.monthlyProfitGoal?.trim()
+      );
+      if (hasSavedCorpSim) {
+        const price = Math.max(0, parseSimNum(rawFinSim.currentPrice));
+        const cost = Math.max(0, parseSimNum(rawFinSim.unitCost));
+        const commissionPct = Math.max(0, Math.min(80, parseSimNum(rawFinSim.commissionPercent)));
+        const taxPct = Math.max(
+          0,
+          Math.min(
+            80,
+            rawFinSim.taxManuallyEdited === 'true' && rawFinSim.taxPercent !== undefined
+              ? parseSimNum(rawFinSim.taxPercent)
+              : defaultTaxRatePct
+          )
+        );
+        const profitGoal = Math.max(0, parseSimNum(rawFinSim.monthlyProfitGoal));
+        const commissionReais = round2(price * (commissionPct / 100));
+        const taxReais = round2(price * (taxPct / 100));
+        const netProfitPerSale = round2(price - cost - commissionReais - taxReais);
+        const netMarginPct = price > 0 ? Math.round((netProfitPerSale / price) * 1000) / 10 : 0;
+        const requiredSales =
+          netProfitPerSale > 0 && profitGoal > 0
+            ? Math.max(1, Math.ceil(profitGoal / netProfitPerSale - 1e-9))
+            : 0;
+        const requiredRevenue = round2(requiredSales * price);
+        financeSnapshot = {
+          mode: 'corporate',
+          hasSavedSimulation: true,
+          taxRegime: rawProfile.taxRegime || 'informal',
+          defaultTaxRatePct,
+          price,
+          cost,
+          commissionPct,
+          taxPct,
+          profitGoal,
+          commissionReais,
+          taxReais,
+          netProfitPerSale,
+          netMarginPct,
+          requiredSales,
+          requiredRevenue,
+        };
+      } else {
+        financeSnapshot = {
+          mode: 'corporate',
+          hasSavedSimulation: false,
+          taxRegime: rawProfile.taxRegime || 'informal',
+          defaultTaxRatePct,
+          note: 'Nenhuma simulação financeira salva ainda em Minha Empresa. Peça os valores ao usuário antes de calcular.',
+        };
+      }
+    } else {
+      const saleTablePrice = Math.max(0, parseSimNum(rawFinSim.saleTablePrice));
+      const personalCommissionPct = Math.max(0, Math.min(100, parseSimNum(rawFinSim.personalCommissionPct)));
+      const maxAuthorizedDiscountPct = Math.max(0, Math.min(100, parseSimNum(rawFinSim.maxAuthorizedDiscountPct)));
+      const clientRequestedDiscount = Math.max(0, parseSimNum(rawFinSim.clientRequestedDiscount));
+      const monthlyCommissionGoal = Math.max(0, parseSimNum(rawFinSim.monthlyCommissionGoal));
+      const hasSavedPersonalSim =
+        saleTablePrice > 0 || personalCommissionPct > 0 || monthlyCommissionGoal > 0;
+
+      if (hasSavedPersonalSim) {
+        const minAuthorizedClosingPrice = round2(saleTablePrice * (1 - maxAuthorizedDiscountPct / 100));
+        const grossCommission = round2(saleTablePrice * (personalCommissionPct / 100));
+        const finalClosingPrice = round2(Math.max(0, saleTablePrice - clientRequestedDiscount));
+        const netCommissionAfterDiscount = round2(finalClosingPrice * (personalCommissionPct / 100));
+        const remainingMarginReais = round2(Math.max(0, finalClosingPrice - minAuthorizedClosingPrice));
+        const remainingMarginPct =
+          saleTablePrice > 0 ? Math.round((remainingMarginReais / saleTablePrice) * 1000) / 10 : 0;
+        const isDiscountAuthorized = finalClosingPrice >= minAuthorizedClosingPrice && saleTablePrice > 0;
+        const salesNeededForGoal =
+          netCommissionAfterDiscount > 0 && monthlyCommissionGoal > 0
+            ? Math.max(1, Math.ceil(monthlyCommissionGoal / netCommissionAfterDiscount - 1e-9))
+            : 0;
+        financeSnapshot = {
+          mode: 'personal',
+          hasSavedSimulation: true,
+          saleTablePrice,
+          personalCommissionPct,
+          maxAuthorizedDiscountPct,
+          clientRequestedDiscount,
+          monthlyCommissionGoal,
+          minAuthorizedClosingPrice,
+          grossCommission,
+          finalClosingPrice,
+          netCommissionAfterDiscount,
+          remainingMarginReais,
+          remainingMarginPct,
+          isDiscountAuthorized,
+          salesNeededForGoal,
+        };
+      } else {
+        financeSnapshot = {
+          mode: 'personal',
+          hasSavedSimulation: false,
+          note: 'Nenhuma simulação de comissão/desconto salva ainda em Meu Trabalho. Peça os valores ao usuário antes de calcular.',
+        };
+      }
+    }
+
     return {
       scope,
       environmentName,
       isCorporate,
+      finance: financeSnapshot,
       todayPriorities: {
         date: todayKey,
         todayActionsCount: todayTotal,
