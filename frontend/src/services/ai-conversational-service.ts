@@ -307,6 +307,7 @@ export class AiConversationalService {
     };
     const round2 = (n: number) => Math.round((Number.isFinite(n) ? n : 0) * 100) / 100;
     const rawFinSim = AppStorage.getFinancialSim(scope);
+    const hasSimulated = rawFinSim.hasSimulated === 'true';
     const defaultTaxRatePct =
       typeof rawProfile.defaultTaxRate === 'number' && Number.isFinite(rawProfile.defaultTaxRate)
         ? rawProfile.defaultTaxRate
@@ -314,12 +315,14 @@ export class AiConversationalService {
 
     let financeSnapshot: WorkspaceContextSnapshot['finance'];
     if (isCorporate) {
-      const hasSavedCorpSim = Boolean(
-        rawFinSim.currentPrice?.trim() ||
-          rawFinSim.unitCost?.trim() ||
-          rawFinSim.commissionPercent?.trim() ||
-          rawFinSim.monthlyProfitGoal?.trim()
-      );
+      const hasSavedCorpSim =
+        hasSimulated &&
+        Boolean(
+          rawFinSim.currentPrice?.trim() ||
+            rawFinSim.unitCost?.trim() ||
+            rawFinSim.commissionPercent?.trim() ||
+            rawFinSim.monthlyProfitGoal?.trim()
+        );
       if (hasSavedCorpSim) {
         const price = Math.max(0, parseSimNum(rawFinSim.currentPrice));
         const cost = Math.max(0, parseSimNum(rawFinSim.unitCost));
@@ -376,7 +379,8 @@ export class AiConversationalService {
       const clientRequestedDiscount = Math.max(0, parseSimNum(rawFinSim.clientRequestedDiscount));
       const monthlyCommissionGoal = Math.max(0, parseSimNum(rawFinSim.monthlyCommissionGoal));
       const hasSavedPersonalSim =
-        saleTablePrice > 0 || personalCommissionPct > 0 || monthlyCommissionGoal > 0;
+        hasSimulated &&
+        (saleTablePrice > 0 || personalCommissionPct > 0 || monthlyCommissionGoal > 0);
 
       if (hasSavedPersonalSim) {
         const minAuthorizedClosingPrice = round2(saleTablePrice * (1 - maxAuthorizedDiscountPct / 100));

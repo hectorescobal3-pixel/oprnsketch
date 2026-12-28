@@ -104,8 +104,10 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
 
   const initialSim = AppStorage.getFinancialSim(context.type);
   const initialTaxManual = initialSim.taxManuallyEdited === 'true';
+  const initialHasSimulated = initialSim.hasSimulated === 'true';
 
   // === Estado: Minha Empresa (CORPORATE - 5 campos essenciais) ===
+  const [hasSimulated, setHasSimulated] = useState<boolean>(() => initialHasSimulated);
   const [currentPrice, setCurrentPrice] = useState<string>(() => initialSim.currentPrice || '119.99');
   const [unitCost, setUnitCost] = useState<string>(() => initialSim.unitCost || '0');
   const [commissionPercent, setCommissionPercent] = useState<string>(() => initialSim.commissionPercent || '20');
@@ -143,12 +145,14 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
   useEffect(() => {
     const saved = AppStorage.getFinancialSim(context.type);
     const isManualTax = saved.taxManuallyEdited === 'true';
+    const nextHasSimulated = saved.hasSimulated === 'true';
     const nextTax = isManualTax && saved.taxPercent !== undefined ? saved.taxPercent : loadDefaultTaxFromProfile();
     const nextPrice = saved.currentPrice || '119.99';
     const nextCost = saved.unitCost || '0';
     const nextComm = saved.commissionPercent || '20';
     const nextGoal = saved.monthlyProfitGoal || '1000';
 
+    setHasSimulated(nextHasSimulated);
     setCurrentPrice(nextPrice);
     setUnitCost(nextCost);
     setCommissionPercent(nextComm);
@@ -194,6 +198,7 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
   useEffect(() => {
     const timer = setTimeout(() => {
       AppStorage.saveFinancialSim(context.type, {
+        hasSimulated: hasSimulated ? 'true' : 'false',
         currentPrice,
         unitCost,
         commissionPercent,
@@ -210,6 +215,7 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
     return () => clearTimeout(timer);
   }, [
     context.type,
+    hasSimulated,
     currentPrice,
     unitCost,
     commissionPercent,
@@ -385,6 +391,7 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
     Math.abs(profitGoal - simSnapshot.profitGoal) > 0.001;
 
   const handleSimulateCorporate = () => {
+    setHasSimulated(true);
     setSimSnapshot({
       price,
       cost,
@@ -449,6 +456,7 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
         ? `Mantenha o preço cheio de ${formatBRL(tablePrice)} (0% de desconto autorizado) e use prazo ou bônus de atendimento para fechar preservando ${formatBRL(grossCommission)} de comissão.`
         : `Ofereça um desconto estratégico de ${formatBRL(suggestedDiscReais)} (${formatPctBR(suggestedDiscPct)}), fechando em ${formatBRL(suggestedFinalPrice)}. Assim você atende o cliente dentro da alçada, garante ${formatBRL(preservedComm)} de comissão líquida e preserva ${formatBRL(Math.max(0, savedComparedToFloor))} extras acima do piso mínimo.`;
 
+    setHasSimulated(true);
     setStrategicSuggestion({
       suggestedDiscountReais: suggestedDiscReais,
       suggestedDiscountPct: suggestedDiscPct,
@@ -1183,7 +1191,7 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
                 </div>
               )}
 
-              {hasPendingSimulationChanges && (
+              {hasSimulated && hasPendingSimulationChanges && (
                 <div
                   style={{
                     marginTop: '12px',
@@ -1225,56 +1233,75 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
               <h2 style={{ margin: '0 0 16px 0', fontSize: '16px', fontWeight: 700 }}>
                 Resultado da Simulação
               </h2>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '12px', marginBottom: '14px' }}>
-                <div style={{ backgroundColor: '#121417', border: '1px solid #272C34', borderRadius: '10px', padding: '14px' }}>
-                  <div style={{ fontSize: '12px', color: '#94A3B8' }}>Lucro Líquido por Venda (R$)</div>
-                  <div style={{ fontSize: '24px', fontWeight: 800, color: simNetProfitPerSale >= 0 ? '#10B981' : '#EF4444', marginTop: '4px' }}>
-                    {formatBRL(simNetProfitPerSale)}
-                  </div>
-                  <div style={{ fontSize: '12px', color: '#94A3B8', marginTop: '2px' }}>
-                    Margem líquida real: {formatPctBR(simNetMarginPct)} • Imposto: {formatBRL(simTaxReais)} ({formatPctBR(simSnapshot.taxPct)})
-                  </div>
+              {!hasSimulated ? (
+                <div
+                  style={{
+                    backgroundColor: '#121417',
+                    border: '1px dashed #334155',
+                    borderRadius: '12px',
+                    padding: '32px 20px',
+                    textAlign: 'center',
+                    color: '#94A3B8',
+                    fontSize: '14px',
+                    lineHeight: 1.6,
+                  }}
+                >
+                  Preencha os valores ao lado e clique em <strong style={{ color: '#F8FAFC' }}>Calcular e Simular</strong> para ver seu lucro líquido, comissão e meta de vendas.
                 </div>
-
-                <div className="responsive-two-col-grid">
-                  <div style={{ backgroundColor: '#121417', border: '1px solid #272C34', borderRadius: '10px', padding: '14px' }}>
-                    <div style={{ fontSize: '12px', color: '#94A3B8' }}>Comissão por Venda (R$)</div>
-                    <div style={{ fontSize: '20px', fontWeight: 800, color: '#93C5FD', marginTop: '4px' }}>
-                      {formatBRL(simCommissionReais)}
+              ) : (
+                <>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '12px', marginBottom: '14px' }}>
+                    <div style={{ backgroundColor: '#121417', border: '1px solid #272C34', borderRadius: '10px', padding: '14px' }}>
+                      <div style={{ fontSize: '12px', color: '#94A3B8' }}>Lucro Líquido por Venda (R$)</div>
+                      <div style={{ fontSize: '24px', fontWeight: 800, color: simNetProfitPerSale >= 0 ? '#10B981' : '#EF4444', marginTop: '4px' }}>
+                        {formatBRL(simNetProfitPerSale)}
+                      </div>
+                      <div style={{ fontSize: '12px', color: '#94A3B8', marginTop: '2px' }}>
+                        Margem líquida real: {formatPctBR(simNetMarginPct)} • Imposto: {formatBRL(simTaxReais)} ({formatPctBR(simSnapshot.taxPct)})
+                      </div>
                     </div>
-                    <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '2px' }}>
-                      {formatPctBR(simSnapshot.commissionPct)} sobre {formatBRL(simSnapshot.price)}
+
+                    <div className="responsive-two-col-grid">
+                      <div style={{ backgroundColor: '#121417', border: '1px solid #272C34', borderRadius: '10px', padding: '14px' }}>
+                        <div style={{ fontSize: '12px', color: '#94A3B8' }}>Comissão por Venda (R$)</div>
+                        <div style={{ fontSize: '20px', fontWeight: 800, color: '#93C5FD', marginTop: '4px' }}>
+                          {formatBRL(simCommissionReais)}
+                        </div>
+                        <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '2px' }}>
+                          {formatPctBR(simSnapshot.commissionPct)} sobre {formatBRL(simSnapshot.price)}
+                        </div>
+                      </div>
+
+                      <div style={{ backgroundColor: '#121417', border: '1px solid #272C34', borderRadius: '10px', padding: '14px' }}>
+                        <div style={{ fontSize: '12px', color: '#94A3B8' }}>Vendas Necessárias no Mês</div>
+                        <div style={{ fontSize: '20px', fontWeight: 800, color: '#F8FAFC', marginTop: '4px' }}>
+                          {simRequiredSales} venda(s)
+                        </div>
+                        <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '2px' }}>
+                          Faturamento: {formatBRL(simRequiredRevenue)}
+                        </div>
+                      </div>
                     </div>
                   </div>
 
-                  <div style={{ backgroundColor: '#121417', border: '1px solid #272C34', borderRadius: '10px', padding: '14px' }}>
-                    <div style={{ fontSize: '12px', color: '#94A3B8' }}>Vendas Necessárias no Mês</div>
-                    <div style={{ fontSize: '20px', fontWeight: 800, color: '#F8FAFC', marginTop: '4px' }}>
-                      {simRequiredSales} venda(s)
-                    </div>
-                    <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '2px' }}>
-                      Faturamento: {formatBRL(simRequiredRevenue)}
-                    </div>
+                  <div
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: '8px',
+                      fontSize: '13px',
+                      backgroundColor: simNetProfitPerSale > 0 ? 'rgba(16, 185, 129, 0.12)' : 'rgba(239, 68, 68, 0.14)',
+                      border: `1px solid ${simNetProfitPerSale > 0 ? '#10B981' : '#EF4444'}`,
+                      color: simNetProfitPerSale > 0 ? '#A7F3D0' : '#FECACA',
+                    }}
+                  >
+                    {isSimPercentSumOverLimit
+                      ? `⚠️ Atenção: Comissão (${formatPctBR(simSnapshot.commissionPct)}) + Imposto (${formatPctBR(simSnapshot.taxPct)}) soma ${formatPctBR(simSnapshot.commissionPct + simSnapshot.taxPct)} (≥ 100% da venda). Reduza os percentuais.`
+                      : simNetProfitPerSale > 0
+                      ? `✓ Operação saudável: após ${formatPctBR(simSnapshot.taxPct)} de imposto e ${formatPctBR(simSnapshot.commissionPct)} de comissão, sobram ${formatBRL(simNetProfitPerSale)} limpos por venda.`
+                      : `⚠️ Atenção: com os percentuais atuais, a operação não gera lucro líquido por venda. Revise preço, comissão ou custo.`}
                   </div>
-                </div>
-              </div>
-
-              <div
-                style={{
-                  padding: '10px 12px',
-                  borderRadius: '8px',
-                  fontSize: '13px',
-                  backgroundColor: simNetProfitPerSale > 0 ? 'rgba(16, 185, 129, 0.12)' : 'rgba(239, 68, 68, 0.14)',
-                  border: `1px solid ${simNetProfitPerSale > 0 ? '#10B981' : '#EF4444'}`,
-                  color: simNetProfitPerSale > 0 ? '#A7F3D0' : '#FECACA',
-                }}
-              >
-                {isSimPercentSumOverLimit
-                  ? `⚠️ Atenção: Comissão (${formatPctBR(simSnapshot.commissionPct)}) + Imposto (${formatPctBR(simSnapshot.taxPct)}) soma ${formatPctBR(simSnapshot.commissionPct + simSnapshot.taxPct)} (≥ 100% da venda). Reduza os percentuais.`
-                  : simNetProfitPerSale > 0
-                  ? `✓ Operação saudável: após ${formatPctBR(simSnapshot.taxPct)} de imposto e ${formatPctBR(simSnapshot.commissionPct)} de comissão, sobram ${formatBRL(simNetProfitPerSale)} limpos por venda.`
-                  : `⚠️ Atenção: com os percentuais atuais, a operação não gera lucro líquido por venda. Revise preço, comissão ou custo.`}
-              </div>
+                </>
+              )}
             </div>
           </>
         )}
