@@ -521,8 +521,14 @@ export const ProspeccaoView: React.FC = () => {
         activeProfile.clientRegistrationModeOverride
       );
       const phrases = await AiConversationalService.generateProspectingPhrases({
-        profession: selectedProfession,
-        area: selectedProfession === 'Todas as Profissões' ? 'Geral' : selectedProfession,
+        profession:
+          selectedProfession === 'Todas as Profissões'
+            ? userSpecialty || userProfession || 'Todas as Profissões'
+            : selectedProfession,
+        area:
+          selectedProfession === 'Todas as Profissões'
+            ? userSpecialty || userProfession || 'Geral'
+            : selectedProfession,
         state: overrideState !== undefined ? overrideState : selectedState,
         city: overrideCity !== undefined ? overrideCity : cityOrSearchInput || (companyToTarget && selectedOpp ? selectedOpp.city : ''),
         customPrompt: isCustomTextNotEmpty ? textToUse.trim() : undefined,
@@ -550,6 +556,21 @@ export const ProspeccaoView: React.FC = () => {
       setPhrasesLoadingLabel('Gerando abordagens...');
     }
   };
+
+  // URL gratuita do Google Maps sempre sincronizada com o filtro ativo (independente do Overpass)
+  const googleMapsExploreUrl = (() => {
+    const targetNiche =
+      selectedProfession && selectedProfession !== 'Todas as Profissões'
+        ? selectedProfession
+        : userSpecialty || userProfession || 'Empresas';
+    const cityClean = cityOrSearchInput.trim();
+    const ufLabel = selectedState !== 'TODOS' ? selectedState : 'Brasil';
+    const locationPart = cityClean ? `${cityClean}, ${ufLabel}` : ufLabel;
+    const query = `${targetNiche} em ${locationPart}`;
+    return toSafeExternalHttpUrl(
+      `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`
+    );
+  })();
 
   // Copiar frase para o clipboard
   const handleCopyPhrase = async (id: string, text: string) => {
@@ -1037,6 +1058,34 @@ export const ProspeccaoView: React.FC = () => {
                 <span>{isSearchingB2B ? '⏳' : '🔎'}</span>
                 <span>{isSearchingB2B ? 'Buscando...' : 'Buscar Oportunidades'}</span>
               </button>
+
+              {/* Botão Direto Gratuito para Google Maps (sempre visível, independente do Overpass) */}
+              {googleMapsExploreUrl && (
+                <a
+                  href={googleMapsExploreUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{
+                    height: '34px',
+                    padding: '6px 12px',
+                    backgroundColor: '#1B2430',
+                    border: '1px solid #3D5A73',
+                    borderRadius: '7px',
+                    color: '#93C5FD',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    textDecoration: 'none',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    whiteSpace: 'nowrap',
+                    boxSizing: 'border-box',
+                  }}
+                >
+                  <span>🗺️</span>
+                  <span>Explorar no Google Maps</span>
+                </a>
+              )}
             </div>
 
             {/* Autocomplete Discreto de Municípios IBGE do Estado Selecionado */}
@@ -1705,42 +1754,30 @@ export const ProspeccaoView: React.FC = () => {
             </span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-            {(() => {
-              const gmapsQuery = [
-                selectedProfession !== 'Todas as Profissões' ? selectedProfession : 'empresas',
-                cityOrSearchInput.trim(),
-                selectedState !== 'TODOS' ? selectedState : 'Brasil',
-              ]
-                .filter(Boolean)
-                .join(' ');
-              const gmapsUrl = toSafeExternalHttpUrl(
-                `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(gmapsQuery)}`
-              );
-              return gmapsUrl ? (
-                <a
-                  href={gmapsUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  style={{
-                    height: '32px',
-                    padding: '4px 12px',
-                    backgroundColor: '#1B2430',
-                    border: '1px solid #3D5A73',
-                    borderRadius: '6px',
-                    color: '#93C5FD',
-                    fontSize: '12px',
-                    fontWeight: 600,
-                    textDecoration: 'none',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                  }}
-                >
-                  <span>🗺️</span>
-                  <span>Explorar no Google Maps</span>
-                </a>
-              ) : null;
-            })()}
+            {googleMapsExploreUrl && (
+              <a
+                href={googleMapsExploreUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{
+                  height: '32px',
+                  padding: '4px 12px',
+                  backgroundColor: '#1B2430',
+                  border: '1px solid #3D5A73',
+                  borderRadius: '6px',
+                  color: '#93C5FD',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                  textDecoration: 'none',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                }}
+              >
+                <span>🗺️</span>
+                <span>Explorar no Google Maps</span>
+              </a>
+            )}
             {hasActiveSearch && (
               <button
                 type="button"
@@ -1862,58 +1899,9 @@ export const ProspeccaoView: React.FC = () => {
               >
                 🔄 Tentar novamente
               </button>
-              {(() => {
-                const gmapsQuery = [
-                  selectedProfession !== 'Todas as Profissões' ? selectedProfession : 'empresas',
-                  cityOrSearchInput.trim(),
-                  selectedState !== 'TODOS' ? selectedState : 'Brasil',
-                ]
-                  .filter(Boolean)
-                  .join(' ');
-                const gmapsUrl = toSafeExternalHttpUrl(
-                  `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(gmapsQuery)}`
-                );
-                return gmapsUrl ? (
-                  <a
-                    href={gmapsUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    style={{
-                      padding: '8px 16px',
-                      borderRadius: '7px',
-                      border: '1px solid #3D5A73',
-                      backgroundColor: '#1B2430',
-                      color: '#93C5FD',
-                      fontSize: '12.5px',
-                      fontWeight: 600,
-                      textDecoration: 'none',
-                    }}
-                  >
-                    🗺️ Explorar no Google Maps
-                  </a>
-                ) : null;
-              })()}
-            </div>
-          </div>
-        ) : displayedLeads.length === 0 ? (
-          <div style={{ padding: '28px', textAlign: 'center', color: '#8A96A3', fontSize: '14px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px' }}>
-            <div>
-              Nenhum estabelecimento mapeado no OpenStreetMap em um raio de {radiusKm} km para este filtro. Tente aumentar o raio ou explorar diretamente no Google Maps.
-            </div>
-            {(() => {
-              const gmapsQuery = [
-                selectedProfession !== 'Todas as Profissões' ? selectedProfession : 'empresas',
-                cityOrSearchInput.trim(),
-                selectedState !== 'TODOS' ? selectedState : 'Brasil',
-              ]
-                .filter(Boolean)
-                .join(' ');
-              const gmapsUrl = toSafeExternalHttpUrl(
-                `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(gmapsQuery)}`
-              );
-              return gmapsUrl ? (
+              {googleMapsExploreUrl && (
                 <a
-                  href={gmapsUrl}
+                  href={googleMapsExploreUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   style={{
@@ -1922,15 +1910,40 @@ export const ProspeccaoView: React.FC = () => {
                     border: '1px solid #3D5A73',
                     backgroundColor: '#1B2430',
                     color: '#93C5FD',
-                    fontSize: '13px',
+                    fontSize: '12.5px',
                     fontWeight: 600,
                     textDecoration: 'none',
                   }}
                 >
                   🗺️ Explorar no Google Maps
                 </a>
-              ) : null;
-            })()}
+              )}
+            </div>
+          </div>
+        ) : displayedLeads.length === 0 ? (
+          <div style={{ padding: '28px', textAlign: 'center', color: '#8A96A3', fontSize: '14px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px' }}>
+            <div>
+              Nenhum estabelecimento mapeado no OpenStreetMap em um raio de {radiusKm} km para este filtro. Tente aumentar o raio ou explorar diretamente no Google Maps.
+            </div>
+            {googleMapsExploreUrl && (
+              <a
+                href={googleMapsExploreUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{
+                  padding: '8px 16px',
+                  borderRadius: '7px',
+                  border: '1px solid #3D5A73',
+                  backgroundColor: '#1B2430',
+                  color: '#93C5FD',
+                  fontSize: '13px',
+                  fontWeight: 600,
+                  textDecoration: 'none',
+                }}
+              >
+                🗺️ Explorar no Google Maps
+              </a>
+            )}
           </div>
         ) : (
           <div style={{ overflowX: 'auto' }}>
