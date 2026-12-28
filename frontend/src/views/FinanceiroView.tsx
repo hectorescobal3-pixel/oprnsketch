@@ -236,6 +236,7 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
   const [aiNotice, setAiNotice] = useState<string | null>(null);
   const [aiAgentBadge, setAiAgentBadge] = useState<string>('Mike • Finanças');
   const [isLoadingAi, setIsLoadingAi] = useState<boolean>(false);
+  const [aiLoadingLabel, setAiLoadingLabel] = useState<string>('Consultando Mike • Finanças...');
   const [isImportingDoc, setIsImportingDoc] = useState<boolean>(false);
   const [importFeedback, setImportFeedback] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
   const [pendingImportedValue, setPendingImportedValue] = useState<{ value: number; issuerName?: string } | null>(null);
@@ -501,6 +502,8 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
 
     const hasCommissionIntent =
       /comiss[aã]o|como[cç][aã]o|comi[cç][aã]o|porcentagem|percentual|repasse/i.test(questionText);
+    const hasDiscountIntent =
+      /desconto|baixar|negociar|abatimento|piso/i.test(questionText);
 
     const pctMatch = questionText.match(/(\d{1,2}(?:[.,]\d{1,2})?)\s*%/);
     const mentionedCommPct = pctMatch ? Number(pctMatch[1].replace(',', '.')) : null;
@@ -521,7 +524,7 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
 
     const lines: string[] = [
       `### Diagnóstico Prático${collaboratorName ? ` para ${collaboratorName}` : ''} — Mike • Finanças`,
-      `Considerando **Imposto de ${taxPct}%** (${activeRegimeLabel}), **Custo de ${formatBRL(cost)}** e **${hasCommissionIntent ? 'Comissão sugerida' : 'Comissão'} de ${effectiveCommPct}%**${collaboratorName ? ` para **${collaboratorName}**` : ''}:`,
+      `Considerando **Imposto de ${formatPctBR(taxPct)}** (${activeRegimeLabel}), **Custo de ${formatBRL(cost)}** e **${hasCommissionIntent ? 'Comissão sugerida' : 'Comissão'} de ${formatPctBR(effectiveCommPct)}**${collaboratorName ? ` para **${collaboratorName}**` : ''}:`,
     ];
 
     targetPrices.forEach((p, idx) => {
@@ -537,14 +540,67 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
       );
     });
 
+    if (hasDiscountIntent && targetPrices[0] > 0) {
+      const baseP = targetPrices[0];
+      const keepFactor = 1 - (effectiveCommPct + taxPct) / 100;
+
+      if (keepFactor <= 0) {
+        lines.push(
+          `- **Alerta de Desconto:** Com **${formatPctBR(effectiveCommPct)}** de comissão + **${formatPctBR(taxPct)}** de imposto, não há margem para desconto sem prejuízo.`
+        );
+      } else {
+        const breakEvenPrice = cost / keepFactor;
+        const maxSafeDiscReais = Math.max(0, baseP - breakEvenPrice);
+        const maxSafeDiscPct = baseP > 0 ? (maxSafeDiscReais / baseP) * 100 : 0;
+
+        // Preço mínimo sugerido mantendo margem saudável (45% ou 40% quando viável; se custo = 0, teto prudente de 15%)
+        let suggestedFloorPrice = baseP;
+        let targetMarginLabel = '45,0%';
+        if (cost > 0) {
+          const targetMargin = keepFactor > 0.45 ? 0.45 : keepFactor > 0.4 ? 0.4 : Math.max(0.2, keepFactor * 0.6);
+          targetMarginLabel = formatPctBR(targetMargin * 100);
+          suggestedFloorPrice = Math.min(baseP, Math.max(breakEvenPrice, cost / (keepFactor - targetMargin)));
+        } else {
+          suggestedFloorPrice = baseP * 0.85;
+          targetMarginLabel = formatPctBR(keepFactor * 100);
+        }
+        const suggestedDiscPct = baseP > 0 ? Math.max(0, ((baseP - suggestedFloorPrice) / baseP) * 100) : 0;
+
+        const price10 = baseP * 0.9;
+        const net10 = price10 * keepFactor - cost;
+        const margin10 = price10 > 0 ? (net10 / price10) * 100 : 0;
+        const sales10 = safeCeilSales(profitGoal, net10);
+
+        const price20 = baseP * 0.8;
+        const net20 = price20 * keepFactor - cost;
+        const margin20 = price20 > 0 ? (net20 / price20) * 100 : 0;
+        const sales20 = safeCeilSales(profitGoal, net20);
+
+        lines.push(`### Simulação de Desconto e Piso Seguro (${formatBRL(baseP)})`);
+        lines.push(
+          `- **Desconto máximo sem prejuízo (ponto de equilíbrio):** até **${formatPctBR(maxSafeDiscPct)}** (${formatBRL(maxSafeDiscReais)}), fechando no piso absoluto de **${formatBRL(breakEvenPrice)}**.`
+        );
+        lines.push(
+          `- **Preço mínimo sugerido (margem saudável ~${targetMarginLabel}):** **${formatBRL(suggestedFloorPrice)}** (desconto máximo recomendado de **${formatPctBR(suggestedDiscPct)}**).`
+        );
+        lines.push(
+          `- **Impacto com 10% de desconto (${formatBRL(price10)}):** lucro líquido cai para **${formatBRL(net10)} (${formatPctBR(margin10)})**${sales10 > 0 ? ` • exige **${sales10} venda(s)** para a meta` : ' • operação no prejuízo'}.`
+        );
+        lines.push(
+          `- **Impacto com 20% de desconto (${formatBRL(price20)}):** lucro líquido cai para **${formatBRL(net20)} (${formatPctBR(margin20)})**${sales20 > 0 ? ` • exige **${sales20} venda(s)** para a meta` : ' • operação no prejuízo'}.`
+        );
+      }
+    }
+
     lines.push(
-      `- **Regra de Ouro:** Para manter saúde de caixa com ${taxPct}% de imposto, mantenha a comissão entre **15% e ${Math.min(30, Math.max(15, Math.round(100 - taxPct - 45)))}%**, garantindo margem líquida positiva acima de **45%** por venda.`
+      `- **Regra de Ouro:** Para manter saúde de caixa com ${formatPctBR(taxPct)} de imposto, mantenha a comissão entre **15% e ${Math.min(30, Math.max(15, Math.round(100 - taxPct - 45)))}%**, garantindo margem líquida positiva acima de **45%** por venda.`
     );
     return lines.join('\n');
   };
 
   const handleAskMike = async (customPrompt?: string) => {
     setIsLoadingAi(true);
+    setAiLoadingLabel('Consultando Mike • Finanças...');
     setAiNotice(null);
     setAiAgentBadge('Mike • Finanças');
     const cleanQuestion = (customPrompt ?? aiQuestion).trim();
@@ -560,6 +616,10 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
       });
     }
 
+    const slowTimer = setTimeout(() => {
+      setAiLoadingLabel('Aguardando resposta da IA (pode levar alguns segundos)...');
+    }, 10000);
+
     try {
       const snapshot = AiConversationalService.collectActiveWorkspaceSnapshot(context.type);
       const contextSummary = isPersonalEnv
@@ -572,7 +632,7 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
 
       const apiBase = getApiBaseUrl();
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 16000);
+      const timeout = setTimeout(() => controller.abort(), 45000);
       let fallbackNotice = 'IA temporariamente indisponível — análise rápida local exibida abaixo.';
 
       try {
@@ -629,7 +689,9 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
       setAiNotice(fallbackNotice);
       setAiResponse(buildDynamicMikeAnalysis(cleanQuestion));
     } finally {
+      clearTimeout(slowTimer);
       setIsLoadingAi(false);
+      setAiLoadingLabel('Consultando Mike • Finanças...');
     }
   };
 
@@ -1289,7 +1351,7 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
                 cursor: isLoadingAi ? 'wait' : 'pointer',
               }}
             >
-              {isLoadingAi ? 'Analisando...' : 'Analisar com Mike • Finanças'}
+              {isLoadingAi ? aiLoadingLabel : 'Analisar com Mike • Finanças'}
             </button>
           </div>
           {aiNotice && (
