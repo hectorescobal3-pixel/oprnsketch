@@ -122,5 +122,67 @@ export function validateCpfCnpj(raw: string): CpfCnpjValidationResult {
       : { status: 'invalid', type: 'CNPJ', message: 'CPF/CNPJ incorreto — confira os dígitos' };
   }
 
-  return { status: 'incomplete', type: null, message: '' };
+  return {
+    status: 'incomplete',
+    type: null,
+    message: 'CPF deve ter 11 dígitos ou CNPJ 14 caracteres',
+  };
+}
+
+/**
+ * Formata telefone brasileiro progressivamente:
+ * - 10 dígitos: (XX) XXXX-XXXX
+ * - 11 dígitos: (XX) XXXXX-XXXX
+ */
+export function formatBrazilianPhone(raw: string): string {
+  const digits = String(raw || '').replace(/\D/g, '').slice(0, 11);
+  if (!digits) return '';
+  if (digits.length <= 2) return `(${digits}`;
+  if (digits.length <= 6) return `(${digits.slice(0, 2)}) ${digits.slice(2)}`;
+  if (digits.length <= 10) {
+    return `(${digits.slice(0, 2)}) ${digits.slice(2, 6)}-${digits.slice(6)}`;
+  }
+  return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7, 11)}`;
+}
+
+/**
+ * Valida telefone/WhatsApp brasileiro (se preenchido):
+ * - Exige 10 ou 11 dígitos
+ * - DDD válido (11 a 99, sem começar com 0)
+ * - Rejeita sequências de dígitos repetidos (ex.: 88888888888, 0000000000)
+ */
+export function validateBrazilianPhone(raw: string): { valid: boolean; message: string } {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return { valid: true, message: '' };
+  const digits = trimmed.replace(/\D/g, '');
+  if (digits.length < 10 || digits.length > 11) {
+    return { valid: false, message: 'Informe um telefone válido com DDD (10 ou 11 dígitos).' };
+  }
+  const ddd = Number(digits.slice(0, 2));
+  if (ddd < 11 || ddd > 99) {
+    return { valid: false, message: 'DDD inválido. Informe um DDD brasileiro (11 a 99).' };
+  }
+  const localPart = digits.slice(2);
+  if (/^(\d)\1+$/.test(digits) || /^(\d)\1+$/.test(localPart)) {
+    return { valid: false, message: 'Número de telefone inválido (sequência repetida).' };
+  }
+  return { valid: true, message: '' };
+}
+
+/**
+ * Valida RG / Identidade (se preenchido):
+ * - Entre 5 e 12 caracteres alfanuméricos (sem separadores)
+ * - Rejeita sequências de um único caractere repetido (ex.: 99999999)
+ */
+export function validateRgDocument(raw: string): { valid: boolean; message: string } {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return { valid: true, message: '' };
+  const alnum = trimmed.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (alnum.length < 5 || alnum.length > 12) {
+    return { valid: false, message: 'RG deve conter entre 5 e 12 caracteres alfanuméricos.' };
+  }
+  if (/^([A-Z0-9])\1+$/.test(alnum)) {
+    return { valid: false, message: 'RG inválido (sequência repetida).' };
+  }
+  return { valid: true, message: '' };
 }

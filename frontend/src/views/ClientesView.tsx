@@ -3,7 +3,14 @@ import { WorkspaceContext } from '../components/HeaderNavigation';
 import { AppStorage, ClientRecord } from '../services/app-storage';
 import { CloudSyncService } from '../services/cloud-sync-service';
 import { sanitizePlainText, sanitizeEmail, sanitizePhone } from '../security/sanitizer';
-import { formatCpfCnpj, sanitizeCpfCnpj, validateCpfCnpj } from '../security/cpf-cnpj-validator';
+import {
+  formatBrazilianPhone,
+  formatCpfCnpj,
+  sanitizeCpfCnpj,
+  validateBrazilianPhone,
+  validateCpfCnpj,
+  validateRgDocument,
+} from '../security/cpf-cnpj-validator';
 import { fetchWithAuthRetry } from '../services/firebase-client';
 import { getApiBaseUrl } from '../services/user-plan-service';
 import { resolveProfessionConfig } from '../config/professionsConfig';
@@ -40,6 +47,8 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
   const [syncError, setSyncError] = useState<string | null>(null);
   const [isRetryingSync, setIsRetryingSync] = useState(false);
   const [cpfValidationError, setCpfValidationError] = useState<string | null>(null);
+  const [phoneValidationError, setPhoneValidationError] = useState<string | null>(null);
+  const [rgValidationError, setRgValidationError] = useState<string | null>(null);
   const [editingHasMaskedSensitive, setEditingHasMaskedSensitive] = useState(false);
   const [formStatus, setFormStatus] = useState<ClientRecord['status']>('ATIVO');
 
@@ -191,6 +200,8 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
     setExtractMessage(null);
     setDuplicateAlert(null);
     setCpfValidationError(null);
+    setPhoneValidationError(null);
+    setRgValidationError(null);
     setEditingHasMaskedSensitive(false);
     setIsModalOpen(true);
   };
@@ -207,7 +218,7 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
     setFormCpf(hasUnmaskedCpf ? formatCpfCnpj(client.documentTaxId) : '');
     setFormRg(AppStorage.isMaskedSensitiveValue(client.rg) ? '' : (client.rg || ''));
     setFormAddress(client.address || '');
-    setFormPhone(client.phone || '');
+    setFormPhone(client.phone ? formatBrazilianPhone(client.phone) : '');
     setFormEmail(hasEmail ? client.email : '');
     setFormContext(client.notes || '');
     setFormStatus(client.status || 'ATIVO');
@@ -216,6 +227,8 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
     setExtractMessage(null);
     setDuplicateAlert(null);
     setCpfValidationError(null);
+    setPhoneValidationError(null);
+    setRgValidationError(null);
     setEditingHasMaskedSensitive(isDocMasked || !CloudSyncService.hasSensitiveFieldsLoaded(context.type));
     setIsModalOpen(true);
   };
@@ -313,14 +326,55 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
     }
 
     const rawCpfTrimmed = formCpf.trim();
+    const rawPhoneTrimmed = formPhone.trim();
+    const rawRgTrimmed = formRg.trim();
+
+    let hasFieldError = false;
+
+    // 1. Bloqueio total de CPF/CNPJ incompleto, repetido ou inválido
     if (rawCpfTrimmed && !AppStorage.isMaskedSensitiveValue(rawCpfTrimmed)) {
       const docCheck = validateCpfCnpj(rawCpfTrimmed);
-      if (docCheck.status === 'invalid') {
-        setCpfValidationError(docCheck.message || 'CPF/CNPJ inválido. Corrija os dígitos antes de salvar.');
-        return;
+      if (docCheck.status !== 'valid') {
+        setCpfValidationError(
+          docCheck.message || 'CPF/CNPJ inválido ou incompleto. Informe 11 dígitos (CPF) ou 14 caracteres (CNPJ).'
+        );
+        hasFieldError = true;
+      } else {
+        setCpfValidationError(null);
       }
+    } else {
+      setCpfValidationError(null);
     }
-    setCpfValidationError(null);
+
+    // 2. Validação de Telefone / WhatsApp brasileiro (10–11 dígitos, DDD válido, sem repetição)
+    if (rawPhoneTrimmed) {
+      const phoneCheck = validateBrazilianPhone(rawPhoneTrimmed);
+      if (!phoneCheck.valid) {
+        setPhoneValidationError(phoneCheck.message);
+        hasFieldError = true;
+      } else {
+        setPhoneValidationError(null);
+      }
+    } else {
+      setPhoneValidationError(null);
+    }
+
+    // 3. Validação de RG / Identidade (5–12 caracteres alfanuméricos, sem repetição)
+    if (rawRgTrimmed && !AppStorage.isMaskedSensitiveValue(rawRgTrimmed)) {
+      const rgCheck = validateRgDocument(rawRgTrimmed);
+      if (!rgCheck.valid) {
+        setRgValidationError(rgCheck.message);
+        hasFieldError = true;
+      } else {
+        setRgValidationError(null);
+      }
+    } else {
+      setRgValidationError(null);
+    }
+
+    if (hasFieldError) {
+      return;
+    }
 
     const duplicate = findDuplicateClient(rawCpfTrimmed, formPhone, formEmail, editingClient?.id);
     if (duplicate) {
@@ -946,14 +1000,24 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
                   </label>
                   <input
                     type="tel"
+                    maxLength={15}
                     value={formPhone}
                     onChange={(e) => {
-                      setFormPhone(e.target.value);
+                      setFormPhone(formatBrazilianPhone(e.target.value));
+                      setPhoneValidationError(null);
                       if (duplicateAlert?.type === 'contact') setDuplicateAlert(null);
                     }}
                     placeholder="Ex: (11) 98765-4321"
-                    style={simpleInputStyle}
+                    style={{
+                      ...simpleInputStyle,
+                      borderColor: phoneValidationError ? '#EF4444' : '#272C34',
+                    }}
                   />
+                  {phoneValidationError && (
+                    <div role="alert" style={{ marginTop: '6px', fontSize: '12px', color: '#FCA5A5', fontWeight: 600 }}>
+                      ⚠️ {phoneValidationError}
+                    </div>
+                  )}
                 </div>
 
                 {/* Modo Rápido: observação/tag curta opcional + botão discreto "Mostrar mais campos" */}
@@ -1077,11 +1141,22 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
                       <input
                         type="text"
                         value={formRg}
-                        onChange={(e) => setFormRg(e.target.value)}
-                        placeholder="Ex: 12.345.678-9 SSP/SP"
-                        maxLength={40}
-                        style={simpleInputStyle}
+                        onChange={(e) => {
+                          setFormRg(e.target.value);
+                          setRgValidationError(null);
+                        }}
+                        placeholder="Ex: 12.345.678-9"
+                        maxLength={14}
+                        style={{
+                          ...simpleInputStyle,
+                          borderColor: rgValidationError ? '#EF4444' : '#272C34',
+                        }}
                       />
+                      {rgValidationError && (
+                        <div role="alert" style={{ marginTop: '6px', fontSize: '12px', color: '#FCA5A5', fontWeight: 600 }}>
+                          ⚠️ {rgValidationError}
+                        </div>
+                      )}
                     </div>
 
                     {/* Endereço */}

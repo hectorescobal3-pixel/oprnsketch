@@ -2052,8 +2052,10 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
     for (const rec of body.records) {
       const cleanId = String(rec.id || '').trim();
       if (!cleanId) continue;
-      const cleanTax = String(rec.documentTaxId || '').trim();
-      const cleanRg = String(rec.rg || '').trim();
+      const rawTax = String(rec.documentTaxId || '').trim().slice(0, 18);
+      const rawRg = String(rec.rg || '').trim().slice(0, 14);
+      const cleanTax = rawTax && !rawTax.includes('*') && rawTax !== '[PROTEGIDO]' ? rawTax : '';
+      const cleanRg = rawRg && !rawRg.includes('*') && rawRg !== '[PROTEGIDO]' ? rawRg : '';
       if (!cleanTax && !cleanRg) continue;
 
       const encrypted = encryptClientSensitiveFields({
