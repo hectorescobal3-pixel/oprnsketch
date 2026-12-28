@@ -231,15 +231,18 @@ export interface TeamSaleRecord {
   commissionRate: number;
   commissionAmount: number;
   soldAt: string;
+  status?: 'CONCLUIDA' | 'ESTORNADA';
+  cancelledAt?: string;
 }
 
 export interface TeamMemberRecord {
   id: string;
   ownerUid?: string;
+  linkedMemberUid?: string;
   companyHandle?: string;
   name: string;
   handleOrEmail: string;
-  status: 'ATIVO' | 'VINCULADO';
+  status: 'ATIVO' | 'VINCULADO' | 'ARQUIVADO';
   commissionPct: number;
   goalAmount: number;
   weeklyGoal?: number;
@@ -247,6 +250,7 @@ export interface TeamMemberRecord {
   yearlyGoal?: number;
   goalSalesCount?: number;
   linkedAt: string;
+  archivedAt?: string;
   sales: TeamSaleRecord[];
 }
 
@@ -637,213 +641,22 @@ export class AppStorage {
     return payload;
   }
 
-  private static getTeamLinksRegistry(): Record<
-    string,
-    { companyUsername: string; companyName: string; ownerUid?: string; code: string; expiresAt: number; updatedAt: string }
-  > {
-    try {
-      const raw = this.safeGetItem('opensketch_team_links_registry');
-      if (!raw) return {};
-      const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === 'object' ? parsed : {};
-    } catch {
-      return {};
-    }
-  }
-
   private static normalizeCompanyHandle(raw: string): string {
     const clean = (raw || '').trim().toLowerCase().replace(/^@+/, '');
     return clean ? `@${clean}` : '';
   }
 
-  public static clearCompanyTeamLinkCode(companyUsername?: string): void {
-    const currentCorp = this.getProfile('CORPORATE');
-    const handle = this.normalizeCompanyHandle(companyUsername || currentCorp.username || '');
-    if (handle) {
-      const registry = this.getTeamLinksRegistry();
-      if (registry[handle]) {
-        delete registry[handle];
-        this.safeSetItem('opensketch_team_links_registry', JSON.stringify(registry));
-      }
+  public static clearCompanyTeamLinkCode(): void {
+    try {
+      // Remove qualquer registro legado inseguro do localStorage compartilhado
+      localStorage.removeItem('opensketch_team_links_registry');
+    } catch {
+      // Ignora erro de storage
     }
+    const currentCorp = this.getProfile('CORPORATE');
     if (currentCorp.teamLinkCode) {
       this.saveProfile('CORPORATE', { ...currentCorp, teamLinkCode: undefined });
     }
-  }
-
-  public static generateCompanyTeamLinkCode(
-    companyUsername?: string,
-    companyName?: string
-  ): { code: string; expiresAt: number } {
-    const currentCorp = this.getProfile('CORPORATE');
-    const handle = this.normalizeCompanyHandle(companyUsername || currentCorp.username || '@escorpids');
-    const cleanName = (companyName || currentCorp.fullName || 'Minha Empresa').trim();
-
-    // Alfabeto inequívoco (sem 0, O, 1, I) com exatamente 8 caracteres via Web Crypto API
-    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-    const randomBytes = new Uint32Array(8);
-    if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
-      window.crypto.getRandomValues(randomBytes);
-    } else {
-      throw new Error('CRYPTO_UNAVAILABLE');
-    }
-    let newCode = '';
-    for (let i = 0; i < 8; i++) {
-      newCode += alphabet[randomBytes[i] % alphabet.length];
-    }
-
-    const expiresAt = Date.now() + 60_000;
-    const registry = this.getTeamLinksRegistry();
-    if (handle) {
-      registry[handle] = {
-        companyUsername: handle,
-        companyName: cleanName,
-        ownerUid: this.activeUserUid,
-        code: newCode,
-        expiresAt,
-        updatedAt: new Date().toISOString(),
-      };
-      this.safeSetItem('opensketch_team_links_registry', JSON.stringify(registry));
-    }
-
-    return { code: newCode, expiresAt };
-  }
-
-  public static linkPersonalToCompany(
-    companyUsername: string,
-    code: string
-  ): { ok: boolean; companyName?: string; message: string } {
-    const guardKey = `opensketch_${this.activeUserUid}_team_link_guard`;
-    const now = Date.now();
-    let guardState = { failures: 0, lockedUntil: 0 };
-    try {
-      const rawGuard = this.safeGetItem(guardKey);
-      if (rawGuard) {
-        const parsed = JSON.parse(rawGuard);
-        if (parsed && typeof parsed === 'object') {
-          guardState = {
-            failures: Number(parsed.failures) || 0,
-            lockedUntil: Number(parsed.lockedUntil) || 0,
-          };
-        }
-      }
-    } catch (err: unknown) {
-      logClientWarning('AppStorage.op_17623', err);
-    }
-
-    if (guardState.lockedUntil > now) {
-      const waitSec = Math.ceil((guardState.lockedUntil - now) / 1000);
-      return {
-        ok: false,
-        message: `Muitas tentativas inválidas. Aguarde ${Math.ceil(waitSec / 60)} min para tentar novamente.`,
-      };
-    }
-
-    const normalizedHandle = this.normalizeCompanyHandle(companyUsername);
-    const normalizedCode = (code || '').trim().toUpperCase();
-
-    const registerFailure = (msg: string) => {
-      const nextFailures = guardState.failures + 1;
-      const lockedUntil = nextFailures >= 3 ? now + 5 * 60 * 1000 : 0;
-      this.safeSetItem(
-        guardKey,
-        JSON.stringify({
-          failures: nextFailures >= 3 ? 0 : nextFailures,
-          lockedUntil,
-        })
-      );
-      return {
-        ok: false,
-        message: lockedUntil > 0
-          ? '3 tentativas falhas consecutivas. Vínculo bloqueado por 5 minutos por segurança.'
-          : msg,
-      };
-    };
-
-    if (!normalizedHandle || !/^[A-Z0-9]{8}$/.test(normalizedCode)) {
-      return registerFailure('Código ou @ da Empresa inválido.');
-    }
-
-    const registry = this.getTeamLinksRegistry();
-    const regEntry = registry[normalizedHandle];
-
-    if (!regEntry || regEntry.code !== normalizedCode || now >= Number(regEntry.expiresAt || 0)) {
-      if (regEntry && now >= Number(regEntry.expiresAt || 0)) {
-        delete registry[normalizedHandle];
-        this.safeSetItem('opensketch_team_links_registry', JSON.stringify(registry));
-      }
-      return registerFailure('Código ou @ da Empresa inválido ou expirado.');
-    }
-
-    // Uso único (Burn-on-Use): invalida e destrói imediatamente após validação
-    const targetOwnerUid = regEntry.ownerUid || this.activeUserUid;
-    const resolvedName = regEntry.companyName || normalizedHandle;
-    delete registry[normalizedHandle];
-    this.safeSetItem('opensketch_team_links_registry', JSON.stringify(registry));
-    try {
-      localStorage.removeItem(guardKey);
-    } catch (err: unknown) {
-      logClientWarning('AppStorage.op_19599', err);
-    }
-
-    // Isolamento estrito: concede exclusivamente role 'colaborador' em PERSONAL (Meu Trabalho)
-    const personalProfile = this.getProfile('PERSONAL');
-    this.saveProfile('PERSONAL', {
-      ...personalProfile,
-      linkedCompany: {
-        companyUsername: normalizedHandle,
-        companyName: resolvedName,
-        code: normalizedCode,
-        role: 'colaborador',
-        linkedAt: new Date().toISOString(),
-      },
-    });
-
-    // Registra o colaborador no escopo da empresa dona do código (sem vazar dados de outros gestores)
-    const corpTeamKey = `opensketch_${targetOwnerUid}_empresa_equipe`;
-    let existingMembers: TeamMemberRecord[] = [];
-    try {
-      const raw = this.safeGetItem(corpTeamKey);
-      existingMembers = raw ? (JSON.parse(raw) as TeamMemberRecord[]) : [];
-      if (!Array.isArray(existingMembers)) existingMembers = [];
-    } catch {
-      existingMembers = [];
-    }
-
-    const collabName = (personalProfile.fullName || 'Colaborador').trim();
-    const collabHandle = (personalProfile.username || personalProfile.email || '@colaborador').trim();
-    const existingIdx = existingMembers.findIndex(
-      (m) => m.handleOrEmail.toLowerCase() === collabHandle.toLowerCase()
-    );
-    if (existingIdx >= 0) {
-      existingMembers[existingIdx] = {
-        ...existingMembers[existingIdx],
-        ownerUid: targetOwnerUid,
-        companyHandle: normalizedHandle,
-        name: collabName,
-        status: 'VINCULADO',
-      };
-    } else {
-      existingMembers.unshift({
-        id: `MEM-${Date.now()}`,
-        ownerUid: targetOwnerUid,
-        companyHandle: normalizedHandle,
-        name: collabName,
-        handleOrEmail: collabHandle,
-        status: 'VINCULADO',
-        commissionPct: 20,
-        goalAmount: 2000,
-        linkedAt: new Date().toISOString(),
-        sales: [],
-      });
-    }
-    this.safeSetItem(corpTeamKey, JSON.stringify(existingMembers));
-
-    return {
-      ok: true,
-      companyName: resolvedName,
-      message: `✓ Conta vinculada como colaborador em ${resolvedName} (${normalizedHandle})!`,
-    };
   }
 
   public static getTeamMembers(): TeamMemberRecord[] {
@@ -915,6 +728,134 @@ export class AppStorage {
     return this.saveTeamMembers(members);
   }
 
+  public static updateTeamMemberDetails(
+    memberId: string,
+    updates: { name: string; handleOrEmail: string; commissionPct: number }
+  ): TeamMemberRecord[] {
+    const members = this.getTeamMembers().map((m) => {
+      if (m.id !== memberId || (m.ownerUid && m.ownerUid !== this.activeUserUid)) return m;
+      return {
+        ...m,
+        name: updates.name.trim() || m.name,
+        handleOrEmail: updates.handleOrEmail.trim() || m.handleOrEmail,
+        commissionPct: Math.max(0, Math.min(100, updates.commissionPct)),
+      };
+    });
+    return this.saveTeamMembers(members);
+  }
+
+  public static archiveTeamMember(memberId: string): TeamMemberRecord[] {
+    const members = this.getTeamMembers().map((m) => {
+      if (m.id !== memberId || (m.ownerUid && m.ownerUid !== this.activeUserUid)) return m;
+      return {
+        ...m,
+        status: 'ARQUIVADO' as const,
+        archivedAt: new Date().toISOString(),
+      };
+    });
+    return this.saveTeamMembers(members);
+  }
+
+  public static reactivateTeamMember(memberId: string): TeamMemberRecord[] {
+    const members = this.getTeamMembers().map((m) => {
+      if (m.id !== memberId || (m.ownerUid && m.ownerUid !== this.activeUserUid)) return m;
+      return {
+        ...m,
+        status: m.linkedMemberUid ? ('VINCULADO' as const) : ('ATIVO' as const),
+        archivedAt: undefined,
+      };
+    });
+    return this.saveTeamMembers(members);
+  }
+
+  public static mergeRemoteLinkedMembers(
+    remoteMembers: Array<{
+      memberUid: string;
+      companyUsername: string;
+      name: string;
+      handleOrEmail: string;
+      status: 'VINCULADO' | 'DESVINCULADO';
+      linkedAt: string;
+    }>
+  ): TeamMemberRecord[] {
+    const current = this.getTeamMembers();
+    const next = [...current];
+    let changed = false;
+
+    for (const remote of remoteMembers) {
+      const idx = next.findIndex(
+        (m) =>
+          (m.linkedMemberUid && m.linkedMemberUid === remote.memberUid) ||
+          (remote.handleOrEmail && m.handleOrEmail.toLowerCase() === remote.handleOrEmail.toLowerCase())
+      );
+      const mappedStatus: TeamMemberRecord['status'] =
+        remote.status === 'DESVINCULADO' ? 'ARQUIVADO' : 'VINCULADO';
+
+      if (idx >= 0) {
+        const existing = next[idx];
+        const nextStatus = existing.status === 'ARQUIVADO' && remote.status === 'DESVINCULADO'
+          ? 'ARQUIVADO'
+          : mappedStatus;
+        if (
+          existing.linkedMemberUid !== remote.memberUid ||
+          existing.status !== nextStatus ||
+          existing.name !== remote.name
+        ) {
+          next[idx] = {
+            ...existing,
+            linkedMemberUid: remote.memberUid,
+            companyHandle: remote.companyUsername || existing.companyHandle,
+            name: remote.name || existing.name,
+            handleOrEmail: remote.handleOrEmail || existing.handleOrEmail,
+            status: nextStatus,
+          };
+          changed = true;
+        }
+      } else {
+        next.unshift({
+          id: `LINK-${remote.memberUid}`,
+          ownerUid: this.activeUserUid,
+          linkedMemberUid: remote.memberUid,
+          companyHandle: remote.companyUsername,
+          name: remote.name || 'Colaborador',
+          handleOrEmail: remote.handleOrEmail || `@${remote.memberUid.slice(0, 8)}`,
+          status: mappedStatus,
+          commissionPct: 20,
+          goalAmount: 2000,
+          linkedAt: remote.linkedAt || new Date().toISOString(),
+          sales: [],
+        });
+        changed = true;
+      }
+    }
+
+    return changed ? this.saveTeamMembers(next) : current;
+  }
+
+  public static getTeamGroupGoal(): number {
+    const key = this.getKey('team_group_goal', 'empresa');
+    try {
+      const raw = this.safeGetItem(key);
+      if (raw !== null) {
+        const num = Number(raw);
+        if (Number.isFinite(num) && num >= 0) return num;
+      }
+    } catch {
+      // Fallback para meta do perfil corporativo
+    }
+    const corp = this.getProfile('CORPORATE') as UserProfileData & { teamGroupGoal?: number };
+    return typeof corp.teamGroupGoal === 'number' && corp.teamGroupGoal >= 0 ? corp.teamGroupGoal : 10000;
+  }
+
+  public static saveTeamGroupGoal(goalAmount: number): number {
+    const clean = Math.max(0, Number(goalAmount) || 0);
+    const key = this.getKey('team_group_goal', 'empresa');
+    this.safeSetItem(key, String(clean));
+    const corp = this.getProfile('CORPORATE') as UserProfileData & { teamGroupGoal?: number };
+    this.saveProfile('CORPORATE', { ...corp, teamGroupGoal: clean } as UserProfileData);
+    return clean;
+  }
+
   public static addTeamMemberSale(
     memberId: string,
     sale: { productName: string; grossAmount: number; commissionRate?: number; soldAt?: string }
@@ -926,15 +867,35 @@ export class AppStorage {
       const commissionAmount = Number(((gross * rate) / 100).toFixed(2));
       const newSale: TeamSaleRecord = {
         id: `SALE-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-        productName: sale.productName.trim() || 'Plano / Serviço',
+        productName: sale.productName.trim() || 'Serviço / Produto',
         grossAmount: gross,
         commissionRate: rate,
         commissionAmount,
         soldAt: sale.soldAt || new Date().toISOString(),
+        status: 'CONCLUIDA',
       };
       return {
         ...m,
         sales: [newSale, ...m.sales],
+      };
+    });
+    return this.saveTeamMembers(members);
+  }
+
+  public static toggleTeamSaleRefund(memberId: string, saleId: string): TeamMemberRecord[] {
+    const members = this.getTeamMembers().map((m) => {
+      if (m.id !== memberId || (m.ownerUid && m.ownerUid !== this.activeUserUid)) return m;
+      return {
+        ...m,
+        sales: m.sales.map((s) => {
+          if (s.id !== saleId) return s;
+          const isRefunded = s.status === 'ESTORNADA';
+          return {
+            ...s,
+            status: isRefunded ? ('CONCLUIDA' as const) : ('ESTORNADA' as const),
+            cancelledAt: isRefunded ? undefined : new Date().toISOString(),
+          };
+        }),
       };
     });
     return this.saveTeamMembers(members);

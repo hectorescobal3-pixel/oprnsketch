@@ -1,14 +1,18 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { WorkspaceContext } from '../components/HeaderNavigation';
 import { AppStorage, TeamMemberRecord, TeamSaleRecord } from '../services/app-storage';
+import { fetchWithAuthRetry, getFirebaseAuthClient } from '../services/firebase-client';
+import { getApiBaseUrl } from '../services/user-plan-service';
 import { formatBRL } from '../utils/formatters';
+import { logClientWarning } from '../utils/safe-log';
 
 interface MinhaEquipeViewProps {
   context: WorkspaceContext;
+  onNavigateModule?: (moduleId: 'configuracoes') => void;
 }
 
 type TeamPeriodFilter = 'today' | 'week' | 'month' | 'year' | 'last30' | 'custom';
-type IndividualPeriodFilter = 'week' | 'month' | 'year' | 'custom';
+type IndividualPeriodFilter = 'today' | 'week' | 'month' | 'year' | 'custom';
 
 function isSaleInPeriod(
   soldAtIso: string,
@@ -19,36 +23,37 @@ function isSaleInPeriod(
   const saleDate = new Date(soldAtIso);
   if (Number.isNaN(saleDate.getTime())) return false;
   const now = new Date();
+  const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
 
   if (period === 'today') {
     const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-    return saleDate >= start && saleDate <= now;
+    return saleDate >= start && saleDate <= endOfToday;
   }
   if (period === 'week') {
     const day = now.getDay();
     const diffToMonday = day === 0 ? 6 : day - 1;
     const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - diffToMonday, 0, 0, 0, 0);
-    return saleDate >= start && saleDate <= now;
+    return saleDate >= start && saleDate <= endOfToday;
   }
   if (period === 'month') {
     const start = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
-    return saleDate >= start && saleDate <= now;
+    return saleDate >= start && saleDate <= endOfToday;
   }
   if (period === 'year') {
     const start = new Date(now.getFullYear(), 0, 1, 0, 0, 0, 0);
-    return saleDate >= start && saleDate <= now;
+    return saleDate >= start && saleDate <= endOfToday;
   }
   if (period === 'last30') {
     const start = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-    return saleDate >= start && saleDate <= now;
+    return saleDate >= start && saleDate <= endOfToday;
   }
   if (period === 'custom') {
     if (customStart) {
-      const s = new Date(`${customStart}T00:00:00`);
+      const s = new Date(`${customStart}T00:00:00.000`);
       if (!Number.isNaN(s.getTime()) && saleDate < s) return false;
     }
     if (customEnd) {
-      const e = new Date(`${customEnd}T23:59:59`);
+      const e = new Date(`${customEnd}T23:59:59.999`);
       if (!Number.isNaN(e.getTime()) && saleDate > e) return false;
     }
     return true;
@@ -57,16 +62,40 @@ function isSaleInPeriod(
 }
 
 function getGoalForPeriod(member: TeamMemberRecord, period: TeamPeriodFilter | IndividualPeriodFilter): number {
-  if (period === 'week') return member.weeklyGoal ?? Math.round((member.goalAmount || 2000) / 4);
-  if (period === 'year') return member.yearlyGoal ?? (member.goalAmount || 2000) * 12;
-  return member.monthlyGoal ?? (member.goalAmount || 2000);
+  const baseMonthly = member.monthlyGoal ?? (member.goalAmount || 2000);
+  if (period === 'today') return Math.max(1, Math.round(baseMonthly / 30));
+  if (period === 'week') return member.weeklyGoal ?? Math.max(1, Math.round(baseMonthly / 4));
+  if (period === 'year') return member.yearlyGoal ?? baseMonthly * 12;
+  return baseMonthly;
 }
 
-export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context }) => {
+function getGroupGoalForPeriod(baseMonthlyGroupGoal: number, period: TeamPeriodFilter): number {
+  const safeBase = Math.max(0, baseMonthlyGroupGoal);
+  if (period === 'today') return Math.round(safeBase / 30);
+  if (period === 'week') return Math.round(safeBase / 4);
+  if (period === 'year') return safeBase * 12;
+  return safeBase;
+}
+
+function isConcludedSale(sale: TeamSaleRecord): boolean {
+  return sale.status !== 'ESTORNADA';
+}
+
+export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context, onNavigateModule }) => {
   const [members, setMembers] = useState<TeamMemberRecord[]>(() => AppStorage.getTeamMembers());
   const [teamPeriod, setTeamPeriod] = useState<TeamPeriodFilter>('month');
   const [customStart, setCustomStart] = useState<string>('');
   const [customEnd, setCustomEnd] = useState<string>('');
+  const [showArchived, setShowArchived] = useState<boolean>(true);
+
+  // Meta do Grupo / Equipe
+  const [groupGoalMonthly, setGroupGoalMonthly] = useState<number>(() => AppStorage.getTeamGroupGoal());
+  const [isEditingGroupGoal, setIsEditingGroupGoal] = useState<boolean>(false);
+  const [groupGoalInput, setGroupGoalInput] = useState<string>(() => String(AppStorage.getTeamGroupGoal()));
+
+  // Sincronização remota com backend (GET /api/team/members) sem mascarar erros
+  const [isSyncingTeam, setIsSyncingTeam] = useState<boolean>(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
 
   // Navegação para página individual dedicada do colaborador
   const [selectedMemberId, setSelectedMemberId] = useState<string | null>(null);
@@ -75,9 +104,8 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context }) => 
   const [indCustomEnd, setIndCustomEnd] = useState<string>('');
   const [hoveredSliceIndex, setHoveredSliceIndex] = useState<number | null>(null);
   const [isEditingGoal, setIsEditingGoal] = useState(false);
-  const [showBothPlans, setShowBothPlans] = useState<boolean>(true);
-  const [singlePlanFilter, setSinglePlanFilter] = useState<'mensal' | 'vitalicio'>('mensal');
-  const [confirmingClearSales, setConfirmingClearSales] = useState<boolean>(false);
+  const [isEditingMember, setIsEditingMember] = useState(false);
+  const [confirmingArchive, setConfirmingArchive] = useState(false);
 
   // Adicionar colaborador manualmente
   const [showAddForm, setShowAddForm] = useState(false);
@@ -86,30 +114,76 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context }) => 
   const [newCollabGoal, setNewCollabGoal] = useState('2000');
   const [newCollabComm, setNewCollabComm] = useState('20');
 
+  // Edição dos dados do colaborador
+  const [editMemberName, setEditMemberName] = useState('');
+  const [editMemberHandle, setEditMemberHandle] = useState('');
+  const [editMemberComm, setEditMemberComm] = useState('');
+
   // Edição da meta individual
   const [editGoalAmount, setEditGoalAmount] = useState('');
   const [editGoalSalesCount, setEditGoalSalesCount] = useState('');
   const [editCommPct, setEditCommPct] = useState('');
 
-  // Registro manual de venda
-  const [saleProduct, setSaleProduct] = useState<'Plano Mensal' | 'Plano Vitalício' | 'Ambos (Mensal + Vitalício)' | 'Outro / Personalizado'>('Plano Vitalício');
-  const [customSaleProductName, setCustomSaleProductName] = useState('');
-  const [launchBothPlans, setLaunchBothPlans] = useState<boolean>(false);
-  const [saleAmount, setSaleAmount] = useState('119.99');
+  // Registro manual de venda (100% genérico para o negócio do usuário)
+  const [saleProductName, setSaleProductName] = useState('');
+  const [saleAmount, setSaleAmount] = useState('');
   const [saleCommRate, setSaleCommRate] = useState('');
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
 
   const corpProfile = AppStorage.getProfile(context.type);
 
+  const syncRemoteTeamMembers = useCallback(async () => {
+    const apiBase = getApiBaseUrl();
+    if (!apiBase || !getFirebaseAuthClient()?.currentUser) return;
+    setIsSyncingTeam(true);
+    setSyncError(null);
+    try {
+      const res = await fetchWithAuthRetry(`${apiBase}/api/team/members`, {
+        method: 'GET',
+      });
+      if (!res.ok) {
+        const errPayload = (await res.json().catch(() => ({}))) as { message?: string };
+        setSyncError(
+          errPayload.message ||
+            `Não foi possível sincronizar os colaboradores vinculados no servidor (HTTP ${res.status}).`
+        );
+        return;
+      }
+      const data = (await res.json()) as {
+        members?: Array<{
+          memberUid: string;
+          companyUsername: string;
+          name: string;
+          handleOrEmail: string;
+          status: 'VINCULADO' | 'DESVINCULADO';
+          linkedAt: string;
+        }>;
+      };
+      if (Array.isArray(data.members)) {
+        const merged = AppStorage.mergeRemoteLinkedMembers(data.members);
+        setMembers(merged);
+      }
+    } catch (err: unknown) {
+      logClientWarning('MinhaEquipeView.syncRemoteTeamMembers', err);
+      setSyncError('Falha de conexão ao sincronizar colaboradores vinculados na nuvem.');
+    } finally {
+      setIsSyncingTeam(false);
+    }
+  }, []);
+
   useEffect(() => {
-    const onCloudSynced = () => setMembers(AppStorage.getTeamMembers());
+    void syncRemoteTeamMembers();
+    const onCloudSynced = () => {
+      setMembers(AppStorage.getTeamMembers());
+      setGroupGoalMonthly(AppStorage.getTeamGroupGoal());
+    };
     window.addEventListener('opensketch:cloud-synced', onCloudSynced);
     return () => window.removeEventListener('opensketch:cloud-synced', onCloudSynced);
-  }, []);
+  }, [syncRemoteTeamMembers]);
 
   const showNotice = (msg: string) => {
     setFeedbackMsg(msg);
-    setTimeout(() => setFeedbackMsg(null), 3200);
+    setTimeout(() => setFeedbackMsg(null), 3500);
   };
 
   const memberSummaries = useMemo(() => {
@@ -117,8 +191,9 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context }) => 
       const periodSales: TeamSaleRecord[] = member.sales.filter((s) =>
         isSaleInPeriod(s.soldAt, teamPeriod, customStart, customEnd)
       );
-      const totalSold = periodSales.reduce((acc, s) => acc + s.grossAmount, 0);
-      const totalCommission = periodSales.reduce((acc, s) => acc + s.commissionAmount, 0);
+      const concludedSales = periodSales.filter(isConcludedSale);
+      const totalSold = concludedSales.reduce((acc, s) => acc + s.grossAmount, 0);
+      const totalCommission = concludedSales.reduce((acc, s) => acc + s.commissionAmount, 0);
       const periodGoal = getGoalForPeriod(member, teamPeriod);
       const progressPct =
         periodGoal > 0 ? Math.min(100, Math.round((totalSold / periodGoal) * 100)) : 0;
@@ -128,12 +203,13 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context }) => 
         totalSold,
         totalCommission,
         periodGoal,
-        salesCount: periodSales.length,
+        salesCount: concludedSales.length,
         progressPct,
       };
     });
   }, [members, teamPeriod, customStart, customEnd]);
 
+  // KPIs consolidados preservam vendas históricas mesmo de colaboradores arquivados/desvinculados
   const teamTotals = useMemo(() => {
     return memberSummaries.reduce(
       (acc, item) => ({
@@ -145,63 +221,49 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context }) => 
     );
   }, [memberSummaries]);
 
+  const activeMembersCount = useMemo(
+    () => members.filter((m) => m.status !== 'ARQUIVADO').length,
+    [members]
+  );
+
+  const visibleMemberSummaries = useMemo(
+    () => (showArchived ? memberSummaries : memberSummaries.filter((i) => i.member.status !== 'ARQUIVADO')),
+    [memberSummaries, showArchived]
+  );
+
+  const groupPeriodGoal = getGroupGoalForPeriod(groupGoalMonthly, teamPeriod);
+  const groupProgressPct =
+    groupPeriodGoal > 0 ? Math.min(100, Math.round((teamTotals.totalSold / groupPeriodGoal) * 100)) : 0;
+
   const selectedMember = useMemo(
     () => members.find((m) => m.id === selectedMemberId) || null,
     [members, selectedMemberId]
   );
-
-  const classifySalePlan = (productName: string): 'mensal' | 'vitalicio' | 'outro' => {
-    const lower = (productName || '').toLowerCase();
-    if (lower.includes('mensal')) return 'mensal';
-    if (lower.includes('vital')) return 'vitalicio';
-    return 'outro';
-  };
 
   const individualData = useMemo(() => {
     if (!selectedMember) return null;
     const periodSales = selectedMember.sales.filter((s) =>
       isSaleInPeriod(s.soldAt, indPeriod, indCustomStart, indCustomEnd)
     );
+    const concludedSales = periodSales.filter(isConcludedSale);
+    const refundedSales = periodSales.filter((s) => !isConcludedSale(s));
 
-    const mensalSales = periodSales.filter((s) => classifySalePlan(s.productName) === 'mensal');
-    const vitalicioSales = periodSales.filter((s) => classifySalePlan(s.productName) === 'vitalicio');
-    const outroSales = periodSales.filter((s) => classifySalePlan(s.productName) === 'outro');
-
-    const mensalTotal = mensalSales.reduce((acc, s) => acc + s.grossAmount, 0);
-    const vitalicioTotal = vitalicioSales.reduce((acc, s) => acc + s.grossAmount, 0);
-    const outroTotal = outroSales.reduce((acc, s) => acc + s.grossAmount, 0);
-
-    const filteredSales = showBothPlans
-      ? periodSales
-      : singlePlanFilter === 'mensal'
-      ? mensalSales
-      : vitalicioSales;
-
-    const totalSold = filteredSales.reduce((acc, s) => acc + s.grossAmount, 0);
-    const totalCommission = filteredSales.reduce((acc, s) => acc + s.commissionAmount, 0);
+    const totalSold = concludedSales.reduce((acc, s) => acc + s.grossAmount, 0);
+    const totalCommission = concludedSales.reduce((acc, s) => acc + s.commissionAmount, 0);
+    const refundedTotal = refundedSales.reduce((acc, s) => acc + s.grossAmount, 0);
     const targetGoal = getGoalForPeriod(selectedMember, indPeriod);
     const progressPct =
       targetGoal > 0 ? Math.min(100, Math.round((totalSold / targetGoal) * 100)) : 0;
 
-    // Distribuição para o gráfico de pizza (Mensal + Vitalício + Restante da Meta)
     const remainingGoal = Math.max(0, targetGoal - totalSold);
     const chartBase = Math.max(totalSold + remainingGoal, 1);
 
     const rawPie: Array<{ label: string; value: number; color: string }> = [];
-    if (showBothPlans) {
-      if (mensalTotal > 0) rawPie.push({ label: 'Plano Mensal', value: mensalTotal, color: '#3B82F6' });
-      if (vitalicioTotal > 0) rawPie.push({ label: 'Plano Vitalício', value: vitalicioTotal, color: '#10B981' });
-      if (outroTotal > 0) rawPie.push({ label: 'Outros / Avulsos', value: outroTotal, color: '#F59E0B' });
-      if (remainingGoal > 0 || rawPie.length === 0) {
-        rawPie.push({ label: 'Restante da Meta', value: remainingGoal, color: '#272C34' });
-      }
-    } else {
-      const planLabel = singlePlanFilter === 'mensal' ? 'Plano Mensal' : 'Plano Vitalício';
-      const planColor = singlePlanFilter === 'mensal' ? '#3B82F6' : '#10B981';
-      if (totalSold > 0) rawPie.push({ label: planLabel, value: totalSold, color: planColor });
-      if (remainingGoal > 0 || rawPie.length === 0) {
-        rawPie.push({ label: 'Restante da Meta', value: remainingGoal, color: '#272C34' });
-      }
+    if (totalSold > 0) {
+      rawPie.push({ label: 'Vendas Concluídas', value: totalSold, color: '#10B981' });
+    }
+    if (remainingGoal > 0 || rawPie.length === 0) {
+      rawPie.push({ label: 'Restante da Meta', value: remainingGoal, color: '#272C34' });
     }
 
     const pieItems = rawPie.map((item) => ({
@@ -209,7 +271,6 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context }) => 
       percentage: Math.round((item.value / chartBase) * 100),
     }));
 
-    // Construção das fatias SVG no mesmo padrão do módulo Metas e Objetivos
     let accumulatedAngle = 0;
     const radius = 70;
     const center = 100;
@@ -234,32 +295,37 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context }) => 
 
     return {
       member: selectedMember,
-      filteredSales,
+      periodSales,
+      concludedCount: concludedSales.length,
+      refundedCount: refundedSales.length,
+      refundedTotal,
       totalSold,
       totalCommission,
-      mensalTotal,
-      vitalicioTotal,
-      mensalCount: mensalSales.length,
-      vitalicioCount: vitalicioSales.length,
-      salesCount: filteredSales.length,
       targetGoal,
       progressPct,
       pieItems,
       donutSlices,
     };
-  }, [selectedMember, indPeriod, indCustomStart, indCustomEnd, showBothPlans, singlePlanFilter]);
+  }, [selectedMember, indPeriod, indCustomStart, indCustomEnd]);
 
   const openMemberPage = (member: TeamMemberRecord) => {
     setSelectedMemberId(member.id);
     setIndPeriod('month');
     setIsEditingGoal(false);
+    setIsEditingMember(false);
+    setConfirmingArchive(false);
     setHoveredSliceIndex(null);
     setEditGoalAmount(String(getGoalForPeriod(member, 'month')));
     setEditGoalSalesCount(
       typeof member.goalSalesCount === 'number' ? String(member.goalSalesCount) : ''
     );
     setEditCommPct(String(member.commissionPct));
+    setEditMemberName(member.name);
+    setEditMemberHandle(member.handleOrEmail);
+    setEditMemberComm(String(member.commissionPct));
     setSaleCommRate(String(member.commissionPct));
+    setSaleProductName('');
+    setSaleAmount('');
   };
 
   const handleChangeIndividualPeriod = (nextPeriod: IndividualPeriodFilter) => {
@@ -285,6 +351,57 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context }) => 
     showNotice('✓ Colaborador adicionado à equipe!');
   };
 
+  const handleSaveGroupGoal = (e: React.FormEvent) => {
+    e.preventDefault();
+    const saved = AppStorage.saveTeamGroupGoal(Number(groupGoalInput) || 0);
+    setGroupGoalMonthly(saved);
+    setIsEditingGroupGoal(false);
+    showNotice(`✓ Meta mensal do grupo atualizada para ${formatBRL(saved)}!`);
+  };
+
+  const handleSaveMemberDetails = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedMember || !editMemberName.trim() || !editMemberHandle.trim()) return;
+    const commVal = Math.max(0, Math.min(100, Number(editMemberComm) || 0));
+    const updated = AppStorage.updateTeamMemberDetails(selectedMember.id, {
+      name: editMemberName,
+      handleOrEmail: editMemberHandle,
+      commissionPct: commVal,
+    });
+    setMembers(updated);
+    setSaleCommRate(String(commVal));
+    setEditCommPct(String(commVal));
+    setIsEditingMember(false);
+    showNotice(`✓ Dados de ${editMemberName.trim()} atualizados!`);
+  };
+
+  const handleArchiveOrReactivateMember = async () => {
+    if (!selectedMember) return;
+    if (selectedMember.status === 'ARQUIVADO') {
+      const updated = AppStorage.reactivateTeamMember(selectedMember.id);
+      setMembers(updated);
+      showNotice(`✓ ${selectedMember.name} reativado na equipe!`);
+      return;
+    }
+    const updated = AppStorage.archiveTeamMember(selectedMember.id);
+    setMembers(updated);
+    setConfirmingArchive(false);
+    if (selectedMember.linkedMemberUid) {
+      try {
+        const apiBase = getApiBaseUrl();
+        if (apiBase && getFirebaseAuthClient()?.currentUser) {
+          await fetchWithAuthRetry(
+            `${apiBase}/api/team/members/${encodeURIComponent(selectedMember.linkedMemberUid)}`,
+            { method: 'DELETE' }
+          );
+        }
+      } catch (err: unknown) {
+        logClientWarning('MinhaEquipeView.unlinkRemoteMember', err);
+      }
+    }
+    showNotice(`✓ ${selectedMember.name} desvinculado/arquivado (histórico de vendas preservado).`);
+  };
+
   const handleSaveMemberGoal = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedMember) return;
@@ -299,6 +416,7 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context }) => 
     );
     setMembers(updated);
     setSaleCommRate(editCommPct);
+    setEditMemberComm(editCommPct);
     setIsEditingGoal(false);
     showNotice(`✓ Meta (${periodKey === 'week' ? 'Semana' : periodKey === 'year' ? 'Ano' : 'Mês'}) de ${selectedMember.name} atualizada!`);
   };
@@ -306,37 +424,33 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context }) => 
   const handleRegisterSale = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedMember) return;
-    const rate =
-      saleCommRate.trim() !== '' ? Number(saleCommRate) || 0 : selectedMember.commissionPct;
-
-    if (launchBothPlans || saleProduct === 'Ambos (Mensal + Vitalício)') {
-      AppStorage.addTeamMemberSale(selectedMember.id, {
-        productName: 'Plano Mensal',
-        grossAmount: 39.99,
-        commissionRate: rate,
-      });
-      const updated = AppStorage.addTeamMemberSale(selectedMember.id, {
-        productName: 'Plano Vitalício',
-        grossAmount: 119.99,
-        commissionRate: rate,
-      });
-      setMembers(updated);
-      showNotice(`✓ Vendas de Plano Mensal (R$ 39,99) + Plano Vitalício (R$ 119,99) registradas para ${selectedMember.name}!`);
+    const gross = Number(String(saleAmount).replace(',', '.')) || 0;
+    if (gross <= 0) {
+      showNotice('Informe um valor bruto maior que zero para registrar a venda.');
       return;
     }
+    const rate =
+      saleCommRate.trim() !== ''
+        ? Math.max(0, Math.min(100, Number(String(saleCommRate).replace(',', '.')) || 0))
+        : selectedMember.commissionPct;
+    const resolvedProductName = saleProductName.trim() || 'Serviço / Produto';
 
-    const gross = Number(saleAmount) || 0;
-    if (gross <= 0) return;
-    const resolvedProductName =
-      saleProduct === 'Outro / Personalizado'
-        ? customSaleProductName.trim() || 'Serviço / Produto Avulso'
-        : saleProduct;
     const updated = AppStorage.addTeamMemberSale(selectedMember.id, {
       productName: resolvedProductName,
       grossAmount: gross,
       commissionRate: rate,
     });
     setMembers(updated);
+    setSaleProductName('');
+    setSaleAmount('');
+
+    AppStorage.recordProgressEvent('CORPORATE', {
+      module: 'financeiro',
+      actionType: 'team_sale_registered',
+      contextTag: 'fechado',
+      summary: `Venda de ${formatBRL(gross)} registrada na equipe (${selectedMember.name})`,
+    });
+
     showNotice(`✓ Venda de ${formatBRL(gross)} registrada para ${selectedMember.name}!`);
   };
 
@@ -360,32 +474,33 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context }) => 
   };
 
   // ============================================================================
-  // PÁGINA INDIVIDUAL DEDICADA DO COLABORADOR (Espelhando Metas e Objetivos)
+  // PÁGINA INDIVIDUAL DEDICADA DO COLABORADOR
   // ============================================================================
   if (individualData) {
     const {
       member,
-      filteredSales,
+      periodSales,
+      concludedCount,
+      refundedCount,
+      refundedTotal,
       totalSold,
       totalCommission,
-      mensalTotal,
-      vitalicioTotal,
-      mensalCount,
-      vitalicioCount,
-      salesCount,
       targetGoal,
       progressPct,
       pieItems,
       donutSlices,
     } = individualData;
     const periodTitle =
-      indPeriod === 'week'
+      indPeriod === 'today'
+        ? 'Hoje'
+        : indPeriod === 'week'
         ? 'Semana'
         : indPeriod === 'year'
         ? 'Ano'
         : indPeriod === 'custom'
         ? 'Período Personalizado'
         : 'Mês';
+    const isArchived = member.status === 'ARQUIVADO';
 
     return (
       <div
@@ -402,7 +517,7 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context }) => 
         }}
       >
         {/* Botão Voltar + Cabeçalho do Colaborador */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '12px' }}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
             <button
               type="button"
@@ -422,35 +537,144 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context }) => 
               ← Voltar para Minha Equipe
             </button>
             <div>
-              <h1 style={{ margin: 0, fontSize: '24px', fontWeight: 700, color: '#F8FAFC' }}>
-                {member.name}
-              </h1>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                <h1 style={{ margin: 0, fontSize: '24px', fontWeight: 700, color: '#F8FAFC' }}>
+                  {member.name}
+                </h1>
+                <span
+                  style={{
+                    fontSize: '11px',
+                    fontWeight: 700,
+                    padding: '3px 9px',
+                    borderRadius: '999px',
+                    backgroundColor: isArchived ? 'rgba(148, 163, 184, 0.16)' : 'rgba(16, 185, 129, 0.16)',
+                    border: isArchived ? '1px solid #64748B' : '1px solid #10B981',
+                    color: isArchived ? '#CBD5E1' : '#A7F3D0',
+                  }}
+                >
+                  {member.status}
+                </span>
+              </div>
               <div style={{ fontSize: '13px', color: '#94A3B8', marginTop: '3px' }}>
-                {member.handleOrEmail} • Comissão padrão: {member.commissionPct}% • Status: {member.status}
+                {member.handleOrEmail} • Comissão padrão: {member.commissionPct}%
               </div>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              setIsEditingGoal((prev) => !prev);
-              setEditGoalAmount(String(targetGoal));
-              setEditCommPct(String(member.commissionPct));
-            }}
-            style={{
-              padding: '10px 16px',
-              borderRadius: '10px',
-              border: '1px solid #4A7296',
-              backgroundColor: '#2C4863',
-              color: '#FFFFFF',
-              fontSize: '13px',
-              fontWeight: 700,
-              cursor: 'pointer',
-            }}
-          >
-            {isEditingGoal ? 'Fechar Edição de Meta' : `⚙️ Editar Meta (${periodTitle})`}
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              onClick={() => {
+                setIsEditingMember((prev) => !prev);
+                setIsEditingGoal(false);
+                setEditMemberName(member.name);
+                setEditMemberHandle(member.handleOrEmail);
+                setEditMemberComm(String(member.commissionPct));
+              }}
+              style={{
+                padding: '9px 14px',
+                borderRadius: '9px',
+                border: '1px solid #2C333D',
+                backgroundColor: '#1C1E22',
+                color: '#E2E8F0',
+                fontSize: '12.5px',
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              {isEditingMember ? 'Fechar Edição' : '✏️ Editar Colaborador'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setIsEditingGoal((prev) => !prev);
+                setIsEditingMember(false);
+                setEditGoalAmount(String(targetGoal));
+                setEditCommPct(String(member.commissionPct));
+              }}
+              style={{
+                padding: '9px 14px',
+                borderRadius: '9px',
+                border: '1px solid #4A7296',
+                backgroundColor: '#2C4863',
+                color: '#FFFFFF',
+                fontSize: '12.5px',
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              {isEditingGoal ? 'Fechar Meta' : `⚙️ Editar Meta (${periodTitle})`}
+            </button>
+            {isArchived ? (
+              <button
+                type="button"
+                onClick={() => void handleArchiveOrReactivateMember()}
+                style={{
+                  padding: '9px 14px',
+                  borderRadius: '9px',
+                  border: '1px solid #10B981',
+                  backgroundColor: 'rgba(16, 185, 129, 0.14)',
+                  color: '#A7F3D0',
+                  fontSize: '12.5px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Reativar Colaborador
+              </button>
+            ) : confirmingArchive ? (
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                <button
+                  type="button"
+                  onClick={() => void handleArchiveOrReactivateMember()}
+                  style={{
+                    padding: '8px 12px',
+                    borderRadius: '8px',
+                    border: '1px solid #EF4444',
+                    backgroundColor: 'rgba(239, 68, 68, 0.2)',
+                    color: '#FECACA',
+                    fontSize: '12px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Confirmar Desvínculo
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmingArchive(false)}
+                  style={{
+                    padding: '8px 10px',
+                    borderRadius: '8px',
+                    border: '1px solid #2C333D',
+                    backgroundColor: '#121417',
+                    color: '#94A3B8',
+                    fontSize: '12px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Cancelar
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmingArchive(true)}
+                style={{
+                  padding: '9px 14px',
+                  borderRadius: '9px',
+                  border: '1px solid #3F272B',
+                  backgroundColor: 'rgba(239, 68, 68, 0.08)',
+                  color: '#FCA5A5',
+                  fontSize: '12.5px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                Desvincular / Arquivar
+              </button>
+            )}
+          </div>
         </div>
 
         {feedbackMsg && (
@@ -469,13 +693,52 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context }) => 
           </div>
         )}
 
-        {/* 1. Seletor de Período Individual (Semana / Mês / Ano / Personalizado) */}
+        {/* Edição de Dados do Colaborador */}
+        {isEditingMember && (
+          <form onSubmit={handleSaveMemberDetails} style={{ ...cardStyle, borderColor: '#3B82F6' }}>
+            <h2 style={{ margin: '0 0 12px 0', fontSize: '15px', fontWeight: 700 }}>
+              Editar Dados do Colaborador
+            </h2>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '12px', marginBottom: '12px' }}>
+              <label style={{ fontSize: '12px', color: '#94A3B8', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                Nome
+                <input type="text" required value={editMemberName} onChange={(e) => setEditMemberName(e.target.value)} style={inputStyle} />
+              </label>
+              <label style={{ fontSize: '12px', color: '#94A3B8', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                @ ou E-mail
+                <input type="text" required value={editMemberHandle} onChange={(e) => setEditMemberHandle(e.target.value)} style={inputStyle} />
+              </label>
+              <label style={{ fontSize: '12px', color: '#94A3B8', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                Comissão Padrão (%)
+                <input type="number" min="0" max="100" step="0.5" value={editMemberComm} onChange={(e) => setEditMemberComm(e.target.value)} style={inputStyle} />
+              </label>
+            </div>
+            <button
+              type="submit"
+              style={{
+                padding: '9px 18px',
+                borderRadius: '8px',
+                border: 'none',
+                backgroundColor: '#2563EB',
+                color: '#FFFFFF',
+                fontSize: '13px',
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              Salvar Alterações
+            </button>
+          </form>
+        )}
+
+        {/* 1. Seletor de Período Individual */}
         <div style={{ ...cardStyle, padding: '14px 18px', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '10px' }}>
           <span style={{ fontSize: '12.5px', fontWeight: 700, color: '#94A3B8', marginRight: '4px' }}>
             Período Individual:
           </span>
           {(
             [
+              { id: 'today', label: 'Hoje' },
               { id: 'week', label: 'Semana' },
               { id: 'month', label: 'Mês' },
               { id: 'year', label: 'Ano' },
@@ -521,70 +784,6 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context }) => 
               />
             </div>
           )}
-
-          {/* Checkbox Ver Ambos (Mensal + Vitalício) */}
-          <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-            <label
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '8px',
-                cursor: 'pointer',
-                fontSize: '12.5px',
-                fontWeight: 600,
-                color: '#E2E8F0',
-                padding: '6px 10px',
-                borderRadius: '8px',
-                backgroundColor: '#121417',
-                border: '1px solid #2C333D',
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={showBothPlans}
-                onChange={(e) => setShowBothPlans(e.target.checked)}
-                style={{ accentColor: '#3B82F6', width: '15px', height: '15px', cursor: 'pointer' }}
-              />
-              <span>Ver Ambos (Mensal + Vitalício)</span>
-            </label>
-
-            {!showBothPlans && (
-              <div style={{ display: 'inline-flex', gap: '6px' }}>
-                <button
-                  type="button"
-                  onClick={() => setSinglePlanFilter('mensal')}
-                  style={{
-                    padding: '6px 10px',
-                    borderRadius: '7px',
-                    fontSize: '12px',
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                    border: singlePlanFilter === 'mensal' ? '1px solid #3B82F6' : '1px solid #2C333D',
-                    backgroundColor: singlePlanFilter === 'mensal' ? 'rgba(59, 130, 246, 0.22)' : '#121417',
-                    color: singlePlanFilter === 'mensal' ? '#F8FAFC' : '#94A3B8',
-                  }}
-                >
-                  Plano Mensal
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSinglePlanFilter('vitalicio')}
-                  style={{
-                    padding: '6px 10px',
-                    borderRadius: '7px',
-                    fontSize: '12px',
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                    border: singlePlanFilter === 'vitalicio' ? '1px solid #10B981' : '1px solid #2C333D',
-                    backgroundColor: singlePlanFilter === 'vitalicio' ? 'rgba(16, 185, 129, 0.22)' : '#121417',
-                    color: singlePlanFilter === 'vitalicio' ? '#F8FAFC' : '#94A3B8',
-                  }}
-                >
-                  Plano Vitalício
-                </button>
-              </div>
-            )}
-          </div>
         </div>
 
         {/* Edição da Meta Individual */}
@@ -625,7 +824,7 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context }) => 
           </form>
         )}
 
-        {/* 2. Barra de Progresso de Metas (Estilo Metas e Objetivos) */}
+        {/* 2. Barra de Progresso de Metas */}
         <div style={cardStyle}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
             <div>
@@ -658,37 +857,29 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context }) => 
         {/* 3. Resumo de Vendas (3 KPIs) */}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '14px' }}>
           <div style={cardStyle}>
-            <div style={{ fontSize: '12px', color: '#94A3B8' }}>Total de Vendas ({periodTitle})</div>
-            <div style={{ fontSize: '24px', fontWeight: 800, marginTop: '4px' }}>{salesCount}</div>
-            {showBothPlans && (
-              <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '4px' }}>
-                Mensal: {mensalCount} | Vitalício: {vitalicioCount}
+            <div style={{ fontSize: '12px', color: '#94A3B8' }}>Vendas Concluídas ({periodTitle})</div>
+            <div style={{ fontSize: '24px', fontWeight: 800, marginTop: '4px' }}>{concludedCount}</div>
+            {refundedCount > 0 && (
+              <div style={{ fontSize: '11.5px', color: '#F59E0B', marginTop: '4px' }}>
+                Estornadas no período: {refundedCount} ({formatBRL(refundedTotal)})
               </div>
             )}
           </div>
           <div style={cardStyle}>
-            <div style={{ fontSize: '12px', color: '#94A3B8' }}>Faturamento Gerado (R$)</div>
+            <div style={{ fontSize: '12px', color: '#94A3B8' }}>Faturamento Concluído (R$)</div>
             <div style={{ fontSize: '24px', fontWeight: 800, color: '#10B981', marginTop: '4px' }}>
               {formatBRL(totalSold)}
             </div>
-            {showBothPlans && (
-              <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '4px' }}>
-                Mensal: {formatBRL(mensalTotal)} | Vitalício: {formatBRL(vitalicioTotal)}
-              </div>
-            )}
           </div>
           <div style={cardStyle}>
             <div style={{ fontSize: '12px', color: '#94A3B8' }}>Comissão Acumulada (R$)</div>
             <div style={{ fontSize: '24px', fontWeight: 800, color: '#93C5FD', marginTop: '4px' }}>
               {formatBRL(totalCommission)}
             </div>
-            <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '4px' }}>
-              {showBothPlans ? 'Mensal + Vitalício' : singlePlanFilter === 'mensal' ? 'Somente Plano Mensal' : 'Somente Plano Vitalício'}
-            </div>
           </div>
         </div>
 
-        {/* 4. Gráfico de Pizza (SVG Donut) + Registro Manual */}
+        {/* 4. Gráfico de Pizza + Registro de Venda Genérico */}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '18px' }}>
           <div style={cardStyle}>
             <h2 style={{ margin: '0 0 14px 0', fontSize: '16px', fontWeight: 700 }}>
@@ -735,198 +926,90 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context }) => 
 
           <form onSubmit={handleRegisterSale} style={cardStyle}>
             <h2 style={{ margin: '0 0 12px 0', fontSize: '16px', fontWeight: 700 }}>
-              Registrar Venda Manual / Teste
+              Registrar Venda do Colaborador
             </h2>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '10px', marginBottom: '12px' }}>
-              <label style={{ fontSize: '12px', color: '#94A3B8', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                Produto / Plano
-                <select
-                  value={launchBothPlans ? 'Ambos (Mensal + Vitalício)' : saleProduct}
-                  onChange={(e) => {
-                    const selected = e.target.value as 'Plano Mensal' | 'Plano Vitalício' | 'Ambos (Mensal + Vitalício)' | 'Outro / Personalizado';
-                    setSaleProduct(selected);
-                    if (selected === 'Ambos (Mensal + Vitalício)') {
-                      setLaunchBothPlans(true);
-                      setSaleAmount('159.98');
-                    } else {
-                      setLaunchBothPlans(false);
-                      if (selected === 'Plano Mensal') setSaleAmount('39.99');
-                      else if (selected === 'Plano Vitalício') setSaleAmount('119.99');
-                    }
-                  }}
-                  style={{ ...inputStyle, cursor: 'pointer' }}
-                >
-                  <option value="Plano Mensal">Plano Mensal</option>
-                  <option value="Plano Vitalício">Plano Vitalício</option>
-                  <option value="Ambos (Mensal + Vitalício)">Ambos (Mensal + Vitalício)</option>
-                  <option value="Outro / Personalizado">Outro / Personalizado</option>
-                </select>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '10px', marginBottom: '12px' }}>
+              <label style={{ fontSize: '12px', color: '#94A3B8', display: 'flex', flexDirection: 'column', gap: '4px', gridColumn: '1 / -1' }}>
+                Produto / Serviço Vendido *
+                <input
+                  type="text"
+                  required
+                  placeholder="Ex: Consultoria, Projeto, Pacote Mensal, Serviço Avulso..."
+                  value={saleProductName}
+                  onChange={(e) => setSaleProductName(e.target.value)}
+                  style={inputStyle}
+                />
               </label>
-              {!launchBothPlans && saleProduct === 'Outro / Personalizado' && (
-                <label style={{ fontSize: '12px', color: '#94A3B8', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  Nome do Serviço / Produto
-                  <input
-                    type="text"
-                    placeholder="Ex: Consultoria Avulsa"
-                    value={customSaleProductName}
-                    onChange={(e) => setCustomSaleProductName(e.target.value)}
-                    style={inputStyle}
-                  />
-                </label>
-              )}
               <label style={{ fontSize: '12px', color: '#94A3B8', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                Valor Bruto (R$)
+                Valor Bruto (R$) *
                 <input
                   type="number"
                   min="0.01"
                   step="0.01"
                   required
-                  disabled={launchBothPlans}
-                  value={launchBothPlans ? '159.98' : saleAmount}
+                  placeholder="Ex: 450.00"
+                  value={saleAmount}
                   onChange={(e) => setSaleAmount(e.target.value)}
-                  style={{ ...inputStyle, opacity: launchBothPlans ? 0.72 : 1 }}
+                  style={inputStyle}
                 />
               </label>
               <label style={{ fontSize: '12px', color: '#94A3B8', display: 'flex', flexDirection: 'column', gap: '4px' }}>
                 Comissão (%)
-                <input type="number" min="0" max="100" step="0.5" value={saleCommRate} onChange={(e) => setSaleCommRate(e.target.value)} style={inputStyle} />
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.5"
+                  value={saleCommRate}
+                  onChange={(e) => setSaleCommRate(e.target.value)}
+                  style={inputStyle}
+                />
               </label>
             </div>
-            <label
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '8px',
-                cursor: 'pointer',
-                fontSize: '12.5px',
-                color: '#CBD5E1',
-                marginBottom: '12px',
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={launchBothPlans}
-                onChange={(e) => {
-                  const checked = e.target.checked;
-                  setLaunchBothPlans(checked);
-                  if (checked) {
-                    setSaleProduct('Ambos (Mensal + Vitalício)');
-                    setSaleAmount('159.98');
-                  } else {
-                    setSaleProduct('Plano Vitalício');
-                    setSaleAmount('119.99');
-                  }
-                }}
-                style={{ accentColor: '#3B82F6', width: '15px', height: '15px', cursor: 'pointer' }}
-              />
-              <span>Lançar ambos (Mensal + Vitalício) de uma só vez</span>
-            </label>
             <button
               type="submit"
+              disabled={isArchived}
               style={{
                 width: '100%',
                 padding: '10px 14px',
                 borderRadius: '8px',
                 border: '1px solid #4A7296',
-                backgroundColor: '#2C4863',
-                color: '#FFFFFF',
+                backgroundColor: isArchived ? '#1E252F' : '#2C4863',
+                color: isArchived ? '#64748B' : '#FFFFFF',
                 fontSize: '13px',
                 fontWeight: 700,
-                cursor: 'pointer',
+                cursor: isArchived ? 'not-allowed' : 'pointer',
               }}
             >
-              Registrar Venda
+              {isArchived ? 'Colaborador arquivado (reativar para lançar vendas)' : 'Registrar Venda'}
             </button>
           </form>
         </div>
 
-        {/* 5. Histórico Detalhado de Vendas */}
+        {/* 5. Histórico Detalhado de Vendas (Preservando Estornos) */}
         <div style={cardStyle}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '12px' }}>
             <h2 style={{ margin: 0, fontSize: '16px', fontWeight: 700 }}>
-              Histórico Detalhado de Vendas ({filteredSales.length})
+              Histórico Detalhado de Vendas ({periodSales.length})
             </h2>
-            {filteredSales.length > 0 && (
-              confirmingClearSales ? (
-                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
-                  <span style={{ fontSize: '12px', color: '#FCA5A5' }}>Apagar {filteredSales.length} registro(s)?</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const ids = filteredSales.map((s) => s.id);
-                      const updated = AppStorage.clearTeamMemberSales(member.id, ids);
-                      setMembers(updated);
-                      setConfirmingClearSales(false);
-                      showNotice(`✓ Registros do período limpos para ${member.name}.`);
-                    }}
-                    style={{
-                      padding: '5px 10px',
-                      borderRadius: '7px',
-                      border: '1px solid #EF4444',
-                      backgroundColor: 'rgba(239, 68, 68, 0.2)',
-                      color: '#FECACA',
-                      fontSize: '12px',
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    Sim, limpar
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmingClearSales(false)}
-                    style={{
-                      padding: '5px 10px',
-                      borderRadius: '7px',
-                      border: '1px solid #2C333D',
-                      backgroundColor: '#121417',
-                      color: '#94A3B8',
-                      fontSize: '12px',
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    Cancelar
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setConfirmingClearSales(true)}
-                  style={{
-                    padding: '6px 12px',
-                    borderRadius: '8px',
-                    border: '1px solid #3F272B',
-                    backgroundColor: 'rgba(239, 68, 68, 0.08)',
-                    color: '#FCA5A5',
-                    fontSize: '12px',
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                  }}
-                >
-                  Limpar Registros
-                </button>
-              )
-            )}
+            <span style={{ fontSize: '12px', color: '#64748B' }}>
+              Vendas estornadas permanecem no histórico para auditoria e não somam nos KPIs.
+            </span>
           </div>
-          {filteredSales.length === 0 ? (
+          {periodSales.length === 0 ? (
             <div style={{ fontSize: '13px', color: '#94A3B8', padding: '14px', backgroundColor: '#121417', borderRadius: '8px', border: '1px solid #272C34' }}>
               Nenhuma venda registrada neste período. Use o formulário acima para lançar uma venda.
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-              {filteredSales.map((sale) => {
-                const planType = classifySalePlan(sale.productName);
-                const badgeLabel =
-                  planType === 'mensal' ? 'Mensal' : planType === 'vitalicio' ? 'Vitalício' : 'Avulso';
-                const badgeColor =
-                  planType === 'mensal' ? '#3B82F6' : planType === 'vitalicio' ? '#10B981' : '#F59E0B';
+              {periodSales.map((sale) => {
+                const isRefunded = sale.status === 'ESTORNADA';
                 return (
                   <div
                     key={sale.id}
                     style={{
                       backgroundColor: '#121417',
-                      border: '1px solid #272C34',
+                      border: isRefunded ? '1px solid rgba(245, 158, 11, 0.35)' : '1px solid #272C34',
                       borderRadius: '10px',
                       padding: '12px 14px',
                       display: 'flex',
@@ -934,56 +1017,82 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context }) => 
                       alignItems: 'center',
                       gap: '12px',
                       flexWrap: 'wrap',
+                      opacity: isRefunded ? 0.78 : 1,
                     }}
                   >
                     <div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <span style={{ fontWeight: 700, fontSize: '14px', color: '#F8FAFC' }}>{sale.productName}</span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <span
+                          style={{
+                            fontWeight: 700,
+                            fontSize: '14px',
+                            color: '#F8FAFC',
+                            textDecoration: isRefunded ? 'line-through' : 'none',
+                          }}
+                        >
+                          {sale.productName}
+                        </span>
                         <span
                           style={{
                             fontSize: '10.5px',
                             fontWeight: 700,
                             padding: '2px 8px',
                             borderRadius: '999px',
-                            border: `1px solid ${badgeColor}`,
-                            color: badgeColor,
-                            backgroundColor: 'rgba(15, 23, 42, 0.6)',
+                            border: isRefunded ? '1px solid #F59E0B' : '1px solid #10B981',
+                            color: isRefunded ? '#FDE68A' : '#A7F3D0',
+                            backgroundColor: isRefunded ? 'rgba(245, 158, 11, 0.14)' : 'rgba(16, 185, 129, 0.14)',
                           }}
                         >
-                          {badgeLabel}
+                          {isRefunded ? 'ESTORNADA' : 'CONCLUÍDA'}
                         </span>
                       </div>
                       <div style={{ fontSize: '12px', color: '#64748B', marginTop: '2px' }}>
                         {new Date(sale.soldAt).toLocaleString('pt-BR')}
+                        {isRefunded && sale.cancelledAt
+                          ? ` • Estornada em ${new Date(sale.cancelledAt).toLocaleString('pt-BR')}`
+                          : ''}
                       </div>
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
                       <div style={{ textAlign: 'right' }}>
-                        <div style={{ fontWeight: 800, fontSize: '15px', color: '#10B981' }}>{formatBRL(sale.grossAmount)}</div>
-                        <div style={{ fontSize: '12px', color: '#93C5FD' }}>
+                        <div
+                          style={{
+                            fontWeight: 800,
+                            fontSize: '15px',
+                            color: isRefunded ? '#94A3B8' : '#10B981',
+                            textDecoration: isRefunded ? 'line-through' : 'none',
+                          }}
+                        >
+                          {formatBRL(sale.grossAmount)}
+                        </div>
+                        <div style={{ fontSize: '12px', color: isRefunded ? '#64748B' : '#93C5FD' }}>
                           Comissão ({sale.commissionRate}%): {formatBRL(sale.commissionAmount)}
                         </div>
                       </div>
                       <button
                         type="button"
                         onClick={() => {
-                          const updated = AppStorage.removeTeamMemberSale(member.id, sale.id);
+                          const updated = AppStorage.toggleTeamSaleRefund(member.id, sale.id);
                           setMembers(updated);
-                          showNotice('✓ Venda removida do histórico.');
+                          showNotice(
+                            isRefunded
+                              ? '✓ Venda reativada como concluída.'
+                              : '✓ Venda marcada como estornada (histórico preservado).'
+                          );
                         }}
-                        title="Excluir esta venda"
                         style={{
                           padding: '6px 10px',
                           borderRadius: '7px',
-                          border: '1px solid #3F272B',
-                          backgroundColor: 'rgba(239, 68, 68, 0.08)',
-                          color: '#FCA5A5',
+                          border: isRefunded ? '1px solid #10B981' : '1px solid #78350F',
+                          backgroundColor: isRefunded ? 'rgba(16, 185, 129, 0.1)' : 'rgba(245, 158, 11, 0.1)',
+                          color: isRefunded ? '#A7F3D0' : '#FDE68A',
                           fontSize: '11.5px',
                           fontWeight: 600,
                           cursor: 'pointer',
+                          whiteSpace: 'nowrap',
                         }}
                       >
-                        Excluir
+                        {isRefunded ? 'Reativar' : 'Cancelar / Estornar'}
                       </button>
                     </div>
                   </div>
@@ -997,7 +1106,7 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context }) => 
   }
 
   // ============================================================================
-  // VISÃO GERAL DA EQUIPE (Lista Clicável de Colaboradores)
+  // VISÃO GERAL DA EQUIPE (Meta de Grupo + Lista Clicável de Colaboradores)
   // ============================================================================
   const teamPeriodOptions: Array<{ id: TeamPeriodFilter; label: string }> = [
     { id: 'today', label: 'Hoje' },
@@ -1029,28 +1138,86 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context }) => 
             👥 Minha Equipe
           </h1>
           <p style={{ margin: 0, fontSize: '13.5px', color: '#94A3B8' }}>
-            Clique em qualquer colaborador para abrir sua página individual ({corpProfile.username || '@empresa'}
-            {corpProfile.teamLinkCode ? ` • Código: ${corpProfile.teamLinkCode}` : ''}).
+            Clique em qualquer colaborador para abrir sua página individual ({corpProfile.username || '@empresa'}).
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowAddForm((prev) => !prev)}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          {onNavigateModule && (
+            <button
+              type="button"
+              onClick={() => onNavigateModule('configuracoes')}
+              style={{
+                padding: '10px 14px',
+                borderRadius: '10px',
+                border: '1px solid #2C333D',
+                backgroundColor: '#1C1E22',
+                color: '#CBD5E1',
+                fontSize: '12.5px',
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              🔑 Código de Vínculo
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowAddForm((prev) => !prev)}
+            style={{
+              padding: '10px 16px',
+              borderRadius: '10px',
+              border: '1px solid #4A7296',
+              backgroundColor: '#2C4863',
+              color: '#FFFFFF',
+              fontSize: '13px',
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            {showAddForm ? 'Fechar Formulário' : '+ Adicionar Colaborador'}
+          </button>
+        </div>
+      </div>
+
+      {/* Erro explícito de sincronização (nunca mascara falha como 0 colaboradores) */}
+      {syncError && (
+        <div
+          role="alert"
           style={{
-            padding: '10px 16px',
+            padding: '12px 16px',
             borderRadius: '10px',
-            border: '1px solid #4A7296',
-            backgroundColor: '#2C4863',
-            color: '#FFFFFF',
+            backgroundColor: 'rgba(239, 68, 68, 0.12)',
+            border: '1px solid #EF4444',
+            color: '#FECACA',
             fontSize: '13px',
-            fontWeight: 700,
-            cursor: 'pointer',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '10px',
           }}
         >
-          {showAddForm ? 'Fechar Formulário' : '+ Adicionar Colaborador'}
-        </button>
-      </div>
+          <span>⚠️ {syncError}</span>
+          <button
+            type="button"
+            disabled={isSyncingTeam}
+            onClick={() => void syncRemoteTeamMembers()}
+            style={{
+              padding: '6px 12px',
+              borderRadius: '7px',
+              border: '1px solid #60A5FA',
+              backgroundColor: '#2563EB',
+              color: '#FFFFFF',
+              fontSize: '12px',
+              fontWeight: 700,
+              cursor: isSyncingTeam ? 'wait' : 'pointer',
+            }}
+          >
+            {isSyncingTeam ? 'Sincronizando...' : '🔄 Tentar novamente'}
+          </button>
+        </div>
+      )}
 
       {feedbackMsg && (
         <div
@@ -1071,7 +1238,7 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context }) => 
       {showAddForm && (
         <form onSubmit={handleAddCollaborator} style={cardStyle}>
           <h2 style={{ margin: '0 0 14px 0', fontSize: '16px', fontWeight: 700 }}>
-            Novo Colaborador / Vendedor
+            Novo Colaborador / Vendedor (Cadastro Manual)
           </h2>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px', marginBottom: '14px' }}>
             <label style={{ fontSize: '12px', color: '#94A3B8', display: 'flex', flexDirection: 'column', gap: '5px' }}>
@@ -1146,11 +1313,107 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context }) => 
         )}
       </div>
 
+      {/* Meta do Grupo / Equipe (Compacta e Editável) */}
+      <div style={{ ...cardStyle, padding: '16px 20px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '10px' }}>
+          <div>
+            <div style={{ fontSize: '11.5px', fontWeight: 700, color: '#94A3B8', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
+              🎯 Meta do Grupo / Equipe
+            </div>
+            <div style={{ fontSize: '18px', fontWeight: 800, color: '#F8FAFC', marginTop: '2px' }}>
+              {formatBRL(teamTotals.totalSold)} / {formatBRL(groupPeriodGoal)} —{' '}
+              <span style={{ color: groupProgressPct >= 100 ? '#10B981' : '#60A5FA' }}>
+                {groupProgressPct}% atingido
+              </span>
+            </div>
+          </div>
+
+          {isEditingGroupGoal ? (
+            <form onSubmit={handleSaveGroupGoal} style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <input
+                type="number"
+                min="0"
+                step="50"
+                aria-label="Meta mensal do grupo em reais"
+                value={groupGoalInput}
+                onChange={(e) => setGroupGoalInput(e.target.value)}
+                style={{ ...inputStyle, width: '140px', padding: '6px 10px' }}
+              />
+              <button
+                type="submit"
+                style={{
+                  padding: '6px 12px',
+                  borderRadius: '7px',
+                  border: 'none',
+                  backgroundColor: '#2563EB',
+                  color: '#FFFFFF',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Salvar
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsEditingGroupGoal(false)}
+                style={{
+                  padding: '6px 10px',
+                  borderRadius: '7px',
+                  border: '1px solid #2C333D',
+                  backgroundColor: '#121417',
+                  color: '#94A3B8',
+                  fontSize: '12px',
+                  cursor: 'pointer',
+                }}
+              >
+                Cancelar
+              </button>
+            </form>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setGroupGoalInput(String(groupGoalMonthly));
+                setIsEditingGroupGoal(true);
+              }}
+              style={{
+                padding: '6px 12px',
+                borderRadius: '8px',
+                border: '1px solid #2C333D',
+                backgroundColor: '#121417',
+                color: '#CBD5E1',
+                fontSize: '12px',
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              ✏️ Editar Meta do Grupo
+            </button>
+          )}
+        </div>
+        <div style={{ height: '10px', backgroundColor: '#121417', borderRadius: '999px', overflow: 'hidden', border: '1px solid #272C34' }}>
+          <div
+            style={{
+              width: `${groupProgressPct}%`,
+              height: '100%',
+              background: groupProgressPct >= 100 ? '#10B981' : 'linear-gradient(90deg, #2563EB 0%, #60A5FA 100%)',
+              transition: 'width 0.3s ease',
+            }}
+          />
+        </div>
+      </div>
+
       {/* KPIs Consolidados */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '14px' }}>
         <div style={cardStyle}>
-          <div style={{ fontSize: '12px', color: '#94A3B8' }}>Colaboradores</div>
-          <div style={{ fontSize: '24px', fontWeight: 800, marginTop: '4px' }}>{members.length}</div>
+          <div style={{ fontSize: '12px', color: '#94A3B8' }}>Colaboradores Ativos</div>
+          <div style={{ fontSize: '24px', fontWeight: 800, marginTop: '4px' }}>{activeMembersCount}</div>
+          {members.length > activeMembersCount && (
+            <div style={{ fontSize: '11px', color: '#64748B', marginTop: '3px' }}>
+              +{members.length - activeMembersCount} arquivado(s)
+            </div>
+          )}
         </div>
         <div style={cardStyle}>
           <div style={{ fontSize: '12px', color: '#94A3B8' }}>Total Vendido no Período</div>
@@ -1170,97 +1433,133 @@ export const MinhaEquipeView: React.FC<MinhaEquipeViewProps> = ({ context }) => 
         </div>
       </div>
 
+      {members.length > activeMembersCount && (
+        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: '#94A3B8', cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={showArchived}
+              onChange={(e) => setShowArchived(e.target.checked)}
+              style={{ accentColor: '#3B82F6' }}
+            />
+            Mostrar colaboradores arquivados/desvinculados
+          </label>
+        </div>
+      )}
+
       {/* Cards Clicáveis de Colaboradores */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '14px' }}>
-        {memberSummaries.length === 0 ? (
+        {visibleMemberSummaries.length === 0 ? (
           <div style={{ ...cardStyle, gridColumn: '1 / -1', textAlign: 'center', padding: '36px 24px', color: '#94A3B8' }}>
             <div style={{ fontSize: '15px', fontWeight: 700, color: '#F8FAFC', marginBottom: '8px' }}>
               Nenhum colaborador vinculado ainda
             </div>
-            <p style={{ margin: '0 auto', maxWidth: '480px', fontSize: '13px', lineHeight: 1.6 }}>
+            <p style={{ margin: '0 auto 18px auto', maxWidth: '480px', fontSize: '13px', lineHeight: 1.6 }}>
               Gere o <strong>Código de Vínculo da Equipe</strong> em <strong>Configurações</strong> e compartilhe com seus colaboradores (junto com o seu <code>@</code>), ou clique em <strong>"+ Adicionar Colaborador"</strong> acima.
             </p>
+            {onNavigateModule && (
+              <button
+                type="button"
+                onClick={() => onNavigateModule('configuracoes')}
+                style={{
+                  padding: '10px 18px',
+                  borderRadius: '9px',
+                  border: '1px solid #4A7296',
+                  backgroundColor: '#2C4863',
+                  color: '#FFFFFF',
+                  fontSize: '13px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                ⚙️ Ir para Configurações (Gerar Código de Vínculo)
+              </button>
+            )}
           </div>
         ) : (
-          memberSummaries.map((item) => (
-            <div
-              key={item.member.id}
-              role="button"
-              tabIndex={0}
-              onClick={() => openMemberPage(item.member)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  openMemberPage(item.member);
-                }
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.borderColor = '#60A5FA';
-                e.currentTarget.style.transform = 'translateY(-2px)';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.borderColor = '#272C34';
-                e.currentTarget.style.transform = 'translateY(0)';
-              }}
-              style={{
-                ...cardStyle,
-                cursor: 'pointer',
-                transition: 'border-color 0.15s ease, transform 0.15s ease',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '12px',
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '10px' }}>
+          visibleMemberSummaries.map((item) => {
+            const isArchived = item.member.status === 'ARQUIVADO';
+            return (
+              <div
+                key={item.member.id}
+                role="button"
+                tabIndex={0}
+                onClick={() => openMemberPage(item.member)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    openMemberPage(item.member);
+                  }
+                }}
+                onMouseEnter={(e) => {
+                  e.currentTarget.style.borderColor = '#60A5FA';
+                  e.currentTarget.style.transform = 'translateY(-2px)';
+                }}
+                onMouseLeave={(e) => {
+                  e.currentTarget.style.borderColor = '#272C34';
+                  e.currentTarget.style.transform = 'translateY(0)';
+                }}
+                style={{
+                  ...cardStyle,
+                  cursor: 'pointer',
+                  opacity: isArchived ? 0.72 : 1,
+                  transition: 'border-color 0.15s ease, transform 0.15s ease',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '12px',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '10px' }}>
+                  <div>
+                    <strong style={{ fontSize: '16px', color: '#F8FAFC' }}>{item.member.name}</strong>
+                    <div style={{ fontSize: '12.5px', color: '#94A3B8', marginTop: '2px' }}>
+                      {item.member.handleOrEmail}
+                    </div>
+                  </div>
+                  <span
+                    style={{
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      padding: '3px 8px',
+                      borderRadius: '999px',
+                      backgroundColor: isArchived ? 'rgba(148, 163, 184, 0.16)' : 'rgba(16, 185, 129, 0.16)',
+                      border: isArchived ? '1px solid #64748B' : '1px solid #10B981',
+                      color: isArchived ? '#CBD5E1' : '#A7F3D0',
+                    }}
+                  >
+                    {item.member.status}
+                  </span>
+                </div>
+
                 <div>
-                  <strong style={{ fontSize: '16px', color: '#F8FAFC' }}>{item.member.name}</strong>
-                  <div style={{ fontSize: '12.5px', color: '#94A3B8', marginTop: '2px' }}>
-                    {item.member.handleOrEmail}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12.5px', color: '#CBD5E1', marginBottom: '6px' }}>
+                    <span>
+                      Meta: <strong>{formatBRL(item.totalSold)}</strong> / {formatBRL(item.periodGoal)}
+                    </span>
+                    <strong style={{ color: item.progressPct >= 100 ? '#10B981' : '#93C5FD' }}>
+                      {item.progressPct}%
+                    </strong>
+                  </div>
+                  <div style={{ height: '8px', backgroundColor: '#121417', borderRadius: '999px', overflow: 'hidden', border: '1px solid #272C34' }}>
+                    <div
+                      style={{
+                        width: `${item.progressPct}%`,
+                        height: '100%',
+                        backgroundColor: item.progressPct >= 100 ? '#10B981' : '#3B82F6',
+                      }}
+                    />
                   </div>
                 </div>
-                <span
-                  style={{
-                    fontSize: '11px',
-                    fontWeight: 700,
-                    padding: '3px 8px',
-                    borderRadius: '999px',
-                    backgroundColor: 'rgba(16, 185, 129, 0.16)',
-                    border: '1px solid #10B981',
-                    color: '#A7F3D0',
-                  }}
-                >
-                  {item.member.status}
-                </span>
-              </div>
 
-              <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12.5px', color: '#CBD5E1', marginBottom: '6px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12.5px', color: '#94A3B8' }}>
                   <span>
-                    Meta: <strong>{formatBRL(item.totalSold)}</strong> / {formatBRL(item.periodGoal)}
+                    Vendas: <strong style={{ color: '#F8FAFC' }}>{item.salesCount}</strong>
                   </span>
-                  <strong style={{ color: item.progressPct >= 100 ? '#10B981' : '#93C5FD' }}>
-                    {item.progressPct}%
-                  </strong>
-                </div>
-                <div style={{ height: '8px', backgroundColor: '#121417', borderRadius: '999px', overflow: 'hidden', border: '1px solid #272C34' }}>
-                  <div
-                    style={{
-                      width: `${item.progressPct}%`,
-                      height: '100%',
-                      backgroundColor: item.progressPct >= 100 ? '#10B981' : '#3B82F6',
-                    }}
-                  />
+                  <span style={{ color: '#93C5FD', fontWeight: 700 }}>Abrir painel individual →</span>
                 </div>
               </div>
-
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12.5px', color: '#94A3B8' }}>
-                <span>
-                  Vendas: <strong style={{ color: '#F8FAFC' }}>{item.salesCount}</strong>
-                </span>
-                <span style={{ color: '#93C5FD', fontWeight: 700 }}>Abrir painel individual →</span>
-              </div>
-            </div>
-          ))
+            );
+          })
         )}
       </div>
     </div>

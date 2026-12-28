@@ -1108,7 +1108,7 @@ export const App: React.FC = () => {
             </div>
           );
         }
-        return <MinhaEquipeView context={context} />;
+        return <MinhaEquipeView context={context} onNavigateModule={(id) => setActiveModule(id)} />;
       case 'anuncios':
         return <AnunciosView context={context} />;
       case 'metas':

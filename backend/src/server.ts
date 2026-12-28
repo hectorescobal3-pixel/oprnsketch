@@ -1066,13 +1066,85 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
   });
 
   // ============================================================================
-  // TEAM LINK CODE API (Multi-device, CSPRNG, 90s TTL, single-use)
+  // TEAM LINK CODE API (Multi-device, CSPRNG, 90s TTL, single-use, handle-owned)
   // ============================================================================
 
   const teamLinkMemoryStore = new Map<
     string,
     { companyUid: string; companyUsername: string; companyName: string; expiresAt: number }
   >();
+  const teamHandleOwnerMemory = new Map<string, string>();
+  const teamActiveHandleByUser = new Map<string, string>();
+  const companyMembersMemoryStore = new Map<
+    string,
+    Map<
+      string,
+      {
+        memberUid: string;
+        companyUid: string;
+        companyUsername: string;
+        name: string;
+        handleOrEmail: string;
+        status: 'VINCULADO' | 'DESVINCULADO';
+        linkedAt: string;
+      }
+    >
+  >();
+
+  const verifyOrClaimCompanyHandle = async (
+    normalizedUsername: string,
+    ownerUid: string,
+    companyName: string
+  ): Promise<{ ok: boolean; conflict?: boolean }> => {
+    const memOwner = teamHandleOwnerMemory.get(normalizedUsername);
+    if (memOwner && memOwner !== ownerUid) {
+      return { ok: false, conflict: true };
+    }
+
+    const projectId = getFirestoreProjectId();
+    if (projectId) {
+      try {
+        const client = await firestoreAuth.getClient();
+        const token = (await client.getAccessToken())?.token;
+        if (token) {
+          const handleUrl = `${getFirestoreDocumentsBaseUrl(projectId)}/company_handles/${encodeURIComponent(normalizedUsername)}`;
+          const existingRes = await fetchWithTimeout(
+            handleUrl,
+            { headers: { Authorization: `Bearer ${token}` } },
+            5000
+          ).catch(() => null);
+          if (existingRes && existingRes.ok) {
+            const doc = (await existingRes.json()) as { fields?: { ownerUid?: { stringValue?: string } } };
+            const existingOwner = doc?.fields?.ownerUid?.stringValue || '';
+            if (existingOwner && existingOwner !== ownerUid) {
+              teamHandleOwnerMemory.set(normalizedUsername, existingOwner);
+              return { ok: false, conflict: true };
+            }
+          }
+          await fetchWithTimeout(
+            handleUrl,
+            {
+              method: 'PATCH',
+              headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                fields: {
+                  ownerUid: { stringValue: ownerUid },
+                  companyName: { stringValue: companyName },
+                  updatedAtMs: { integerValue: String(Date.now()) },
+                },
+              }),
+            },
+            5000
+          ).catch(() => undefined);
+        }
+      } catch (err: unknown) {
+        logNonFatalError('Server.verifyOrClaimCompanyHandle.firestore', err);
+      }
+    }
+
+    teamHandleOwnerMemory.set(normalizedUsername, ownerUid);
+    return { ok: true };
+  };
 
   app.post('/api/team/link-code', { schema: { body: teamLinkGenerateBodySchema }, preHandler: [requireAuth, requirePaidPlan('pro_lifetime')] }, async (req, reply) => {
     const user = (req as AuthenticatedFastifyRequest).userSession!;
@@ -1089,6 +1161,19 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
       .replace(/[^a-z0-9._-]/g, '')
       .slice(0, 50) || 'empresa';
     const companyName = String(body.companyName || 'Minha Empresa').trim().slice(0, 120) || 'Minha Empresa';
+
+    // Blindagem de posse do @: impede sobrescrever/invalidar código ativo de outra empresa
+    const handleCheck = await verifyOrClaimCompanyHandle(normalizedUsername, user.userId, companyName);
+    if (!handleCheck.ok && handleCheck.conflict) {
+      return reply.status(409).send({
+        error: 'COMPANY_HANDLE_TAKEN',
+        message: `O @${normalizedUsername} já está vinculado a outra empresa. Escolha outro @ exclusivo em Configurações.`,
+      });
+    }
+
+    // Revoga qualquer código anterior ainda ativo desta mesma empresa antes de emitir novo
+    await invalidateActiveTeamCodeForCompany(normalizedUsername);
+
     const code = `ESC-${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
     const ttlSeconds = 90;
     const expiresAt = Date.now() + ttlSeconds * 1000;
@@ -1143,6 +1228,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
               headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 fields: {
+                  ownerUid: { stringValue: user.userId },
                   activeKeyHash: { stringValue: keyHash },
                   failedAttempts: { integerValue: '0' },
                   expiresAtMs: { integerValue: String(expiresAt) },
@@ -1163,12 +1249,51 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
     }
     teamLinkMemoryStore.set(keyHash, payload);
     teamLinkActiveByCompany.set(normalizedUsername, { keyHash, failedAttempts: 0, expiresAt });
+    teamActiveHandleByUser.set(user.userId, normalizedUsername);
 
     return reply.send({
       code,
       companyUsername: payload.companyUsername,
       expiresAt,
       ttlSeconds,
+    });
+  });
+
+  app.delete('/api/team/link-code', { preHandler: [requireAuth, requirePaidPlan('pro_lifetime')] }, async (req, reply) => {
+    const user = (req as AuthenticatedFastifyRequest).userSession!;
+    const allowed = await enforceRateLimit('team_link_revoke', user.userId, 20, 60, reply);
+    if (!allowed) {
+      return reply.status(429).send({ error: 'RATE_LIMIT_EXCEEDED', message: 'Muitas solicitações. Aguarde um minuto.' });
+    }
+
+    const queryObj = (req.query as { companyUsername?: string }) || {};
+    const bodyObj = (req.body as { companyUsername?: string }) || {};
+    const rawHandle = queryObj.companyUsername || bodyObj.companyUsername || teamActiveHandleByUser.get(user.userId) || '';
+    const normalizedUsername = String(rawHandle)
+      .trim()
+      .toLowerCase()
+      .replace(/^@+/, '')
+      .replace(/[^a-z0-9._-]/g, '')
+      .slice(0, 50);
+
+    if (!normalizedUsername) {
+      return reply.send({ ok: true, revoked: false, message: 'Nenhum código ativo encontrado para revogar.' });
+    }
+
+    const ownerCheck = await verifyOrClaimCompanyHandle(normalizedUsername, user.userId, '');
+    if (!ownerCheck.ok && ownerCheck.conflict) {
+      return reply.status(403).send({
+        error: 'FORBIDDEN_HANDLE',
+        message: 'Você não tem permissão para revogar o código deste @.',
+      });
+    }
+
+    await invalidateActiveTeamCodeForCompany(normalizedUsername);
+    teamActiveHandleByUser.delete(user.userId);
+    return reply.send({
+      ok: true,
+      revoked: true,
+      message: 'Código de vínculo revogado imediatamente no servidor.',
     });
   });
 
@@ -1248,7 +1373,8 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
 
   app.post('/api/team/link-account', { schema: { body: teamLinkRedeemBodySchema }, preHandler: [requireAuth] }, async (req, reply) => {
     const user = (req as AuthenticatedFastifyRequest).userSession!;
-    const allowed = await enforceRateLimit('team_link_redeem', `${user.userId}:${req.ip || 'anon'}`, 10, 60, reply);
+    const subnet = normalizeIpToSubnet(req.ip || 'anon');
+    const allowed = await enforceRateLimit('team_link_redeem', `${user.userId}:${subnet}`, 10, 60, reply);
     if (!allowed) {
       return reply.status(429).send({ error: 'RATE_LIMIT_EXCEEDED', message: 'Muitas tentativas. Aguarde um minuto.' });
     }
@@ -1366,16 +1492,209 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
       await redis.del(`team_link_active:${normalizedUsername}`).catch(() => undefined);
     }
 
+    // Persistência real multi-dispositivo em companies/{companyUid}/members/{memberUid} (server-only)
+    const linkedAtIso = new Date().toISOString();
+    const memberDisplayName =
+      String((user as { name?: string }).name || user.email?.split('@')[0] || 'Colaborador')
+        .trim()
+        .slice(0, 120) || 'Colaborador';
+    const memberHandleOrEmail = String(user.email || `@${user.userId.slice(0, 8)}`).trim().slice(0, 160);
+
+    const memCompanyMap = companyMembersMemoryStore.get(matched.companyUid) || new Map();
+    memCompanyMap.set(user.userId, {
+      memberUid: user.userId,
+      companyUid: matched.companyUid,
+      companyUsername: matched.companyUsername,
+      name: memberDisplayName,
+      handleOrEmail: memberHandleOrEmail,
+      status: 'VINCULADO',
+      linkedAt: linkedAtIso,
+    });
+    companyMembersMemoryStore.set(matched.companyUid, memCompanyMap);
+
+    const projectId = getFirestoreProjectId();
+    if (projectId) {
+      try {
+        const client = await firestoreAuth.getClient();
+        const token = (await client.getAccessToken())?.token;
+        if (token) {
+          const memberUrl = `${getFirestoreDocumentsBaseUrl(projectId)}/companies/${encodeURIComponent(
+            matched.companyUid
+          )}/members/${encodeURIComponent(user.userId)}`;
+          await fetchWithTimeout(
+            memberUrl,
+            {
+              method: 'PATCH',
+              headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                fields: {
+                  memberUid: { stringValue: user.userId },
+                  companyUid: { stringValue: matched.companyUid },
+                  companyUsername: { stringValue: matched.companyUsername },
+                  companyName: { stringValue: matched.companyName },
+                  name: { stringValue: memberDisplayName },
+                  handleOrEmail: { stringValue: memberHandleOrEmail },
+                  role: { stringValue: 'colaborador' },
+                  status: { stringValue: 'VINCULADO' },
+                  linkedAt: { stringValue: linkedAtIso },
+                  updatedAtMs: { integerValue: String(Date.now()) },
+                },
+              }),
+            },
+            5000
+          );
+        }
+      } catch (err: unknown) {
+        logNonFatalError('Server.teamLinkAccount.persistMember', err);
+      }
+    }
+
     return reply.send({
       ok: true,
       linkedCompany: {
         companyUid: matched.companyUid,
         companyUsername: matched.companyUsername,
         companyName: matched.companyName,
-        linkedAt: new Date().toISOString(),
+        role: 'colaborador',
+        linkedAt: linkedAtIso,
       },
       message: `✓ Conta vinculada com sucesso à empresa ${matched.companyName} (${matched.companyUsername})!`,
     });
+  });
+
+  // Lista colaboradores vinculados via código na coleção server-only companies/{uid}/members (estrito ao dono autenticado)
+  app.get('/api/team/members', { preHandler: [requireAuth, requirePaidPlan('pro_lifetime')] }, async (req, reply) => {
+    const user = (req as AuthenticatedFastifyRequest).userSession!;
+    const allowed = await enforceRateLimit('team_members_list', user.userId, 60, 60, reply);
+    if (!allowed) {
+      return reply.status(429).send({ error: 'RATE_LIMIT_EXCEEDED', message: 'Muitas solicitações.' });
+    }
+
+    const resultMap = new Map<
+      string,
+      {
+        memberUid: string;
+        companyUsername: string;
+        name: string;
+        handleOrEmail: string;
+        status: 'VINCULADO' | 'DESVINCULADO';
+        linkedAt: string;
+      }
+    >();
+
+    const memEntries = companyMembersMemoryStore.get(user.userId);
+    if (memEntries) {
+      for (const [mUid, m] of memEntries.entries()) {
+        resultMap.set(mUid, {
+          memberUid: m.memberUid,
+          companyUsername: m.companyUsername,
+          name: m.name,
+          handleOrEmail: m.handleOrEmail,
+          status: m.status,
+          linkedAt: m.linkedAt,
+        });
+      }
+    }
+
+    const projectId = getFirestoreProjectId();
+    if (projectId) {
+      try {
+        const client = await firestoreAuth.getClient();
+        const token = (await client.getAccessToken())?.token;
+        if (token) {
+          const listUrl = `${getFirestoreDocumentsBaseUrl(projectId)}/companies/${encodeURIComponent(
+            user.userId
+          )}/members?pageSize=200`;
+          const res = await fetchWithTimeout(
+            listUrl,
+            { headers: { Authorization: `Bearer ${token}` } },
+            6000
+          );
+          if (res.ok) {
+            const payload = (await res.json()) as {
+              documents?: Array<{
+                fields?: {
+                  memberUid?: { stringValue?: string };
+                  companyUsername?: { stringValue?: string };
+                  name?: { stringValue?: string };
+                  handleOrEmail?: { stringValue?: string };
+                  status?: { stringValue?: string };
+                  linkedAt?: { stringValue?: string };
+                };
+              }>;
+            };
+            for (const doc of payload.documents || []) {
+              const f = doc.fields;
+              const mUid = f?.memberUid?.stringValue;
+              if (!mUid) continue;
+              const st = f?.status?.stringValue === 'DESVINCULADO' ? 'DESVINCULADO' : 'VINCULADO';
+              resultMap.set(mUid, {
+                memberUid: mUid,
+                companyUsername: f?.companyUsername?.stringValue || '',
+                name: f?.name?.stringValue || 'Colaborador',
+                handleOrEmail: f?.handleOrEmail?.stringValue || '',
+                status: st,
+                linkedAt: f?.linkedAt?.stringValue || new Date().toISOString(),
+              });
+            }
+          }
+        }
+      } catch (err: unknown) {
+        logNonFatalError('Server.teamMembersList.firestore', err);
+        return reply.status(503).send({
+          error: 'TEAM_SYNC_UNAVAILABLE',
+          message: 'Não foi possível carregar os colaboradores vinculados na nuvem agora.',
+        });
+      }
+    }
+
+    return reply.send({ members: Array.from(resultMap.values()) });
+  });
+
+  // Desvincula/arquiva colaborador no servidor preservando histórico
+  app.delete('/api/team/members/:id', { schema: { params: idParamSchema }, preHandler: [requireAuth, requirePaidPlan('pro_lifetime')] }, async (req, reply) => {
+    const user = (req as AuthenticatedFastifyRequest).userSession!;
+    const allowed = await enforceRateLimit('team_members_unlink', user.userId, 30, 60, reply);
+    if (!allowed) {
+      return reply.status(429).send({ error: 'RATE_LIMIT_EXCEEDED', message: 'Muitas solicitações.' });
+    }
+    const { id: memberUid } = req.params as { id: string };
+    const memMap = companyMembersMemoryStore.get(user.userId);
+    if (memMap?.has(memberUid)) {
+      const prev = memMap.get(memberUid)!;
+      memMap.set(memberUid, { ...prev, status: 'DESVINCULADO' });
+    }
+
+    const projectId = getFirestoreProjectId();
+    if (projectId) {
+      try {
+        const client = await firestoreAuth.getClient();
+        const token = (await client.getAccessToken())?.token;
+        if (token) {
+          const memberUrl = `${getFirestoreDocumentsBaseUrl(projectId)}/companies/${encodeURIComponent(
+            user.userId
+          )}/members/${encodeURIComponent(memberUid)}?updateMask.fieldPaths=status&updateMask.fieldPaths=updatedAtMs`;
+          await fetchWithTimeout(
+            memberUrl,
+            {
+              method: 'PATCH',
+              headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                fields: {
+                  status: { stringValue: 'DESVINCULADO' },
+                  updatedAtMs: { integerValue: String(Date.now()) },
+                },
+              }),
+            },
+            5000
+          ).catch(() => undefined);
+        }
+      } catch (err: unknown) {
+        logNonFatalError('Server.teamMemberUnlink.firestore', err);
+      }
+    }
+
+    return reply.send({ ok: true, memberUid, status: 'DESVINCULADO' });
   });
 
   // ============================================================================

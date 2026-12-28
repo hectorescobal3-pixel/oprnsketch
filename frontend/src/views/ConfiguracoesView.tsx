@@ -227,7 +227,7 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
       const remaining = Math.max(0, Math.ceil((codeExpiresAt - Date.now()) / 1000));
       setCodeRemainingSec(remaining);
       if (remaining <= 0) {
-        AppStorage.clearCompanyTeamLinkCode(profile.username);
+        AppStorage.clearCompanyTeamLinkCode();
         setActiveTeamCode(null);
         setCodeExpiresAt(null);
         setCodeCopied(false);
@@ -1226,6 +1226,45 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                             {codeCopied ? '✓' : 'Copiar'}
                           </button>
                         )}
+                        {activeTeamCode && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const apiBase = getApiBaseUrl();
+                                if (apiBase && getFirebaseAuthClient()?.currentUser) {
+                                  await fetchWithAuthRetry(
+                                    `${apiBase}/api/team/link-code?companyUsername=${encodeURIComponent(profile.username || '')}`,
+                                    { method: 'DELETE' }
+                                  );
+                                }
+                                AppStorage.clearCompanyTeamLinkCode();
+                                setActiveTeamCode('');
+                                setCodeExpiresAt(0);
+                                setCodeRemainingSec(0);
+                                setCodeCopied(false);
+                                showToast('✓ Código de vínculo revogado imediatamente!');
+                              } catch (err: unknown) {
+                                logClientWarning('ConfiguracoesView.revokeTeamLinkCode', err);
+                                showToast('Não foi possível revogar o código no servidor.');
+                              }
+                            }}
+                            style={{
+                              height: '42px',
+                              padding: '0 12px',
+                              borderRadius: '8px',
+                              border: '1px solid #7F1D1D',
+                              backgroundColor: 'rgba(239, 68, 68, 0.14)',
+                              color: '#FCA5A5',
+                              fontSize: '12px',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            Revogar Código
+                          </button>
+                        )}
                         <button
                           type="button"
                           disabled={isGeneratingCode}
@@ -1234,43 +1273,38 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                             setIsGeneratingCode(true);
                             try {
                               const apiBase = getApiBaseUrl();
-                              if (apiBase && getFirebaseAuthClient()?.currentUser) {
-                                const res = await fetchWithAuthRetry(`${apiBase}/api/team/link-code`, {
-                                  method: 'POST',
-                                  headers: {
-                                    'Content-Type': 'application/json',
-                                  },
-                                  body: JSON.stringify({
-                                    companyUsername: profile.username,
-                                    companyName: profile.fullName,
-                                  }),
-                                });
-                                if (res.ok) {
-                                  const data = (await res.json()) as {
-                                    code: string;
-                                    expiresAt: number;
-                                    ttlSeconds?: number;
-                                  };
-                                  setActiveTeamCode(data.code);
-                                  setCodeExpiresAt(data.expiresAt);
-                                  setCodeRemainingSec(data.ttlSeconds || 90);
-                                  setCodeCopied(false);
-                                  showToast(`✓ Código temporário gerado (válido por ${data.ttlSeconds || 90}s): ${data.code}`);
-                                  return;
-                                }
+                              if (!apiBase || !getFirebaseAuthClient()?.currentUser) {
+                                showToast('Conecte-se à internet e faça login para gerar um código seguro no servidor.');
+                                return;
                               }
-                              const { code, expiresAt } = AppStorage.generateCompanyTeamLinkCode(
-                                profile.username,
-                                profile.fullName
-                              );
-                              setActiveTeamCode(code);
-                              setCodeExpiresAt(expiresAt);
-                              setCodeRemainingSec(60);
-                              setCodeCopied(false);
-                              showToast(`✓ Código temporário gerado (válido por 60s): ${code}`);
+                              const res = await fetchWithAuthRetry(`${apiBase}/api/team/link-code`, {
+                                method: 'POST',
+                                headers: {
+                                  'Content-Type': 'application/json',
+                                },
+                                body: JSON.stringify({
+                                  companyUsername: profile.username,
+                                  companyName: profile.fullName,
+                                }),
+                              });
+                              const data = (await res.json().catch(() => ({}))) as {
+                                code?: string;
+                                expiresAt?: number;
+                                ttlSeconds?: number;
+                                message?: string;
+                              };
+                              if (res.ok && data.code && data.expiresAt) {
+                                setActiveTeamCode(data.code);
+                                setCodeExpiresAt(data.expiresAt);
+                                setCodeRemainingSec(data.ttlSeconds || 90);
+                                setCodeCopied(false);
+                                showToast(`✓ Código temporário gerado (válido por ${data.ttlSeconds || 90}s): ${data.code}`);
+                                return;
+                              }
+                              showToast(data.message || `Não foi possível gerar o código (HTTP ${res.status}).`);
                             } catch (err: unknown) {
                               logClientWarning('ConfiguracoesView.generateTeamLinkCode', err);
-                              showToast('Não foi possível gerar o código agora. Tente novamente.');
+                              showToast('Não foi possível gerar o código agora. Verifique sua conexão e tente novamente.');
                             } finally {
                               setIsGeneratingCode(false);
                             }
@@ -1294,8 +1328,8 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                       </div>
                       <div style={{ fontSize: '11.5px', color: mutedText, marginTop: '6px' }}>
                         {activeTeamCode
-                          ? 'Uso único e válido por 60 segundos. Compartilhe este código e o seu @ com o colaborador.'
-                          : 'Nenhum código ativo. Clique em "Gerar Código" para criar um token criptográfico de uso único (60s).'}
+                          ? 'Uso único e válido por 90 segundos. Compartilhe este código e o seu @ com o colaborador.'
+                          : 'Nenhum código ativo. Clique em "Gerar Código" para criar um token criptográfico de uso único (90 segundos).'}
                       </div>
                     </div>
                   ) : (
@@ -1321,7 +1355,7 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                             type="text"
                             value={linkCodeInput}
                             onChange={(e) => setLinkCodeInput(e.target.value.toUpperCase())}
-                            placeholder="Ex: ESC-8492"
+                            placeholder="Ex: ESC-A1B2C3D4E5F6"
                             style={{ ...fieldStyle, opacity: 1, cursor: 'text', fontFamily: 'monospace' }}
                           />
                         </div>
@@ -1346,51 +1380,46 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                             setIsLinkingCompany(true);
                             try {
                               const apiBase = getApiBaseUrl();
-                              if (apiBase && getFirebaseAuthClient()?.currentUser) {
-                                const resp = await fetchWithAuthRetry(`${apiBase}/api/team/link-account`, {
-                                  method: 'POST',
-                                  headers: {
-                                    'Content-Type': 'application/json',
-                                  },
-                                  body: JSON.stringify({
-                                    companyUsername: linkUsernameInput,
-                                    code: linkCodeInput,
-                                  }),
+                              if (!apiBase || !getFirebaseAuthClient()?.currentUser) {
+                                setLinkStatusMessage({
+                                  ok: false,
+                                  text: 'É necessário estar conectado e autenticado para validar o código no servidor.',
                                 });
-                                const payload = (await resp.json().catch(() => ({}))) as {
-                                  ok?: boolean;
-                                  message?: string;
-                                  linkedCompany?: UserProfileData['linkedCompany'];
-                                };
-                                if (resp.ok && payload.ok && payload.linkedCompany) {
-                                  const currentPersonal = AppStorage.getProfile('PERSONAL');
-                                  const saved = AppStorage.saveProfile('PERSONAL', {
-                                    ...currentPersonal,
-                                    linkedCompany: payload.linkedCompany,
-                                  });
-                                  setProfile((prev) => ({ ...prev, linkedCompany: saved.linkedCompany }));
-                                  setLinkStatusMessage({
-                                    ok: true,
-                                    text: payload.message || '✓ Conta vinculada com sucesso!',
-                                  });
-                                  showToast(payload.message || '✓ Conta vinculada com sucesso!');
-                                  return;
-                                }
-                                if (resp.status === 400 || resp.status === 429) {
-                                  setLinkStatusMessage({
-                                    ok: false,
-                                    text: payload.message || 'Código inválido ou expirado.',
-                                  });
-                                  return;
-                                }
+                                return;
                               }
-                              const res = AppStorage.linkPersonalToCompany(linkUsernameInput, linkCodeInput);
-                              setLinkStatusMessage({ ok: res.ok, text: res.message });
-                              if (res.ok) {
-                                const refreshed = AppStorage.getProfile('PERSONAL');
-                                setProfile((prev) => ({ ...prev, linkedCompany: refreshed.linkedCompany }));
-                                showToast(res.message);
+                              const resp = await fetchWithAuthRetry(`${apiBase}/api/team/link-account`, {
+                                method: 'POST',
+                                headers: {
+                                  'Content-Type': 'application/json',
+                                },
+                                body: JSON.stringify({
+                                  companyUsername: linkUsernameInput,
+                                  code: linkCodeInput,
+                                }),
+                              });
+                              const payload = (await resp.json().catch(() => ({}))) as {
+                                ok?: boolean;
+                                message?: string;
+                                linkedCompany?: UserProfileData['linkedCompany'];
+                              };
+                              if (resp.ok && payload.ok && payload.linkedCompany) {
+                                const currentPersonal = AppStorage.getProfile('PERSONAL');
+                                const saved = AppStorage.saveProfile('PERSONAL', {
+                                  ...currentPersonal,
+                                  linkedCompany: payload.linkedCompany,
+                                });
+                                setProfile((prev) => ({ ...prev, linkedCompany: saved.linkedCompany }));
+                                setLinkStatusMessage({
+                                  ok: true,
+                                  text: payload.message || '✓ Conta vinculada com sucesso!',
+                                });
+                                showToast(payload.message || '✓ Conta vinculada com sucesso!');
+                                return;
                               }
+                              setLinkStatusMessage({
+                                ok: false,
+                                text: payload.message || `Código inválido ou expirado (HTTP ${resp.status}).`,
+                              });
                             } catch (err: unknown) {
                               logClientWarning('ConfiguracoesView.linkPersonalToCompany', err);
                               setLinkStatusMessage({
