@@ -333,10 +333,21 @@ export function isPlatformSupportIntent(prompt: string): boolean {
   return PLATFORM_SUPPORT_PATTERNS.some((rx) => rx.test(norm));
 }
 
+const SHORT_CONTINUATION_PATTERN =
+  /^(refaca|refaz|refazer|melhora|melhore|melhorar|e agora|continua|continue|mais curto|mais direto|resuma|resume|tenta outro|tente outro|outra opcao|faz de novo|faca de novo|pode melhorar|ajusta|ajuste|ajusta isso|muda isso|e se ele|e se ela|e se o cliente|sim|nao|ok|beleza|fechou|manda|pode mandar)\b/i;
+
+export function isShortContinuationPrompt(prompt: string): boolean {
+  const norm = normalizeText(prompt).trim();
+  if (!norm) return false;
+  if (SHORT_CONTINUATION_PATTERN.test(norm)) return true;
+  return norm.length <= 36 && !/[?]/.test(norm) && norm.split(/\s+/).length <= 5;
+}
+
 export function selectAgentsForPrompt(
   prompt: string,
   explicitAgentId?: string,
-  mode: ChatOperationMode = 'CONSULTATION_PLANNING'
+  mode: ChatOperationMode = 'CONSULTATION_PLANNING',
+  recentContext?: string
 ): AgencyAgentDefinition[] {
   const agents = loadAgencyAgents();
   if (agents.length === 0) return [];
@@ -347,8 +358,10 @@ export function selectAgentsForPrompt(
   }
 
   const normPrompt = normalizeText(prompt);
+  const normRecentContext = recentContext ? normalizeText(recentContext) : '';
+  const isContinuation = Boolean(normRecentContext) && isShortContinuationPrompt(normPrompt);
 
-  // 0. Trava explícita de suporte/plataforma: somente Alya responde (sem acionar especialistas)
+  // 0. Trava explícita de suporte/plataforma (avaliada apenas na mensagem atual): somente Alya responde
   if (isPlatformSupportIntent(normPrompt)) {
     return [];
   }
@@ -374,13 +387,14 @@ export function selectAgentsForPrompt(
   }
 
   // 2. Perguntas sobre limite de desconto e margem -> acionar Mike • Finanças + Lana • Vendas
+  const evalPromptForDiscount = isContinuation ? `${normRecentContext} ${normPrompt}` : normPrompt;
   const asksDiscountMargin =
-    (normPrompt.includes('desconto') || normPrompt.includes('ceder')) &&
-    (normPrompt.includes('margem') || normPrompt.includes('lucro') || normPrompt.includes('custo') || normPrompt.includes('queimar'));
+    (evalPromptForDiscount.includes('desconto') || evalPromptForDiscount.includes('ceder')) &&
+    (evalPromptForDiscount.includes('margem') || evalPromptForDiscount.includes('lucro') || evalPromptForDiscount.includes('custo') || evalPromptForDiscount.includes('queimar'));
 
   if (asksDiscountMargin) {
-    const mike = pickBestAgentInCategory(agents, 'finance', normPrompt);
-    const lana = pickBestAgentInCategory(agents, 'sales', normPrompt);
+    const mike = pickBestAgentInCategory(agents, 'finance', evalPromptForDiscount);
+    const lana = pickBestAgentInCategory(agents, 'sales', evalPromptForDiscount);
     const combo = [mike, lana].filter(Boolean) as AgencyAgentDefinition[];
     if (combo.length > 0) return combo;
   }
@@ -412,13 +426,15 @@ export function selectAgentsForPrompt(
     }
   }
 
-  // 3. Pontuar todas as categorias para detectar ação única ou ação híbrida multiagente
-  const monetaryMatches = prompt.match(/(?:r\$\s*\d[\d.,]*|\b\d{1,6},\d{2}\b)/gi) || [];
+  // 4. Pontuar todas as categorias (usando contexto recente em mensagens curtas de continuação)
+  const scoreSourceRaw = isContinuation && recentContext ? `${recentContext} ${prompt}` : prompt;
+  const scoreSourceNorm = isContinuation ? `${normRecentContext} ${normPrompt}` : normPrompt;
+  const monetaryMatches = scoreSourceRaw.match(/(?:r\$\s*\d[\d.,]*|\b\d{1,6},\d{2}\b)/gi) || [];
   const categoryScores: Array<{ category: AgencyCategory; score: number }> = [];
   for (const cat of Object.keys(CATEGORY_KEYWORDS) as AgencyCategory[]) {
     let score = 0;
     for (const kw of CATEGORY_KEYWORDS[cat]) {
-      if (normPrompt.includes(kw)) {
+      if (scoreSourceNorm.includes(kw)) {
         score += kw.includes(' ') ? 3 : 2;
       }
     }
@@ -452,7 +468,7 @@ export function selectAgentsForPrompt(
 
   const result: AgencyAgentDefinition[] = [];
   for (const cat of selectedCategories) {
-    const picked = pickBestAgentInCategory(agents, cat, normPrompt);
+    const picked = pickBestAgentInCategory(agents, cat, scoreSourceNorm);
     if (picked) result.push(picked);
   }
 

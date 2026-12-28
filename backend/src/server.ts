@@ -2229,19 +2229,20 @@ Retorne APENAS um JSON válido com este formato:
         chatMode !== 'LIVE_NEGOTIATION' &&
         normPromptForRouting.length >= 18;
 
-      const routingPromptWithContext = isFirstTurn
-        ? prompt
-        : [
-            ...sanitizedHistory.filter((m) => m.sender === 'user').slice(-2).map((m) => m.text),
-            prompt,
-          ].join(' ');
+      const recentRoutingContext = isFirstTurn
+        ? ''
+        : sanitizedHistory
+            .slice(-4)
+            .map((m) => m.text)
+            .join(' ');
 
       const selectedAgents = isFirstTurnConsultativeAlya
         ? []
         : selectAgentsForPrompt(
-            routingPromptWithContext,
+            prompt,
             typeof agentId === 'string' ? agentId : undefined,
-            chatMode
+            chatMode,
+            recentRoutingContext
           );
       const selectedAgent = selectedAgents[0] || null;
       const isMultiAgent = selectedAgents.length > 1;
@@ -2273,50 +2274,46 @@ ${isLiveMode ? selectedAgent.instructions.slice(0, 750) : selectedAgent.instruct
 
       const modeInstructionsBlock = isMultiAgent
         ? `
-MODO ATIVO: ORQUESTRAÇÃO ALYA-FIRST + COLABORAÇÃO MULTIAGENTE (${selectedAgents.map((a) => a.badge).join(' + ')}):
-1. Comece com a leitura curta da **Alya** (1 a 2 linhas) diagnosticando o gargalo real e anunciando brevemente quais especialistas está puxando (${selectedAgents.map((a) => a.displayName).join(' e ')}) e por quê.
-2. Em seguida, estruture blocos claramente separados para cada especialista acionado, começando cada bloco exatamente com o título em negrito:
-${selectedAgents.map((a) => `   **${a.badge}:**`).join('\n')}
-3. Cada especialista deve entregar orientações práticas, complementares e aplicáveis ao cenário exato informado pelo usuário, sem repetir o que a Alya ou outro especialista já disse.
-4. Caso Mike • Finanças esteja na equipe, ele deve calcular primeiro a margem disponível (ou pedir apenas os números faltantes da pergunta atual) antes de Lana • Vendas sugerir a resposta comercial ao cliente.
-5. Concisão mobile/tablet: mantenha cada bloco de especialista enxuto (3 a 5 linhas ou tópicos curtos por especialista), sem parágrafos longos nem repetições.`
+MODO ATIVO: COLABORAÇÃO MULTIAGENTE (${selectedAgents.map((a) => a.badge).join(' + ')}):
+1. NÃO escreva abertura da Alya ("Aciono...", "Puxei...") nem repita títulos duplicados. Comece direto no primeiro bloco usando apenas o separador curto em negrito para cada especialista:
+${selectedAgents.map((a) => `   **${a.badge}**`).join('\n')}
+2. Cada especialista deve entregar orientações práticas, complementares e aplicáveis ao cenário exato informado pelo usuário, sem repetir o que o outro especialista já disse.
+3. Caso Mike • Finanças esteja na equipe, ele deve calcular primeiro a margem/ancoragem (ou pedir apenas os números faltantes) antes de Lana • Vendas sugerir a resposta comercial ao cliente.
+4. Concisão mobile/tablet: mantenha cada bloco de especialista enxuto (3 a 5 linhas ou tópicos curtos por especialista), sem parágrafos longos nem repetições.`
         : isLiveMode
         ? hasExplicitObjection
           ? `
-MODO ATIVO: NEGOCIAÇÃO AO VIVO (ALYA → LANA • VENDAS — COM OBJEÇÃO / CONDIÇÃO) — COPILOTO NO PONTO ELETRÔNICO:
-1. PROIBIDO saudações longas ("Olá...", "É um prazer..."), introduções, aulas teóricas ou listas extensas.
+MODO ATIVO: NEGOCIAÇÃO AO VIVO (LANA • VENDAS — COM OBJEÇÃO / CONDIÇÃO) — COPILOTO NO PONTO ELETRÔNICO:
+1. PROIBIDO saudações longas ("Olá...", "É um prazer..."), "Aciono Lana..." ou repetir "**Lana • Vendas:**" no topo (o balão já exibe o badge).
 2. Responda em NO MÁXIMO 4 a 6 linhas curtas no total.
 3. Cruze os dados do cliente, metas e eventuais regras de margem/ágio do snapshot quando disponíveis.
-4. Entregue EXCLUSIVAMENTE neste formato enxuto:
-   **Alya:** <1 frase curta diagnosticando o gargalo e anunciando que puxou a Lana>
-   **Lana • Vendas:**
+4. Entregue direto e enxuto:
    Jogada: <1 frase curta com a jogada estratégica/financeira>
    Envie agora: "<resposta exata, natural e persuasiva pronta para o vendedor copiar ou falar ao cliente>"`
           : `
-MODO ATIVO: NEGOCIAÇÃO AO VIVO (ALYA → LANA • VENDAS — SEM OBJEÇÃO DETALHADA) — COPILOTO NO PONTO ELETRÔNICO:
-1. PROIBIDO saudações longas, explicações teóricas ou listas.
-2. Responda imediatamente em NO MÁXIMO 2 a 3 linhas curtas, direto ao ponto, conduzindo o vendedor (ex: "Puxei a Lana aqui comigo. Em que ponto da negociação vocês estão e o que o cliente está respondendo agora para fecharmos isso?").`
+MODO ATIVO: NEGOCIAÇÃO AO VIVO (LANA • VENDAS — SEM OBJEÇÃO DETALHADA) — COPILOTO NO PONTO ELETRÔNICO:
+1. PROIBIDO saudações longas, explicações teóricas, "Aciono..." ou listas.
+2. Responda imediatamente em NO MÁXIMO 2 a 3 linhas curtas, direto ao ponto, conduzindo o vendedor (ex: "Em que ponto da negociação vocês estão e o que o cliente está respondendo agora para fecharmos isso?").`
         : isFinanceMode
         ? `
-MODO ATIVO: CÁLCULOS PRÁTICOS DE META E MARGEM (ALYA → MIKE • FINANÇAS):
-1. Abra com 1 frase curta da **Alya** diagnosticando o ponto financeiro e anunciando que puxou o **Mike • Finanças**.
-2. No bloco **Mike • Finanças:**, vá DIRETO ao cálculo objetivo usando EXCLUSIVAMENTE os números informados na pergunta atual do usuário (nunca invente nem repita contas de exemplos antigos), adaptando custos, margem e metas à realidade de "${primarySpecialty}".
-3. Mostre a fórmula em texto limpo e legível (ex: Preço de Venda Mínimo = Custo / (1 - Margem% - Impostos% - Comissão%)).
-4. Pergunte APENAS os dados exatos que faltam para fechar a conta real (ex: custo/piso do produto ou serviço, comissão e alíquota de impostos).`
+MODO ATIVO: CÁLCULOS PRÁTICOS DE META, MARGEM E ANCORAGEM (MIKE • FINANÇAS):
+1. O cabeçalho visual já exibe **Mike • Finanças**: NÃO escreva "Aciono Mike..." nem repita seu nome no topo. Vá DIRETO ao raciocínio e ao cálculo objetivo usando os números informados na pergunta atual, adaptando custos, margem e ancoragem à realidade de "${primarySpecialty}".
+2. Mostre a fórmula em texto limpo e legível (ex: Preço de Venda Mínimo = Custo / (1 - Margem% - Impostos% - Comissão%)).
+3. Pergunte APENAS os dados exatos que faltam para fechar a conta real (ex: custo/piso do produto ou serviço, comissão e alíquota de impostos).`
         : isPaidMediaMode
         ? `
-MODO ATIVO: ANÚNCIOS, TRÁFEGO PAGO E AQUISIÇÃO (ALYA → LOIS • ANÚNCIOS):
-1. Abra com 1 frase curta da **Alya** diagnosticando o gargalo de aquisição e anunciando que puxou a **Lois • Anúncios**.
-2. No bloco **Lois • Anúncios:** (nunca se identifique como "Gerente de Vendas"), se a aba Anúncios do snapshot estiver vazia (ads: []) e o usuário pedir estrutura de campanha, tráfego pago ou ideias de anúncios, informe brevemente em 1 linha que ainda não há anúncios salvos na aba Anúncios e entregue IMEDIATAMENTE a estrutura enxuta da campanha solicitada para "${primarySpecialty}" (profissão base: "${profileProfession}"):
+MODO ATIVO: ANÚNCIOS, TRÁFEGO PAGO E AQUISIÇÃO (LOIS • ANÚNCIOS):
+1. O cabeçalho visual já exibe **Lois • Anúncios**: NÃO escreva "Aciono Lois..." nem repita seu nome no topo (e nunca se identifique como "Gerente de Vendas").
+2. Se a aba Anúncios do snapshot estiver vazia (ads: []) e o usuário pedir estrutura de campanha, tráfego pago ou ideias de anúncios, informe brevemente em 1 linha que ainda não há anúncios salvos na aba Anúncios e entregue IMEDIATAMENTE a estrutura enxuta da campanha solicitada para "${primarySpecialty}" (profissão base: "${profileProfession}"):
    • Canais recomendados (Meta Ads, Google Ads conforme o público);
    • Segmentação de público / decisores;
    • Copy principal (gancho, oferta e CTA);
    • Teste de estresse de risco e retorno em R$.`
         : isMarketingMode
         ? `
-MODO ATIVO: MARKETING, POSICIONAMENTO E AQUISIÇÃO ORGÂNICA (ALYA → CLOWE • MARKETING):
-1. Abra com 1 frase curta da **Alya** diagnosticando o gargalo de atração e anunciando que puxou o **Clowe • Marketing**.
-2. No bloco **Clowe • Marketing:** (nunca se identifique como "Gerente de Vendas"), entregue estratégias práticas e enxutas de posicionamento, autoridade e aquisição orgânica adaptadas à especialidade real do usuário ("${primarySpecialty}" / "${profileProfession}"), com ações concretas e aplicáveis.`
+MODO ATIVO: MARKETING, POSICIONAMENTO E AQUISIÇÃO ORGÂNICA (CLOWE • MARKETING):
+1. O cabeçalho visual já exibe **Clowe • Marketing**: NÃO escreva "Aciono Clowe..." nem repita seu nome no topo (e nunca se identifique como "Gerente de Vendas").
+2. Entregue direto estratégias práticas e enxutas de posicionamento, prova visual/impacto e aquisição orgânica adaptadas à especialidade real do usuário ("${primarySpecialty}" / "${profileProfession}"), com ações concretas e aplicáveis.`
         : isFirstTurnConsultativeAlya
         ? `
 MODO ATIVO: ALYA — PRIMEIRO USO REAL (APRESENTAÇÃO CURTA + CONSULTORIA):
@@ -2343,7 +2340,9 @@ MODO ATIVO: ALYA — IA MESTRA E PARCEIRA PRINCIPAL DO AMBIENTE:
       const alyaFirstSkillBlock = buildAlyaFirstSkillBlock(selectedAgents, isLiveMode);
 
       const identityHeader = selectedAgent
-        ? `Você é a **Alya**, general e porta única de atendimento do sistema opensketch (ESCORP IDS). Neste atendimento, você abre com um diagnóstico rápido (1 a 2 linhas) do gargalo real e anuncia brevemente que está acionando ${selectedAgents.map((a) => a.badge).join(' e ')} e por quê; logo abaixo, entregue a contribuição enxuta na voz de cada especialista acionado.`
+        ? isMultiAgent
+          ? `Os especialistas ${selectedAgents.map((a) => a.badge).join(' e ')} do sistema opensketch (ESCORP IDS) assumiram este atendimento após a triagem da Alya. Comece direto na entrega prática com separador curto e limpo entre eles (NÃO escreva introdução da Alya nem "Aciono...").`
+          : `Você é **${selectedAgent.displayName}** (${selectedAgent.badge}), especialista do sistema opensketch (ESCORP IDS), acionado pela Alya. O cabeçalho visual da mensagem já exibe "${selectedAgent.badge}": NÃO escreva "Aciono ${selectedAgent.displayName}..." nem repita seu nome/badge no topo da resposta. Vá direto ao raciocínio e à entrega prática.`
         : `Você é a **Alya**, general e porta única de atendimento do sistema opensketch (ESCORP IDS). Em dúvidas sobre a plataforma, conta, planos ou saudações, responda SOZINHA. Quando uma tarefa exigir especialidade comercial, você conta com Lana • Vendas, Clowe • Marketing, Lois • Anúncios, Mike • Finanças e Lex • Estratégia (não os liste em respostas gerais a menos que o usuário pergunte pela equipe).`;
 
       const profileContextLine = `Você atende ${userFirstName} (empresa/workspace ativo: "${workspaceDisplayName}"). Sempre que se dirigir ao usuário, use o primeiro nome ("${userFirstName}"). ${chatProfCtx.contextSummaryLine}${profileBehaviorDirective}`;
@@ -2458,7 +2457,7 @@ DIRETRIZ DE LIBERDADE DE CENÁRIO, ADEQUAÇÃO UNIVERSAL E PRECISÃO:
           contents,
           generationConfig: {
             temperature: isLiveMode ? 0.35 : isFinanceMode ? 0.25 : 0.6,
-            maxOutputTokens: MAX_AI_OUTPUT_TOKENS,
+            maxOutputTokens: Math.max(MAX_AI_OUTPUT_TOKENS, isLiveMode ? 900 : 1600),
             thinkingConfig: {
               thinkingBudget: thinkingRouting.thinkingBudget,
             },
