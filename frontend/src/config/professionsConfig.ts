@@ -56,13 +56,19 @@ export function sanitizeCustomProfessionText(raw?: string | null, maxLen = 100):
 
 const FULL_REGISTRATION_STEMS: readonly string[] = [
   // Jurídico & Cartório
-  'advog', 'jurid', 'direito', 'cartor', 'tabeli', 'notar', 'despachant', 'tributar', 'trabalhist', 'previdenciar', 'criminalist', 'mediador',
+  'advog', 'jurid', 'direito', 'cartor', 'tabeli', 'notar', 'despachant', 'tributar', 'trabalhist', 'previdenciar', 'criminalist', 'mediador', 'escritor',
   // Contábil, Finanças, Perícia, Auditoria & Seguros
-  'contab', 'contador', 'auditor', 'perit', 'pericia', 'corretor', 'imobil', 'imovei', 'segur', 'consorc', 'financ', 'credit', 'invest', 'previdenc', 'atuar', 'financiament',
+  'contab', 'contador', 'auditor', 'perit', 'pericia', 'corretor', 'imobil', 'imovei', 'segur', 'consorc', 'financ', 'credit', 'invest', 'previdenc', 'atuar', 'financiament', 'nota fiscal',
   // Saúde & Clínicas
-  'medic', 'clinic', 'odonto', 'dentist', 'psicol', 'psiquiat', 'terap', 'fisiot', 'nutric', 'fonoaud', 'enferm', 'biomed', 'farmac', 'veterin', 'hospital', 'laborat', 'saude', 'cirurg', 'oftalmo', 'dermato', 'ortoped', 'ortodont', 'podolog', 'osteopat', 'quiroprax',
+  'medic', 'clinic', 'odonto', 'dentist', 'psicol', 'psiquiat', 'terap', 'fisiot', 'nutric', 'fonoaud', 'enferm', 'biomed', 'farmac', 'veterin', 'hospital', 'laborat', 'saude', 'cirurg', 'oftalmo', 'dermato', 'ortoped', 'ortodont', 'podolog', 'osteopat', 'quiroprax', 'prontuar',
+  // Locação, Aluguel, Logística & Contratos Formais
+  'locac', 'alugu', 'locador', 'arrend', 'frota', 'transportador', 'frete', 'desembara', 'importac', 'exportac', 'agencia de viag', 'turism',
   // Engenharia, Arquitetura, Construção & Consultoria Formal
   'engenh', 'arquitet', 'topograf', 'agrimens', 'construtor', 'incorpor', 'laudo', 'regulariz', 'licenc', 'consultor', 'assessor', 'compliance', 'b2b', 'corporat', 'contrat', 'representac', 'vistoria',
+];
+
+const RAPID_REGISTRATION_STEMS: readonly string[] = [
+  'barbear', 'barbeir', 'manicur', 'pedicur', 'cabeleir', 'maquiag', 'sobrancelh', 'social media', 'freelanc', 'personal trainer', 'diarist', 'faxin', 'doceir', 'confeit', 'marmit', 'lanch', 'motoboy', 'pet sitter', 'passeador',
 ];
 
 export function classifyCustomClientRegistrationMode(
@@ -71,7 +77,14 @@ export function classifyCustomClientRegistrationMode(
 ): ClientRegistrationMode {
   const combined = normalizeProfessionText(`${rawProfession || ''} ${rawArea || ''}`);
   if (!combined) return 'rapid';
-  return FULL_REGISTRATION_STEMS.some((stem) => combined.includes(stem)) ? 'full' : 'rapid';
+  if (FULL_REGISTRATION_STEMS.some((stem) => combined.includes(stem))) {
+    return 'full';
+  }
+  if (RAPID_REGISTRATION_STEMS.some((stem) => combined.includes(stem))) {
+    return 'rapid';
+  }
+  // Fallback seguro para textos ambíguos: inicia em Cadastro Rápido com botão "+ Mostrar mais campos"
+  return 'rapid';
 }
 
 export const PROFESSIONS_CONFIG: ProfessionConfig[] = [
@@ -848,7 +861,16 @@ export function resolveProfessionConfig(
   }
 
   if (matched) {
-    const detectedMode = matched.clientRegistrationMode;
+    const isCustomSubniche =
+      Boolean(cleanArea) &&
+      !matched.areas.some((a) => normalizeProfessionText(a) === normalizeProfessionText(cleanArea));
+    // Se a profissão fixa for 'rapid' mas o subnicho manual exigir contrato/documentos (ex: Locação), promove para 'full'
+    const detectedMode: ClientRegistrationMode =
+      matched.clientRegistrationMode === 'rapid' &&
+      isCustomSubniche &&
+      classifyCustomClientRegistrationMode('', cleanArea) === 'full'
+        ? 'full'
+        : matched.clientRegistrationMode;
     const effectiveMode = validOverride || detectedMode;
     const isOverridden = Boolean(validOverride && validOverride !== detectedMode);
     const effectiveAiProfile: ProfessionAiProfile = isOverridden

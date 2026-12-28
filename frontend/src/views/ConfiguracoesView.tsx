@@ -1014,6 +1014,7 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                                 setProfile({
                                   ...profile,
                                   profession: e.target.value.slice(0, 100),
+                                  clientRegistrationModeOverride: null,
                                 })
                               }
                               placeholder={
