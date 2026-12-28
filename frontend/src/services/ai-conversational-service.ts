@@ -782,7 +782,13 @@ Para começar sua base de contatos, acesse a aba **Clientes** no menu lateral e 
             .slice(-8)
             .filter(
               (m): m is ChatHistoryMessage =>
-                Boolean(m && (m.sender === 'user' || m.sender === 'assistant') && typeof m.text === 'string' && m.text.trim().length > 0)
+                Boolean(
+                  m &&
+                    (m.sender === 'user' || m.sender === 'assistant') &&
+                    typeof m.text === 'string' &&
+                    m.text.trim().length > 0 &&
+                    !m.text.includes('temporariamente sem conexão com o servidor de IA')
+                )
             )
             .map((m) => ({
               sender: m.sender,
@@ -826,27 +832,38 @@ Para começar sua base de contatos, acesse a aba **Clientes** no menu lateral e 
 
       if (!response.ok) {
         let errCode = '';
-        if (response.status === 400 || response.status === 403) {
-          try {
-            const errPayload = (await response.json()) as { error?: string; message?: string };
-            errCode = errPayload?.error ? String(errPayload.error) : '';
-            const explicitErrors = new Set([
-              'PROMPT_SECURITY_VIOLATION',
-              'INVALID_ATTACHMENT',
-              'ATTACHMENT_TOO_LARGE',
-              'MAGIC_BYTES_MISMATCH',
-              'PLAN_ENVIRONMENT_FORBIDDEN',
-              'FORBIDDEN_BYOK_ACCESS',
-            ]);
-            if (errPayload?.error && explicitErrors.has(errPayload.error) && errPayload.message) {
-              return { text: String(errPayload.message), errorCode: String(errPayload.error) } as AiChatResponse & {
-                errorCode?: string;
-              };
-            }
-          } catch (parseErr: unknown) {
-            logClientWarning('aiConversational.callBackendAiProxyErrorParse', parseErr);
-          }
+        let errMessage = '';
+        try {
+          const errPayload = (await response.json()) as { error?: string; message?: string };
+          errCode = errPayload?.error ? String(errPayload.error) : '';
+          errMessage = errPayload?.message ? String(errPayload.message) : '';
+        } catch (parseErr: unknown) {
+          logClientWarning('aiConversational.callBackendAiProxyErrorParse', parseErr);
         }
+
+        console.warn(
+          `[OPENsketch AI] POST /api/ai/chat falhou: status=${response.status}${errCode ? ` code=${errCode}` : ''}`
+        );
+
+        const explicitErrors = new Set([
+          'PROMPT_SECURITY_VIOLATION',
+          'INVALID_ATTACHMENT',
+          'ATTACHMENT_TOO_LARGE',
+          'MAGIC_BYTES_MISMATCH',
+          'PLAN_ENVIRONMENT_FORBIDDEN',
+          'FORBIDDEN_BYOK_ACCESS',
+          'AI_QUOTA_EXCEEDED',
+          'DAILY_RATE_LIMIT_EXCEEDED',
+          'RATE_LIMIT_EXCEEDED',
+        ]);
+        if (errCode && explicitErrors.has(errCode) && errMessage) {
+          return {
+            text: errMessage,
+            consumedAiQuota: false,
+            errorCode: errCode,
+          } as AiChatResponse & { errorCode?: string };
+        }
+
         logClientWarning(
           'aiConversational.callBackendAiProxy.httpError',
           `status=${response.status}${errCode ? ` error=${errCode}` : ''}`
@@ -897,17 +914,23 @@ Para começar sua base de contatos, acesse a aba **Clientes** no menu lateral e 
           toolAction,
         };
       }
+      const fallbackReason = String(
+        (data as { status?: unknown; error?: unknown })?.status ||
+          (data as { error?: unknown })?.error ||
+          data?.message ||
+          'empty_text'
+      ).slice(0, 120);
+      console.warn(
+        `[OPENsketch AI] POST /api/ai/chat retornou fallback: status=${response.status} reason=${fallbackReason}`
+      );
       logClientWarning(
         'aiConversational.callBackendAiProxy.fallback',
-        `status=${response.status} fallback=${Boolean(data?.fallback)} reason=${String(
-          (data as { status?: unknown; error?: unknown })?.status ||
-            (data as { error?: unknown })?.error ||
-            data?.message ||
-            'empty_text'
-        ).slice(0, 120)}`
+        `status=${response.status} fallback=${Boolean(data?.fallback)} reason=${fallbackReason}`
       );
       return null;
     } catch (err: unknown) {
+      const errName = err instanceof Error ? err.name : 'UnknownError';
+      console.warn(`[OPENsketch AI] POST /api/ai/chat erro de rede/timeout: name=${errName}`);
       logClientWarning('aiConversational.callBackendAiProxy', err);
       return null;
     } finally {

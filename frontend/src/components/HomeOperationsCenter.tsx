@@ -274,11 +274,11 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
     setIsThinking(true);
 
     try {
-      // Motor Conversacional Real: Coleta dados dinâmicos do ambiente ativo e gera resposta contextual
+      // Passa apenas o histórico ANTERIOR (sem duplicar a mensagem atual `userMsg`, que já vai em `prompt`)
       const aiResponse = await AiConversationalService.generateResponse(
         query,
         context.type,
-        currentWithUser.map((m) => ({
+        messages.map((m) => ({
           id: m.id,
           sender: m.sender,
           text: m.text,

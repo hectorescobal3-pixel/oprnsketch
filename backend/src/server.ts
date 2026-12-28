@@ -2277,11 +2277,28 @@ DIRETRIZ DE LIBERDADE DE CENÁRIO, ADEQUAÇÃO UNIVERSAL E PRECISÃO:
         validatedAttachment = null;
       }
 
+      // Garante alternância estrita user -> model -> user exigida pela API Gemini
+      // (evita HTTP 400 por turnos consecutivos de mesmo papel ou início em 'model')
+      const normalizedHistoryTurns: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+      for (const m of sanitizedHistory) {
+        const role: 'user' | 'model' = m.sender === 'assistant' ? 'model' : 'user';
+        if (normalizedHistoryTurns.length === 0 && role === 'model') {
+          continue;
+        }
+        const prev = normalizedHistoryTurns[normalizedHistoryTurns.length - 1];
+        if (prev && prev.role === role) {
+          prev.parts[0].text = `${prev.parts[0].text}\n${m.text}`.slice(0, 1800);
+        } else {
+          normalizedHistoryTurns.push({ role, parts: [{ text: m.text }] });
+        }
+      }
+      // Remove eventual turno 'user' pendente no fim do histórico (ex.: erro anterior ou duplicação) antes do prompt atual
+      while (normalizedHistoryTurns.length > 0 && normalizedHistoryTurns[normalizedHistoryTurns.length - 1].role === 'user') {
+        normalizedHistoryTurns.pop();
+      }
+
       const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> }> = [
-        ...sanitizedHistory.map((m) => ({
-          role: (m.sender === 'assistant' ? 'model' : 'user') as 'user' | 'model',
-          parts: [{ text: m.text }],
-        })),
+        ...normalizedHistoryTurns,
         {
           role: 'user',
           parts: userParts,
@@ -2317,11 +2334,21 @@ DIRETRIZ DE LIBERDADE DE CENÁRIO, ADEQUAÇÃO UNIVERSAL E PRECISÃO:
       clearTimeout(timeout);
 
       if (!response.ok) {
-        console.warn(`[OPENsketch Backend Gemini] Erro HTTP ${response.status} ao consultar API externa (${model}).`);
+        let geminiErrCode = '';
+        try {
+          const errJson = (await response.json()) as { error?: { status?: string; code?: number; message?: string } };
+          geminiErrCode = String(errJson?.error?.status || errJson?.error?.code || '').slice(0, 60);
+        } catch {
+          // ignore parse error
+        }
+        console.warn(
+          `[OPENsketch Backend Gemini] Erro HTTP ${response.status}${geminiErrCode ? ` (${geminiErrCode})` : ''} ao consultar API externa (${model}).`
+        );
         return reply.send({
           text: null,
           fallback: true,
           status: response.status,
+          error: geminiErrCode || `GEMINI_HTTP_${response.status}`,
           message: 'Instabilidade na API externa. Acionando motor cognitivo local.',
         });
       }
