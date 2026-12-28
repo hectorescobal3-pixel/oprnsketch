@@ -275,17 +275,87 @@ class CloudSyncManager {
     return this.pushWorkspaceNow(authUid, env);
   }
 
+  private sensitiveFieldsLoadedByEnv = new Set<string>();
+
+  public hasSensitiveFieldsLoaded(scope: 'PERSONAL' | 'CORPORATE' | ActiveWorkspace): boolean {
+    const authUid = getFirebaseAuthClient()?.currentUser?.uid;
+    if (!authUid) return false;
+    const env: ActiveWorkspace =
+      scope === 'CORPORATE' || scope === 'empresa' ? 'empresa' : 'individual';
+    return this.sensitiveFieldsLoadedByEnv.has(`${authUid}:${env}`);
+  }
+
+  public async refreshClientsFromCloud(
+    scope: 'PERSONAL' | 'CORPORATE'
+  ): Promise<{ ok: boolean; sensitiveLoaded: boolean; error?: string }> {
+    const authUid = getFirebaseAuthClient()?.currentUser?.uid;
+    const env: ActiveWorkspace = scope === 'CORPORATE' ? 'empresa' : 'individual';
+    if (!authUid) {
+      return { ok: true, sensitiveLoaded: false };
+    }
+    const db = getFirebaseFirestoreDb();
+    if (!db) {
+      return { ok: false, sensitiveLoaded: false, error: 'Serviço de nuvem indisponível no momento.' };
+    }
+    try {
+      const ref = doc(db, 'users', authUid, 'workspaces', env);
+      const snap = await getDoc(ref);
+      const sensitiveMap = await this.pullEncryptedClientSensitiveFields(env);
+      const sensitiveLoaded = sensitiveMap !== undefined;
+      if (snap.exists()) {
+        const data = snap.data() as WorkspaceCloudPayload;
+        AppStorage.hydrateWorkspaceFromCloud(authUid, env, data, sensitiveMap);
+      }
+      if (!sensitiveLoaded) {
+        return {
+          ok: false,
+          sensitiveLoaded: false,
+          error: 'Não foi possível carregar CPF/CNPJ e RG criptografados do servidor. Tente novamente.',
+        };
+      }
+      return { ok: true, sensitiveLoaded: true };
+    } catch (err: unknown) {
+      logClientWarning('CloudSyncService.refreshClientsFromCloud', err);
+      return {
+        ok: false,
+        sensitiveLoaded: false,
+        error: 'Falha de conexão ao sincronizar seus clientes na nuvem.',
+      };
+    }
+  }
+
   private async pushEncryptedClientSensitiveFields(env: ActiveWorkspace): Promise<void> {
     try {
       const apiBase = getApiBaseUrl();
-      if (!apiBase || !getFirebaseAuthClient()?.currentUser) return;
-      const records = AppStorage.getClients(env)
-        .filter((c) => Boolean(c.documentTaxId?.trim() || c.rg?.trim()))
-        .map((c) => ({
-          id: c.id,
-          ...(c.documentTaxId?.trim() ? { documentTaxId: c.documentTaxId.trim() } : {}),
-          ...(c.rg?.trim() ? { rg: c.rg.trim() } : {}),
-        }));
+      const authUid = getFirebaseAuthClient()?.currentUser?.uid;
+      if (!apiBase || !authUid) return;
+      const syncKey = `${authUid}:${env}`;
+      const allClients = AppStorage.getClients(env);
+      const hasAnyMaskedClient = allClients.some(
+        (c) => AppStorage.isMaskedSensitiveValue(c.documentTaxId) || AppStorage.isMaskedSensitiveValue(c.rg)
+      );
+      // Nunca sobrescreve os campos criptografados no servidor se o pull inicial falhou e ainda há valores mascarados
+      if (!this.sensitiveFieldsLoadedByEnv.has(syncKey) && hasAnyMaskedClient) {
+        return;
+      }
+
+      const records = allClients
+        .map((c) => {
+          const rawTax = c.documentTaxId?.trim() || '';
+          const rawRg = c.rg?.trim() || '';
+          const safeTax =
+            rawTax && rawTax !== 'Não informado' && !AppStorage.isMaskedSensitiveValue(rawTax)
+              ? rawTax
+              : '';
+          const safeRg = rawRg && !AppStorage.isMaskedSensitiveValue(rawRg) ? rawRg : '';
+          return {
+            id: c.id,
+            ...(safeTax ? { documentTaxId: safeTax } : {}),
+            ...(safeRg ? { rg: safeRg } : {}),
+          };
+        })
+        .filter((r) => Boolean(r.documentTaxId || r.rg));
+
       await fetchWithAuthRetry(`${apiBase}/api/clients/sensitive-fields`, {
         method: 'PUT',
         headers: {
@@ -303,16 +373,40 @@ class CloudSyncManager {
   ): Promise<Record<string, { documentTaxId?: string; rg?: string }> | undefined> {
     try {
       const apiBase = getApiBaseUrl();
-      if (!apiBase || !getFirebaseAuthClient()?.currentUser) return undefined;
+      const authUid = getFirebaseAuthClient()?.currentUser?.uid;
+      if (!apiBase || !authUid) return undefined;
       const res = await fetchWithAuthRetry(`${apiBase}/api/clients/sensitive-fields?env=${encodeURIComponent(env)}`);
-      if (!res.ok) return undefined;
+      if (!res.ok) {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('opensketch:clients-sync-error', {
+              detail: {
+                env,
+                message: `Não foi possível carregar dados sensíveis (CPF/RG) do servidor (HTTP ${res.status}).`,
+              },
+            })
+          );
+        }
+        return undefined;
+      }
       const json = (await res.json()) as {
         ok?: boolean;
         records?: Record<string, { documentTaxId?: string; rg?: string }>;
       };
-      return json?.records;
+      this.sensitiveFieldsLoadedByEnv.add(`${authUid}:${env}`);
+      return json?.records || {};
     } catch (err: unknown) {
       logClientWarning('CloudSyncService.pullSensitiveClientFields', err);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('opensketch:clients-sync-error', {
+            detail: {
+              env,
+              message: 'Sem conexão para carregar CPF/CNPJ e RG criptografados do servidor.',
+            },
+          })
+        );
+      }
       return undefined;
     }
   }

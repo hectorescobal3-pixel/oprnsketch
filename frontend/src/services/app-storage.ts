@@ -1154,6 +1154,32 @@ export class AppStorage {
     return '[PROTEGIDO]';
   }
 
+  public static generateSafeClientId(prefix = 'CLI'): string {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return `${prefix}-${crypto.randomUUID()}`;
+    }
+    return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  }
+
+  public static isMaskedSensitiveValue(value?: string | null): boolean {
+    const trimmed = String(value || '').trim();
+    if (!trimmed) return false;
+    return trimmed.includes('*') || trimmed === '[PROTEGIDO]';
+  }
+
+  private static escapeCsvCell(value: unknown): string {
+    let str = value === null || value === undefined ? '' : String(value);
+    // Neutraliza CSV Formula Injection (Excel / LibreOffice / Google Sheets)
+    if (/^[=+\-@\t\r]/.test(str)) {
+      str = `'${str}`;
+    }
+    const escaped = str.replace(/"/g, '""');
+    if (/[",\r\n]/.test(escaped) || str.startsWith("'")) {
+      return `"${escaped}"`;
+    }
+    return escaped;
+  }
+
   private static minimizeClientForLocalStorage(client: ClientRecord): ClientRecord {
     const { rg: _omittedRg, ...rest } = client;
     return {
@@ -1225,6 +1251,18 @@ export class AppStorage {
 
   public static deleteClient(scope: ScopeType, clientId: string): ClientRecord[] {
     const clients = this.getClients(scope).filter((c) => c.id !== clientId);
+    this.persistClients(scope, clients);
+    return clients;
+  }
+
+  public static setClientStatus(
+    scope: ScopeType,
+    clientId: string,
+    status: ClientRecord['status']
+  ): ClientRecord[] {
+    const clients = this.getClients(scope).map((c) =>
+      c.id === clientId ? { ...c, status } : c
+    );
     this.persistClients(scope, clients);
     return clients;
   }
@@ -1715,7 +1753,7 @@ export class AppStorage {
     return leads;
   }
 
-  public static convertLeadToClient(leadId: string): { leads: B2BLead[]; newClient: ClientRecord } {
+  public static convertLeadToClient(leadId: string): { leads: B2BLead[]; newClient: ClientRecord; alreadyExisted?: boolean } {
     const leads = this.getLeads();
     const lead = leads.find((l) => l.id === leadId);
     if (!lead) throw new Error('Lead não encontrado.');
@@ -1726,21 +1764,60 @@ export class AppStorage {
     lead.notes.unshift('Lead convertido em Cliente Ativo na Carteira Corporativa.');
     this.safeSetItem(this.getKey('leads', 'CORPORATE'), JSON.stringify(leads));
 
+    const existingClients = this.getClients('CORPORATE');
+    const cleanLeadCnpj = String(lead.cnpj || '').replace(/\D/g, '');
+    const cleanLeadPhone = String(lead.contactPhone || '').replace(/\D/g, '');
+    const normLeadName = String(lead.companyName || '')
+      .trim()
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+
+    const duplicate = existingClients.find((c) => {
+      const cDoc = String(c.documentTaxId || '').replace(/\D/g, '');
+      const cPhone = String(c.phone || '').replace(/\D/g, '');
+      const cName = String(c.name || '')
+        .trim()
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+      if (cleanLeadCnpj.length >= 11 && cDoc === cleanLeadCnpj) return true;
+      if (cleanLeadPhone.length >= 10 && cPhone === cleanLeadPhone) return true;
+      if (normLeadName && cName === normLeadName) return true;
+      return false;
+    });
+
+    if (duplicate) {
+      return { leads, newClient: duplicate, alreadyExisted: true };
+    }
+
+    const cleanPhoneRaw = String(lead.contactPhone || '').trim();
+    const hasRealPhone =
+      Boolean(cleanPhoneRaw) &&
+      !cleanPhoneRaw.toLowerCase().includes('sem telefone') &&
+      cleanPhoneRaw.replace(/\D/g, '').length >= 8;
+    const cleanCnpjRaw = String(lead.cnpj || '').trim();
+    const hasRealCnpj = Boolean(cleanCnpjRaw) && cleanCnpjRaw.toLowerCase() !== 'não informado';
+    const cleanEmailRaw = String(lead.contactEmail || '').trim();
+
     const newClient: ClientRecord = {
-      id: `CLI-CONV-${Date.now().toString().slice(-4)}`,
-      name: lead.companyName,
-      documentTaxId: lead.cnpj,
-      email: lead.contactEmail || `financeiro@${lead.companyName.toLowerCase().replace(/[^a-z]/g, '')}.com.br`,
+      id: this.generateSafeClientId('CLI-CONV'),
+      name: lead.companyName.trim(),
+      documentTaxId: hasRealCnpj ? cleanCnpjRaw : 'Não informado',
+      email: cleanEmailRaw,
       totalInvoiced: 0.0,
       invoicesCount: 0,
       status: 'ATIVO',
-      lastInvoiceDate: new Date().toISOString().split('T')[0],
-      phone: lead.contactPhone || '(11) 3000-0000',
-      segment: lead.segment,
+      lastInvoiceDate: new Date().toLocaleDateString('pt-BR'),
+      phone: hasRealPhone ? cleanPhoneRaw : undefined,
+      address: String(lead.region || '').trim() || undefined,
+      notes: (lead.notes || []).filter(Boolean).join('\n') || undefined,
+      segment: lead.segment || 'Corporativo',
+      origin: 'PROSPECCAO_B2B',
     };
 
     this.saveClient('CORPORATE', newClient);
-    return { leads, newClient };
+    return { leads, newClient, alreadyExisted: false };
   }
 
   public static runAiScan(): B2BLead[] {
@@ -1817,13 +1894,29 @@ export class AppStorage {
       const blob = new Blob([jsonStr], { type: 'application/json' });
       this.triggerDownload(blob, `opensketch-${env}-export-${Date.now()}.json`);
     } else {
-      // CSV format of clients and archives
+      // CSV format of clients and archives (protegido contra CSV Formula Injection / RFC 4180)
       let csvContent = 'tipo,id,nome_documento,cnpj_tax_id,valor,status,data\n';
       clients.forEach((c) => {
-        csvContent += `CLIENTE,${c.id},"${c.name}",${c.documentTaxId},${c.totalInvoiced},${c.status},${c.lastInvoiceDate}\n`;
+        csvContent += [
+          'CLIENTE',
+          this.escapeCsvCell(c.id),
+          this.escapeCsvCell(c.name),
+          this.escapeCsvCell(c.documentTaxId),
+          this.escapeCsvCell(c.totalInvoiced),
+          this.escapeCsvCell(c.status),
+          this.escapeCsvCell(c.lastInvoiceDate),
+        ].join(',') + '\n';
       });
       documents.forEach((d) => {
-        csvContent += `ARQUIVO,${d.id},"${d.fileName}",${d.category},${d.mimeType},${d.fileSizeBytes},${d.uploadedAt}\n`;
+        csvContent += [
+          'ARQUIVO',
+          this.escapeCsvCell(d.id),
+          this.escapeCsvCell(d.fileName),
+          this.escapeCsvCell(d.category),
+          this.escapeCsvCell(d.mimeType),
+          this.escapeCsvCell(d.fileSizeBytes),
+          this.escapeCsvCell(d.uploadedAt),
+        ].join(',') + '\n';
       });
 
       const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });

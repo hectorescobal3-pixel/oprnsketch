@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { WorkspaceContext } from '../components/HeaderNavigation';
 import { AppStorage, ClientRecord } from '../services/app-storage';
+import { CloudSyncService } from '../services/cloud-sync-service';
 import { sanitizePlainText, sanitizeEmail, sanitizePhone } from '../security/sanitizer';
 import { formatCpfCnpj, sanitizeCpfCnpj, validateCpfCnpj } from '../security/cpf-cnpj-validator';
 import { fetchWithAuthRetry } from '../services/firebase-client';
@@ -12,6 +13,14 @@ import {
   prepareDocumentOrImageForUpload,
 } from '../security/document-upload-validator';
 
+function normalizeSearchText(raw?: string | null): string {
+  return String(raw || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+}
+
 interface ClientesViewProps {
   context: WorkspaceContext;
 }
@@ -22,11 +31,17 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const { toastMessage, showToast } = useToast(3500);
 
-  // Modal State for New / Edit Client & View Full Card
+  // Modal State for New / Edit Client, View Full Card & Delete Confirmation
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingClient, setEditingClient] = useState<ClientRecord | null>(null);
   const [viewingClient, setViewingClient] = useState<ClientRecord | null>(null);
+  const [deletingClient, setDeletingClient] = useState<ClientRecord | null>(null);
   const [profileTick, setProfileTick] = useState(0);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [isRetryingSync, setIsRetryingSync] = useState(false);
+  const [cpfValidationError, setCpfValidationError] = useState<string | null>(null);
+  const [editingHasMaskedSensitive, setEditingHasMaskedSensitive] = useState(false);
+  const [formStatus, setFormStatus] = useState<ClientRecord['status']>('ATIVO');
 
   const activeProfile = AppStorage.getProfile(context.type);
   const resolvedProfession = resolveProfessionConfig(
@@ -98,25 +113,58 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
     return null;
   };
 
-  // Carregar clientes do ambiente ativo e atualizar em cloud-synced
+  // Carregar clientes do ambiente ativo e escutar eventos de sync / erro
   useEffect(() => {
     setClients(AppStorage.getClients(context.type));
-    const onCloudSynced = () => setClients(AppStorage.getClients(context.type));
+    setSyncError(null);
+    const activeEnv = context.type === 'CORPORATE' ? 'empresa' : 'individual';
+    const onCloudSynced = () => {
+      setClients(AppStorage.getClients(context.type));
+      if (CloudSyncService.hasSensitiveFieldsLoaded(context.type)) {
+        setSyncError(null);
+      }
+    };
+    const onSyncErr = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ env?: string; message?: string }>).detail;
+      if (!detail?.env || detail.env === activeEnv) {
+        setSyncError(detail?.message || 'Não foi possível sincronizar seus clientes com a nuvem.');
+      }
+    };
     window.addEventListener('opensketch:cloud-synced', onCloudSynced);
-    return () => window.removeEventListener('opensketch:cloud-synced', onCloudSynced);
+    window.addEventListener('opensketch:clients-sync-error', onSyncErr);
+    window.addEventListener('opensketch:cloud-sync-error', onSyncErr);
+    return () => {
+      window.removeEventListener('opensketch:cloud-synced', onCloudSynced);
+      window.removeEventListener('opensketch:clients-sync-error', onSyncErr);
+      window.removeEventListener('opensketch:cloud-sync-error', onSyncErr);
+    };
   }, [context.type]);
 
+  const handleRetryCloudSync = async () => {
+    setIsRetryingSync(true);
+    const res = await CloudSyncService.refreshClientsFromCloud(context.type);
+    setClients(AppStorage.getClients(context.type));
+    if (res.ok) {
+      setSyncError(null);
+      showToast('✓ Clientes sincronizados com a nuvem!');
+    } else {
+      setSyncError(res.error || 'Não foi possível sincronizar seus clientes agora.');
+    }
+    setIsRetryingSync(false);
+  };
+
   useEffect(() => {
-    if (!isModalOpen && !viewingClient) return;
+    if (!isModalOpen && !viewingClient && !deletingClient) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (viewingClient) setViewingClient(null);
+        if (deletingClient) setDeletingClient(null);
+        else if (viewingClient) setViewingClient(null);
         else if (isModalOpen) setIsModalOpen(false);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isModalOpen, viewingClient]);
+  }, [isModalOpen, viewingClient, deletingClient]);
 
   useEffect(() => {
     const onProfileChange = () => setProfileTick((t) => t + 1);
@@ -137,28 +185,38 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
     setFormPhone('');
     setFormEmail('');
     setFormContext('');
+    setFormStatus('ATIVO');
     setFormOrigin('MANUAL');
     setShowMoreFields(isFullRegistrationMode);
     setExtractMessage(null);
     setDuplicateAlert(null);
+    setCpfValidationError(null);
+    setEditingHasMaskedSensitive(false);
     setIsModalOpen(true);
   };
 
   const handleOpenEditModal = (client: ClientRecord) => {
     setEditingClient(client);
     setFormName(client.name);
-    const hasCpf = Boolean(client.documentTaxId && client.documentTaxId !== 'Não informado');
+    const isDocMasked = AppStorage.isMaskedSensitiveValue(client.documentTaxId);
+    const hasUnmaskedCpf = Boolean(
+      client.documentTaxId && client.documentTaxId !== 'Não informado' && !isDocMasked
+    );
     const hasEmail = Boolean(client.email && !client.email.includes('@cliente.com.br'));
-    setFormCpf(hasCpf ? formatCpfCnpj(client.documentTaxId) : '');
-    setFormRg(client.rg || '');
+    // Nunca pré-preenche CPF mascarado (ex: ***.***.***-00) no input para evitar sobrescrita acidental
+    setFormCpf(hasUnmaskedCpf ? formatCpfCnpj(client.documentTaxId) : '');
+    setFormRg(AppStorage.isMaskedSensitiveValue(client.rg) ? '' : (client.rg || ''));
     setFormAddress(client.address || '');
     setFormPhone(client.phone || '');
     setFormEmail(hasEmail ? client.email : '');
     setFormContext(client.notes || '');
+    setFormStatus(client.status || 'ATIVO');
     setFormOrigin(client.origin || (client.id.startsWith('CLI-CONV-') ? 'PROSPECCAO_B2B' : 'MANUAL'));
-    setShowMoreFields(isFullRegistrationMode || hasCpf || hasEmail || Boolean(client.rg || client.address));
+    setShowMoreFields(isFullRegistrationMode || hasUnmaskedCpf || isDocMasked || hasEmail || Boolean(client.rg || client.address));
     setExtractMessage(null);
     setDuplicateAlert(null);
+    setCpfValidationError(null);
+    setEditingHasMaskedSensitive(isDocMasked || !CloudSyncService.hasSensitiveFieldsLoaded(context.type));
     setIsModalOpen(true);
   };
 
@@ -254,7 +312,17 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
       return;
     }
 
-    const duplicate = findDuplicateClient(formCpf, formPhone, formEmail, editingClient?.id);
+    const rawCpfTrimmed = formCpf.trim();
+    if (rawCpfTrimmed && !AppStorage.isMaskedSensitiveValue(rawCpfTrimmed)) {
+      const docCheck = validateCpfCnpj(rawCpfTrimmed);
+      if (docCheck.status === 'invalid') {
+        setCpfValidationError(docCheck.message || 'CPF/CNPJ inválido. Corrija os dígitos antes de salvar.');
+        return;
+      }
+    }
+    setCpfValidationError(null);
+
+    const duplicate = findDuplicateClient(rawCpfTrimmed, formPhone, formEmail, editingClient?.id);
     if (duplicate) {
       setDuplicateAlert(duplicate);
       return;
@@ -262,18 +330,31 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
     setDuplicateAlert(null);
 
     const cleanContext = sanitizePlainText(formContext.trim());
+    // Preserva CPF/RG originais se estiver editando enquanto dados sensíveis ainda estavam mascarados/offline
+    const resolvedDoc =
+      rawCpfTrimmed && !AppStorage.isMaskedSensitiveValue(rawCpfTrimmed)
+        ? sanitizePlainText(rawCpfTrimmed)
+        : editingClient && editingHasMaskedSensitive && editingClient.documentTaxId
+        ? editingClient.documentTaxId
+        : 'Não informado';
+    const resolvedRg =
+      formRg.trim() && !AppStorage.isMaskedSensitiveValue(formRg.trim())
+        ? sanitizePlainText(formRg.trim())
+        : editingClient && editingHasMaskedSensitive
+        ? editingClient.rg
+        : undefined;
 
     const clientToSave: ClientRecord = {
-      id: editingClient ? editingClient.id : `CLI-${Date.now().toString().slice(-4)}`,
+      id: editingClient ? editingClient.id : AppStorage.generateSafeClientId('CLI'),
       name: cleanName,
-      documentTaxId: sanitizePlainText(formCpf.trim()) || 'Não informado',
-      rg: sanitizePlainText(formRg.trim()) || undefined,
+      documentTaxId: resolvedDoc,
+      rg: resolvedRg,
       address: sanitizePlainText(formAddress.trim()) || undefined,
       phone: sanitizePhone(formPhone.trim()) || undefined,
-      email: sanitizeEmail(formEmail.trim()) || 'contato@cliente.com.br',
+      email: sanitizeEmail(formEmail.trim()) || '',
       totalInvoiced: editingClient ? editingClient.totalInvoiced : 0.0,
       invoicesCount: editingClient ? editingClient.invoicesCount : 0,
-      status: editingClient ? editingClient.status : 'ATIVO',
+      status: editingClient ? formStatus : 'ATIVO',
       lastInvoiceDate: editingClient ? editingClient.lastInvoiceDate : new Date().toLocaleDateString('pt-BR'),
       segment: editingClient ? editingClient.segment : (isCorporate ? 'Corporativo' : 'Individual'),
       notes: cleanContext || undefined,
@@ -286,22 +367,53 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
     showToast(editingClient ? '✓ Dados do cliente atualizados!' : '✓ Cliente cadastrado com sucesso!');
   };
 
-  const handleDeleteClient = (clientId: string, clientName: string) => {
-    if (window.confirm(`Deseja remover "${clientName}" da sua lista de clientes?`)) {
-      const updated = AppStorage.deleteClient(context.type, clientId);
-      setClients(updated);
-      showToast(`✓ Cliente "${clientName}" removido.`);
+  const handleConfirmDeleteClient = () => {
+    if (!deletingClient) return;
+    const { id, name } = deletingClient;
+    const updated = AppStorage.deleteClient(context.type, id);
+    setClients(updated);
+    setDeletingClient(null);
+    if (viewingClient?.id === id) setViewingClient(null);
+    showToast(`✓ Cliente "${name}" removido definitivamente.`);
+  };
+
+  const handleToggleClientStatus = (client: ClientRecord) => {
+    const nextStatus: ClientRecord['status'] = client.status === 'INATIVO' ? 'ATIVO' : 'INATIVO';
+    const updated = AppStorage.setClientStatus(context.type, client.id, nextStatus);
+    setClients(updated);
+    if (viewingClient?.id === client.id) {
+      setViewingClient({ ...client, status: nextStatus });
     }
+    showToast(
+      nextStatus === 'INATIVO'
+        ? `✓ "${client.name}" inativado/arquivado.`
+        : `✓ "${client.name}" reativado na carteira.`
+    );
   };
 
   const filteredClients = clients.filter((cli) => {
-    const term = searchTerm.toLowerCase();
-    return (
-      cli.name.toLowerCase().includes(term) ||
-      (cli.documentTaxId && cli.documentTaxId.toLowerCase().includes(term)) ||
-      (cli.phone && cli.phone.includes(term)) ||
-      (cli.email && cli.email.toLowerCase().includes(term))
-    );
+    const rawTerm = searchTerm.trim();
+    if (!rawTerm) return true;
+    const normTerm = normalizeSearchText(rawTerm);
+    const termDigits = rawTerm.replace(/\D/g, '');
+
+    if (normalizeSearchText(cli.name).includes(normTerm)) return true;
+    if (cli.email && !cli.email.includes('@cliente.com.br') && normalizeSearchText(cli.email).includes(normTerm)) return true;
+    if (cli.notes && normalizeSearchText(cli.notes).includes(normTerm)) return true;
+    if (cli.address && normalizeSearchText(cli.address).includes(normTerm)) return true;
+
+    if (termDigits.length >= 2) {
+      const phoneDigits = String(cli.phone || '').replace(/\D/g, '');
+      if (phoneDigits && phoneDigits.includes(termDigits)) return true;
+      if (cli.documentTaxId && !AppStorage.isMaskedSensitiveValue(cli.documentTaxId)) {
+        const docDigits = cli.documentTaxId.replace(/\D/g, '');
+        if (docDigits && docDigits.includes(termDigits)) return true;
+      }
+    } else {
+      if (cli.documentTaxId && normalizeSearchText(cli.documentTaxId).includes(normTerm)) return true;
+      if (cli.phone && normalizeSearchText(cli.phone).includes(normTerm)) return true;
+    }
+    return false;
   });
 
   return (
@@ -375,6 +487,46 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
         </button>
       </div>
 
+      {/* Banner explícito de erro de sincronização (nunca mascara falha como 0 clientes) */}
+      {syncError && (
+        <div
+          role="alert"
+          style={{
+            marginBottom: '20px',
+            padding: '12px 16px',
+            borderRadius: '10px',
+            backgroundColor: 'rgba(239, 68, 68, 0.12)',
+            border: '1px solid #EF4444',
+            color: '#FECACA',
+            fontSize: '13.5px',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '10px',
+          }}
+        >
+          <span>⚠️ {syncError}</span>
+          <button
+            type="button"
+            disabled={isRetryingSync}
+            onClick={() => void handleRetryCloudSync()}
+            style={{
+              padding: '7px 14px',
+              borderRadius: '8px',
+              border: '1px solid #2563EB',
+              backgroundColor: '#1D4ED8',
+              color: '#FFFFFF',
+              fontSize: '12.5px',
+              fontWeight: 700,
+              cursor: isRetryingSync ? 'wait' : 'pointer',
+            }}
+          >
+            {isRetryingSync ? 'Sincronizando...' : '🔄 Tentar novamente'}
+          </button>
+        </div>
+      )}
+
       {/* Busca simples e direta */}
       <div style={{ marginBottom: '24px' }}>
         <div
@@ -392,7 +544,11 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
           <span style={{ color: '#8A96A3', fontSize: '18px' }}>🔍</span>
           <input
             type="text"
-            placeholder="Digite o nome, CPF, telefone ou e-mail para buscar..."
+            placeholder={
+              isFullRegistrationMode
+                ? 'Digite o nome, CPF/CNPJ, telefone ou e-mail para buscar...'
+                : 'Digite o nome, telefone, e-mail ou observação para buscar...'
+            }
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             style={{
@@ -434,15 +590,57 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
           width: '100%',
         }}
       >
-        {filteredClients.length === 0 ? (
+        {clients.length === 0 ? (
           <div style={{ padding: '48px 24px', textAlign: 'center', color: '#8A96A3' }}>
             <span style={{ fontSize: '36px', display: 'block', marginBottom: '12px' }}>👥</span>
             <div style={{ fontSize: '16px', color: '#D9DEE4', fontWeight: 600, marginBottom: '6px' }}>
-              Nenhum cliente encontrado
+              Nenhum cliente cadastrado ainda
             </div>
-            <p style={{ margin: 0, fontSize: '14px' }}>
-              Tente buscar por outro termo ou cadastre um novo cliente no botão acima.
+            <p style={{ margin: '0 auto 18px auto', maxWidth: '420px', fontSize: '14px', lineHeight: 1.5 }}>
+              Cadastre seu primeiro cliente manualmente ou importe os dados automaticamente de uma foto ou arquivo.
             </p>
+            <button
+              type="button"
+              onClick={handleOpenCreateModal}
+              style={{
+                padding: '10px 20px',
+                backgroundColor: '#1D4ED8',
+                border: '1px solid #2563EB',
+                borderRadius: '9px',
+                color: '#FFFFFF',
+                fontSize: '13.5px',
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              + Cadastrar Primeiro Cliente
+            </button>
+          </div>
+        ) : filteredClients.length === 0 ? (
+          <div style={{ padding: '48px 24px', textAlign: 'center', color: '#8A96A3' }}>
+            <span style={{ fontSize: '36px', display: 'block', marginBottom: '12px' }}>🔍</span>
+            <div style={{ fontSize: '16px', color: '#D9DEE4', fontWeight: 600, marginBottom: '6px' }}>
+              Nenhum cliente encontrado para &ldquo;{searchTerm.trim()}&rdquo;
+            </div>
+            <p style={{ margin: '0 0 16px 0', fontSize: '14px' }}>
+              Verifique a ortografia ou limpe o filtro para ver todos os {clients.length} cliente(s).
+            </p>
+            <button
+              type="button"
+              onClick={() => setSearchTerm('')}
+              style={{
+                padding: '9px 18px',
+                backgroundColor: '#16191E',
+                border: '1px solid #3D5A73',
+                borderRadius: '8px',
+                color: '#93C5FD',
+                fontSize: '13px',
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              Limpar busca
+            </button>
           </div>
         ) : (
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '15px', textAlign: 'left' }}>
@@ -470,7 +668,37 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
                   onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
                 >
                   <td style={{ padding: '18px 20px', fontWeight: 600, color: '#D9DEE4' }}>
-                    {client.name}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <span style={{ opacity: client.status === 'INATIVO' ? 0.65 : 1 }}>{client.name}</span>
+                      <span
+                        style={{
+                          fontSize: '10px',
+                          fontWeight: 700,
+                          padding: '2px 7px',
+                          borderRadius: '999px',
+                          border:
+                            client.status === 'INATIVO'
+                              ? '1px solid #64748B'
+                              : client.status === 'POTENCIAL'
+                              ? '1px solid #F59E0B'
+                              : '1px solid #10B981',
+                          color:
+                            client.status === 'INATIVO'
+                              ? '#94A3B8'
+                              : client.status === 'POTENCIAL'
+                              ? '#FDE68A'
+                              : '#A7F3D0',
+                          backgroundColor:
+                            client.status === 'INATIVO'
+                              ? 'rgba(100, 116, 139, 0.14)'
+                              : client.status === 'POTENCIAL'
+                              ? 'rgba(245, 158, 11, 0.14)'
+                              : 'rgba(16, 185, 129, 0.14)',
+                        }}
+                      >
+                        {client.status || 'ATIVO'}
+                      </span>
+                    </div>
                   </td>
                   <td style={{ padding: '18px 20px', color: '#D9DEE4' }}>
                     {client.documentTaxId && client.documentTaxId !== 'Não informado' ? (
@@ -489,14 +717,14 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
                     )}
                   </td>
                   <td style={{ padding: '18px 20px', color: '#8A96A3' }}>
-                    {client.email.includes('@cliente.com.br') ? (
+                    {!client.email || client.email.includes('@cliente.com.br') ? (
                       <span style={{ color: '#5C6670' }}>—</span>
                     ) : (
                       client.email
                     )}
                   </td>
                   <td style={{ padding: '18px 20px', textAlign: 'right' }}>
-                    <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
+                    <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
                       <button
                         type="button"
                         onClick={(e) => {
@@ -505,7 +733,7 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
                         }}
                         style={{
                           height: '34px',
-                          padding: '6px 14px',
+                          padding: '6px 12px',
                           backgroundColor: '#121417',
                           border: '1px solid #3D5A73',
                           borderRadius: '7px',
@@ -521,11 +749,31 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          handleDeleteClient(client.id, client.name);
+                          handleToggleClientStatus(client);
                         }}
                         style={{
                           height: '34px',
-                          padding: '6px 14px',
+                          padding: '6px 12px',
+                          backgroundColor: '#16191E',
+                          border: client.status === 'INATIVO' ? '1px solid #10B981' : '1px solid #475569',
+                          borderRadius: '7px',
+                          color: client.status === 'INATIVO' ? '#A7F3D0' : '#CBD5E1',
+                          fontSize: '12px',
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {client.status === 'INATIVO' ? 'Reativar' : 'Inativar'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDeletingClient(client);
+                        }}
+                        style={{
+                          height: '34px',
+                          padding: '6px 12px',
                           backgroundColor: '#1E1417',
                           border: '1px solid #E11D48',
                           borderRadius: '7px',
@@ -797,12 +1045,26 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
                             value={formCpf}
                             onChange={(e) => {
                               setFormCpf(formatCpfCnpj(e.target.value));
+                              setCpfValidationError(null);
                               if (duplicateAlert?.type === 'cpf_cnpj') setDuplicateAlert(null);
                             }}
                             placeholder="Ex: 000.000.000-00 ou 00.000.000/0000-00"
                             maxLength={18}
-                            style={simpleInputStyle}
+                            style={{
+                              ...simpleInputStyle,
+                              borderColor: cpfValidationError || docCheck.status === 'invalid' ? '#EF4444' : '#272C34',
+                            }}
                           />
+                          {cpfValidationError && (
+                            <div role="alert" style={{ marginTop: '6px', fontSize: '12px', color: '#FCA5A5', fontWeight: 600 }}>
+                              ⚠️ {cpfValidationError}
+                            </div>
+                          )}
+                          {editingClient && editingHasMaskedSensitive && !formCpf && (
+                            <div style={{ marginTop: '6px', fontSize: '11.5px', color: '#FDE68A', lineHeight: 1.4 }}>
+                              ⚠️ Os dados criptografados (CPF/CNPJ e RG) ainda não carregaram da nuvem. Se deixar em branco, o valor salvo no servidor será preservado.
+                            </div>
+                          )}
                         </div>
                       );
                     })()}
@@ -836,6 +1098,22 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
                         style={simpleInputStyle}
                       />
                     </div>
+
+                    {/* Status do Cliente (em edição) */}
+                    {editingClient && (
+                      <div>
+                        <label style={simpleLabelStyle}>Status do Cliente</label>
+                        <select
+                          value={formStatus}
+                          onChange={(e) => setFormStatus(e.target.value as ClientRecord['status'])}
+                          style={{ ...simpleInputStyle, cursor: 'pointer' }}
+                        >
+                          <option value="ATIVO">Ativo</option>
+                          <option value="POTENCIAL">Potencial</option>
+                          <option value="INATIVO">Inativo / Arquivado</option>
+                        </select>
+                      </div>
+                    )}
 
                     {/* Observações / Contexto */}
                     <div
@@ -1065,7 +1343,7 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
               <div style={{ backgroundColor: '#16191E', border: '1px solid #272C34', borderRadius: '10px', padding: '12px 14px' }}>
                 <div style={{ fontSize: '11px', color: '#8A96A3', fontWeight: 600, marginBottom: '4px' }}>E-mail</div>
                 <div style={{ fontSize: '14px', color: '#D9DEE4', fontWeight: 500, wordBreak: 'break-word' }}>
-                  {viewingClient.email.includes('@cliente.com.br') ? 'Não informado' : viewingClient.email}
+                  {!viewingClient.email || viewingClient.email.includes('@cliente.com.br') ? 'Não informado' : viewingClient.email}
                 </div>
               </div>
 
@@ -1146,6 +1424,80 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
                 }}
               >
                 Fechar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* ================= MODAL PRÓPRIO DE CONFIRMAÇÃO DE EXCLUSÃO ================= */}
+      {deletingClient && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-client-modal-title"
+          onClick={() => setDeletingClient(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(0,0,0,0.75)',
+            backdropFilter: 'blur(4px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+            zIndex: 2500,
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              backgroundColor: '#1C1E22',
+              border: '1px solid #E11D48',
+              borderRadius: '16px',
+              padding: '24px',
+              maxWidth: '430px',
+              width: '100%',
+              boxShadow: '0 16px 40px rgba(0,0,0,0.65)',
+            }}
+          >
+            <h2 id="delete-client-modal-title" style={{ margin: '0 0 10px 0', fontSize: '18px', fontWeight: 700, color: '#F8FAFC' }}>
+              Excluir cliente definitivamente?
+            </h2>
+            <p style={{ margin: '0 0 20px 0', fontSize: '13.5px', color: '#CBD5E1', lineHeight: 1.55 }}>
+              Você está prestes a remover <strong>{deletingClient.name}</strong> da sua lista. Se quiser apenas arquivar mantendo o histórico, use <strong>Inativar</strong>.
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() => setDeletingClient(null)}
+                style={{
+                  padding: '10px 16px',
+                  borderRadius: '9px',
+                  border: '1px solid #334155',
+                  backgroundColor: '#121417',
+                  color: '#E2E8F0',
+                  fontSize: '13px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeleteClient}
+                style={{
+                  padding: '10px 18px',
+                  borderRadius: '9px',
+                  border: '1px solid #E11D48',
+                  backgroundColor: '#BE123C',
+                  color: '#FFFFFF',
+                  fontSize: '13px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Excluir definitivamente
               </button>
             </div>
           </div>

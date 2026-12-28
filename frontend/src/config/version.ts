@@ -5,4 +5,4 @@
  *   ou melhorias de contexto, roteamento ou memória da IA (Alya e especialistas).
  * - MANTER quando for apenas auditoria somente-leitura, pequenos ajustes, layout ou landing page.
  */
-export const APP_VERSION = 'v1.14';
+export const APP_VERSION = 'v1.15';
