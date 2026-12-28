@@ -216,7 +216,8 @@ interface GlobalProspectCache {
   __osmInFlight?: Map<string, Promise<{ elements: OsmElement[]; usedSource: string; finalUf: string }>>;
 }
 
-const GEMINI_MODEL_CANDIDATES = ['gemini-2.5-flash', 'gemini-flash-latest', 'gemini-flash-lite-latest'] as const;
+const GEMINI_MODEL_CANDIDATES = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'] as const;
+const GEMINI_PER_ATTEMPT_TIMEOUT_MS = 12_000;
 
 function waitMs(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -245,37 +246,95 @@ async function callGeminiWithModelFallback(
   let lastResponse: Response | null = null;
   let lastModel: string = GEMINI_MODEL_CANDIDATES[0];
 
-  for (const model of GEMINI_MODEL_CANDIDATES) {
-    lastModel = model;
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-
-    // Até 2 retries automáticos (3 tentativas no total por modelo) com espera de 2,5s para HTTP 429 / 503
-    for (let attempt = 0; attempt < 3; attempt++) {
-      if (attempt > 0) {
-        await waitMs(2500, signal);
-      }
-
-      let response = await fetch(url, {
+  const fetchWithPerAttemptTimeout = async (
+    url: string,
+    bodyPayload: GeminiRequestBody,
+    timeoutMs: number
+  ): Promise<Response> => {
+    const attemptController = new AbortController();
+    const onParentAbort = () => attemptController.abort();
+    if (signal.aborted) {
+      attemptController.abort();
+    } else {
+      signal.addEventListener('abort', onParentAbort, { once: true });
+    }
+    const timer = setTimeout(() => attemptController.abort(), timeoutMs);
+    try {
+      return await fetch(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'x-goog-api-key': apiKey,
         },
-        body: JSON.stringify(requestBody),
-        signal,
+        body: JSON.stringify(bodyPayload),
+        signal: attemptController.signal,
       });
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onParentAbort);
+    }
+  };
 
-      if (response.status === 400 && requestBody.generationConfig?.thinkingConfig) {
-        const { thinkingConfig: _ignored, ...restGen } = requestBody.generationConfig;
-        response = await fetch(url, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': apiKey,
-          },
-          body: JSON.stringify({ ...requestBody, generationConfig: restGen }),
-          signal,
-        });
+  for (let modelIdx = 0; modelIdx < GEMINI_MODEL_CANDIDATES.length; modelIdx++) {
+    if (signal.aborted) break;
+    const model = GEMINI_MODEL_CANDIDATES[modelIdx];
+    lastModel = model;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+
+    // Nos modelos de fallback (modelIdx > 0), força thinkingBudget: 0 (ou omite no 2.0-flash) para resposta rápida
+    const effectiveBody: GeminiRequestBody =
+      modelIdx > 0 && requestBody.generationConfig
+        ? model.startsWith('gemini-2.0')
+          ? {
+              ...requestBody,
+              generationConfig: (() => {
+                const { thinkingConfig: _ignored, ...restGen } = requestBody.generationConfig!;
+                return restGen;
+              })(),
+            }
+          : {
+              ...requestBody,
+              generationConfig: {
+                ...requestBody.generationConfig,
+                thinkingConfig: { thinkingBudget: 0 },
+              },
+            }
+        : requestBody;
+
+    // Modelo primário: até 2 tentativas rápidas; fallbacks: 1 tentativa direta para evitar travar 35s
+    const maxAttempts = modelIdx === 0 ? 2 : 1;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (signal.aborted) break;
+      if (attempt > 0) {
+        await waitMs(1200, signal);
+      }
+
+      let response: Response;
+      try {
+        response = await fetchWithPerAttemptTimeout(url, effectiveBody, GEMINI_PER_ATTEMPT_TIMEOUT_MS);
+      } catch (err: unknown) {
+        if (signal.aborted) {
+          throw err;
+        }
+        console.warn(
+          `[OPENsketch Gemini Timeout] ${model} excedeu ${GEMINI_PER_ATTEMPT_TIMEOUT_MS}ms (tentativa ${attempt + 1}/${maxAttempts}); avançando fallback.`
+        );
+        break; // Vai imediatamente para o próximo modelo de fallback
+      }
+
+      if (response.status === 400 && effectiveBody.generationConfig?.thinkingConfig) {
+        const { thinkingConfig: _ignored, ...restGen } = effectiveBody.generationConfig;
+        try {
+          response = await fetchWithPerAttemptTimeout(
+            url,
+            { ...effectiveBody, generationConfig: restGen },
+            GEMINI_PER_ATTEMPT_TIMEOUT_MS
+          );
+        } catch (err: unknown) {
+          if (signal.aborted) throw err;
+          break;
+        }
       }
 
       lastResponse = response;
@@ -288,7 +347,7 @@ async function callGeminiWithModelFallback(
               tag: 'OPENsketch_GEMINI_USAGE',
               route: meta?.route || 'unknown',
               model,
-              thinkingLevel: meta?.thinkingLevel || 'default',
+              thinkingLevel: modelIdx > 0 ? 'low' : meta?.thinkingLevel || 'default',
               promptTokenCount: usage?.promptTokenCount ?? null,
               candidatesTokenCount: usage?.candidatesTokenCount ?? null,
               thoughtsTokenCount: usage?.thoughtsTokenCount ?? null,
@@ -302,7 +361,9 @@ async function callGeminiWithModelFallback(
       }
 
       if (response.status === 429 || response.status === 503) {
-        console.warn(`[OPENsketch Gemini Retry] HTTP ${response.status} em ${model} (tentativa ${attempt + 1}/3).`);
+        console.warn(
+          `[OPENsketch Gemini Retry] HTTP ${response.status} em ${model} (tentativa ${attempt + 1}/${maxAttempts}).`
+        );
         continue;
       }
 
@@ -312,7 +373,11 @@ async function callGeminiWithModelFallback(
       break;
     }
   }
-  return { response: lastResponse!, model: lastModel };
+
+  if (!lastResponse) {
+    throw new Error('GEMINI_ALL_MODELS_TIMEOUT');
+  }
+  return { response: lastResponse, model: lastModel };
 }
 
 export function validateProductionEnv(): void {
