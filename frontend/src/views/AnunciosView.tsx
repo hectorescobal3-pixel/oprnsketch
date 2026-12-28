@@ -5,12 +5,7 @@ import { sanitizeAndCompressImage } from '../security/file-security';
 import { sanitizePlainText } from '../security/sanitizer';
 import { useToast } from '../hooks/useToast';
 import { resolveProfessionConfig } from '../config/professionsConfig';
-import {
-  dataUrlToBlob,
-  fetchWithAuthRetry,
-  uploadAdImageToStorage,
-  uploadAdVideoToStorage,
-} from '../services/firebase-client';
+import { fetchWithAuthRetry } from '../services/firebase-client';
 import { getApiBaseUrl } from '../services/user-plan-service';
 
 interface AnunciosViewProps {
@@ -85,9 +80,26 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isModalOpen, isSaving]);
 
+  const videoObjectUrlRef = useRef<string | null>(null);
+
+  const setEphemeralVideoPreview = (nextUrl: string | null) => {
+    if (videoObjectUrlRef.current && videoObjectUrlRef.current.startsWith('blob:')) {
+      URL.revokeObjectURL(videoObjectUrlRef.current);
+      videoObjectUrlRef.current = null;
+    }
+    if (nextUrl && nextUrl.startsWith('blob:')) {
+      videoObjectUrlRef.current = nextUrl;
+    }
+    setFormVideoPreview(nextUrl);
+  };
+
   useEffect(() => {
     return () => {
       videoPollingCancelledRef.current = true;
+      if (videoObjectUrlRef.current && videoObjectUrlRef.current.startsWith('blob:')) {
+        URL.revokeObjectURL(videoObjectUrlRef.current);
+        videoObjectUrlRef.current = null;
+      }
     };
   }, []);
 
@@ -103,7 +115,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
     setFormScriptCta('');
     setFormVisualDirection('');
     setFormImagePreview(null);
-    setFormVideoPreview(null);
+    setEphemeralVideoPreview(null);
     setUseReferenceImage(true);
     setIsSaving(false);
     setIsGeneratingIdea(false);
@@ -125,7 +137,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
     setFormScriptCta(ad.scriptScenes?.cta || '');
     setFormVisualDirection(ad.visualDirection || '');
     setFormImagePreview(ad.imageUrl || null);
-    setFormVideoPreview(ad.videoUrl || null);
+    setEphemeralVideoPreview(ad.videoUrl || null);
     setUseReferenceImage(Boolean(ad.imageUrl));
     setIsSaving(false);
     setIsGeneratingIdea(false);
@@ -136,13 +148,9 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
   };
 
   const buildReferenceImagePayload = (): {
-    referenceImageUrl?: string;
     referenceImageBase64?: string;
   } => {
     if (!useReferenceImage || !formImagePreview) return {};
-    if (formImagePreview.startsWith('https://firebasestorage.googleapis.com/')) {
-      return { referenceImageUrl: formImagePreview };
-    }
     if (formImagePreview.startsWith('data:image/')) {
       return { referenceImageBase64: formImagePreview };
     }
@@ -272,19 +280,9 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
     setIsCompressingImage(true);
     try {
       const compressedDataUrl = await sanitizeAndCompressImage(file, 1080, 0.82);
-      const blob = await dataUrlToBlob(compressedDataUrl);
-      const storageUrl = await uploadAdImageToStorage(blob, editingAd?.id || 'ad');
-      if (storageUrl) {
-        setFormImagePreview(storageUrl);
-        setUseReferenceImage(true);
-        showToast('✓ Imagem enviada com segurança para a nuvem.');
-      } else {
-        // Fallback seguro caso Storage ainda não esteja ativo no ambiente
-        const compactDataUrl = await sanitizeAndCompressImage(file, 480, 0.65);
-        setFormImagePreview(compactDataUrl);
-        setUseReferenceImage(true);
-        showToast('✓ Imagem validada e otimizada com sucesso.');
-      }
+      setFormImagePreview(compressedDataUrl);
+      setUseReferenceImage(true);
+      showToast('✓ Imagem pronta na sessão para visualizar, baixar ou usar como referência na IA.');
     } catch (err: unknown) {
       if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV) {
         console.warn('OPENsketch File Armor: Upload bloqueado por segurança:', err);
@@ -301,7 +299,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
   const handleGenerateImageWithAi = async () => {
     if (isGeneratingImage || isCompressingImage) return;
     const refPayload = buildReferenceImagePayload();
-    if (!formVisualDirection.trim() && !formTitle.trim() && !formCaption.trim() && !refPayload.referenceImageUrl && !refPayload.referenceImageBase64) {
+    if (!formVisualDirection.trim() && !formTitle.trim() && !formCaption.trim() && !refPayload.referenceImageBase64) {
       showToast('Preencha o título, envie uma imagem ou clique em "Sugerir Ideia" primeiro.', 4000);
       return;
     }
@@ -341,15 +339,9 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
         );
       }
 
-      // Converte e sobe para Firebase Storage (users/{uid}/ads/) para sincronizar sem base64 gigante
-      const blob = await dataUrlToBlob(data.imageDataUrl);
-      const storageUrl = await uploadAdImageToStorage(blob, editingAd?.id || 'ai_ad');
-      setFormImagePreview(storageUrl || data.imageDataUrl);
-      showToast(
-        storageUrl
-          ? '🎨 Arte gerada com IA e salva na nuvem!'
-          : '🎨 Arte gerada com IA! Clique em "Salvar Anúncio" para manter.'
-      );
+      setFormImagePreview(data.imageDataUrl);
+      setUseReferenceImage(true);
+      showToast('🎨 Arte gerada com IA! Baixe agora ou use como referência.');
     } catch (err: unknown) {
       const msg =
         err instanceof Error && err.message
@@ -375,7 +367,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
       return;
     }
     const refPayload = buildReferenceImagePayload();
-    if (!formVisualDirection.trim() && !formTitle.trim() && !formScriptHook.trim() && !formScriptDev.trim() && !refPayload.referenceImageUrl && !refPayload.referenceImageBase64) {
+    if (!formVisualDirection.trim() && !formTitle.trim() && !formScriptHook.trim() && !formScriptDev.trim() && !refPayload.referenceImageBase64) {
       showToast('Preencha o título, roteiro, envie uma imagem ou clique em "Sugerir Ideia" antes de gerar o vídeo.', 4000);
       return;
     }
@@ -383,7 +375,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
     videoPollingCancelledRef.current = false;
     setIsGeneratingVideo(true);
     setVideoProgressText(
-      refPayload.referenceImageUrl || refPayload.referenceImageBase64
+      refPayload.referenceImageBase64
         ? 'Enviando sua imagem de referência para animação em vídeo...'
         : 'Enviando roteiro para geração de vídeo...'
     );
@@ -443,8 +435,8 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
         const statusData = (await statusRes.json().catch(() => ({}))) as {
           status?: 'processing' | 'completed' | 'failed';
           progressMessage?: string;
+          videoDownloadPath?: string;
           videoDataUrl?: string;
-          videoUrl?: string;
           message?: string;
         };
 
@@ -466,23 +458,23 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
         }
 
         if (statusData.status === 'completed') {
-          const finalSource = statusData.videoUrl || statusData.videoDataUrl;
-          if (!finalSource) {
-            throw new Error('O vídeo foi concluído sem arquivo de mídia válido.');
-          }
-          if (finalSource.startsWith('data:video/')) {
-            setVideoProgressText('Salvando vídeo MP4 na nuvem...');
-            const blob = await dataUrlToBlob(finalSource);
-            const storageUrl = await uploadAdVideoToStorage(blob, editingAd?.id || 'ai_vid');
-            setFormVideoPreview(storageUrl || finalSource);
-            showToast(
-              storageUrl
-                ? '🎬 Vídeo gerado com IA e salvo na nuvem!'
-                : '🎬 Vídeo gerado com IA! Clique em "Salvar Anúncio".'
-            );
+          if (statusData.videoDownloadPath) {
+            setVideoProgressText('Carregando vídeo MP4 para reprodução e download...');
+            const fileRes = await fetchWithAuthRetry(`${apiBase}${statusData.videoDownloadPath}`, {
+              method: 'GET',
+            });
+            if (!fileRes.ok) {
+              throw new Error('Não foi possível baixar o vídeo temporário gerado.');
+            }
+            const videoBlob = await fileRes.blob();
+            const objUrl = URL.createObjectURL(videoBlob);
+            setEphemeralVideoPreview(objUrl);
+            showToast('🎬 Vídeo pronto na sessão! Clique em "Baixar Vídeo" para salvar no dispositivo.');
+          } else if (statusData.videoDataUrl) {
+            setEphemeralVideoPreview(statusData.videoDataUrl);
+            showToast('🎬 Vídeo pronto na sessão! Clique em "Baixar Vídeo" para salvar no dispositivo.');
           } else {
-            setFormVideoPreview(finalSource);
-            showToast('🎬 Vídeo gerado com IA com sucesso!');
+            throw new Error('O vídeo foi concluído sem arquivo de mídia válido.');
           }
           return;
         }
@@ -546,8 +538,9 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
             }
           : {}),
         ...(cleanVisualDirection ? { visualDirection: cleanVisualDirection } : {}),
-        imageUrl: formImagePreview || undefined,
-        videoUrl: isVideoFmt && formVideoPreview ? formVideoPreview : undefined,
+        // Salva apenas metadados de texto no histórico/Firestore (mídia fica efêmera para download imediato)
+        imageUrl: undefined,
+        videoUrl: undefined,
         lastUpdated: new Date().toLocaleDateString('pt-BR'),
         aspectRatioLabel: formatLabels[formFormat],
         status: 'APROVADO',
@@ -1355,9 +1348,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
                       />
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginTop: '8px' }}>
                         <span style={{ fontSize: '12.5px', color: '#10B981' }}>
-                          {formVideoPreview.startsWith('https://')
-                            ? '✓ Vídeo MP4 salvo na nuvem'
-                            : '✓ Vídeo MP4 pronto'}
+                          ✓ Vídeo MP4 pronto na sessão para download
                         </span>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                           <button
@@ -1377,7 +1368,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
                           </button>
                           <button
                             type="button"
-                            onClick={() => setFormVideoPreview(null)}
+                            onClick={() => setEphemeralVideoPreview(null)}
                             style={{
                               background: 'none',
                               border: 'none',
@@ -1413,9 +1404,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
                           style={{ width: '56px', height: '56px', objectFit: 'cover', borderRadius: '6px' }}
                         />
                         <span style={{ fontSize: '13px', color: '#10B981' }}>
-                          {formImagePreview.startsWith('https://')
-                            ? '✓ Arte salva na nuvem e pronta'
-                            : '✓ Arte pronta e otimizada'}
+                          ✓ Arte pronta na sessão para download
                         </span>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginLeft: 'auto' }}>
                           <button
@@ -1470,6 +1459,17 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
                       </label>
                     </div>
                   )}
+
+                  <p
+                    style={{
+                      margin: '10px 0 0 0',
+                      fontSize: '12px',
+                      lineHeight: 1.45,
+                      color: '#8A96A3',
+                    }}
+                  >
+                    ℹ️ Imagens e vídeos ficam disponíveis nesta sessão para visualização e download imediato no seu dispositivo. Ao salvar, o título, legenda, roteiro e direção visual ficam guardados no seu histórico.
+                  </p>
                 </div>
               </div>
 

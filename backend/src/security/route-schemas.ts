@@ -91,8 +91,7 @@ export const generateAdImageBodySchema = {
     profession: { type: 'string', maxLength: 120 },
     segment: { type: 'string', maxLength: 140 },
     format: { type: 'string', enum: ['9:16', '1:1', '16:9'] },
-    referenceImageUrl: { type: 'string', maxLength: 2048 },
-    referenceImageBase64: { type: 'string', maxLength: 4500000 },
+    referenceImageBase64: { type: 'string', maxLength: 7000000 },
     referenceImageMimeType: { type: 'string', enum: ['image/jpeg', 'image/png', 'image/webp'] },
   },
 } as const;
@@ -116,8 +115,7 @@ export const generateAdVideoBodySchema = {
     format: { type: 'string', enum: ['9:16', '16:9'] },
     profession: { type: 'string', maxLength: 120 },
     segment: { type: 'string', maxLength: 140 },
-    referenceImageUrl: { type: 'string', maxLength: 2048 },
-    referenceImageBase64: { type: 'string', maxLength: 4500000 },
+    referenceImageBase64: { type: 'string', maxLength: 7000000 },
     referenceImageMimeType: { type: 'string', enum: ['image/jpeg', 'image/png', 'image/webp'] },
   },
 } as const;

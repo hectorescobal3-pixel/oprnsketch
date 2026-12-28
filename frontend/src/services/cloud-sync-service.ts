@@ -58,7 +58,8 @@ function buildSafeCloudPayload(uid: string, env: ActiveWorkspace): WorkspaceClou
     updatedByDevice: DEVICE_ID,
     perfil: AppStorage.getProfile(env),
     clientes: AppStorage.getClients(env).map(({ documentTaxId: _tax, rg: _rg, ...rest }) => rest),
-    anuncios: AppStorage.getAds(env),
+    // Anúncios sincronizam apenas metadados de texto (mídia é efêmera na sessão para manter plano Spark gratuito)
+    anuncios: AppStorage.getAds(env).map(({ imageUrl: _img, videoUrl: _vid, ...rest }) => rest),
     metas: AppStorage.getMetas(env),
     financeSim: AppStorage.getFinancialSim(env),
     biblioteca: AppStorage.getDocuments(env),
@@ -89,17 +90,7 @@ function buildSafeCloudPayload(uid: string, env: ActiveWorkspace): WorkspaceClou
   }
 
   if (serializedSize() > MAX_FIRESTORE_PAYLOAD_BYTES && Array.isArray(base.anuncios)) {
-    base.anuncios = base.anuncios.map((a) => ({
-      ...a,
-      imageUrl:
-        typeof a?.imageUrl === 'string' && a.imageUrl.startsWith('data:') && a.imageUrl.length > 40_000
-          ? undefined
-          : a?.imageUrl,
-      videoUrl:
-        typeof a?.videoUrl === 'string' && a.videoUrl.startsWith('data:') && a.videoUrl.length > 40_000
-          ? undefined
-          : a?.videoUrl,
-    }));
+    base.anuncios = base.anuncios.map(({ imageUrl: _img, videoUrl: _vid, ...rest }) => rest);
   }
 
   if (serializedSize() > MAX_FIRESTORE_PAYLOAD_BYTES && base.perfil) {

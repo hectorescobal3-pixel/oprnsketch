@@ -33,6 +33,9 @@ import { SecretsVault } from './security/secrets-vault';
 import { handleServerError } from './security/error-handler';
 import { maskEmail, toAdDTO, toClientDTO, toSessionUserDTO, toUserPlanDTO } from './security/response-dtos';
 import crypto from 'crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import ExcelJS from 'exceljs';
 import mammoth from 'mammoth';
 import {
@@ -1859,108 +1862,42 @@ Retorne APENAS um JSON válido com este formato exato:
     }
   );
 
-  const resolveSafeAdReferenceImage = async (params: {
-    uid: string;
-    referenceImageUrl?: string;
+  const resolveSafeAdReferenceImage = (params: {
     referenceImageBase64?: string;
     referenceImageMimeType?: string;
-  }): Promise<{ data: string; mimeType: string } | null> => {
-    const { uid, referenceImageUrl, referenceImageBase64, referenceImageMimeType } = params;
+  }): { data: string; mimeType: string } | null => {
+    const { referenceImageBase64, referenceImageMimeType } = params;
     const MAX_REF_BYTES = 5 * 1024 * 1024;
 
-    if (referenceImageUrl && referenceImageUrl.trim()) {
-      let parsed: URL;
-      try {
-        parsed = new URL(referenceImageUrl.trim());
-      } catch {
-        throw Object.assign(new Error('URL de imagem de referência inválida.'), {
-          statusCode: 400,
-          code: 'INVALID_REFERENCE_URL',
-        });
-      }
-
-      const isAllowedHost = parsed.protocol === 'https:' && parsed.hostname === 'firebasestorage.googleapis.com';
-      const objectMarkerIdx = parsed.pathname.indexOf('/o/');
-      const encodedObjectPath = objectMarkerIdx >= 0 ? parsed.pathname.slice(objectMarkerIdx + 3) : '';
-      let decodedObjectPath = '';
-      try {
-        decodedObjectPath = decodeURIComponent(encodedObjectPath);
-      } catch {
-        decodedObjectPath = '';
-      }
-      const expectedPrefix = `users/${uid}/ads/`;
-      const isOwnedPath =
-        decodedObjectPath.startsWith(expectedPrefix) &&
-        !decodedObjectPath.includes('..') &&
-        decodedObjectPath.length > expectedPrefix.length;
-
-      if (!isAllowedHost || !isOwnedPath) {
-        throw Object.assign(
-          new Error('URL de referência bloqueada por segurança. Use apenas imagens salvas na sua própria conta.'),
-          { statusCode: 400, code: 'INVALID_REFERENCE_URL' }
-        );
-      }
-
-      const res = await fetchWithTimeout(
-        parsed.toString(),
-        { method: 'GET', redirect: 'error' },
-        10_000
-      );
-      if (!res.ok) {
-        throw Object.assign(new Error('Não foi possível carregar a imagem de referência salva.'), {
-          statusCode: 400,
-          code: 'REFERENCE_IMAGE_UNREACHABLE',
-        });
-      }
-      const contentType = String(res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-      if (!/^image\/(jpeg|png|webp)$/.test(contentType)) {
-        throw Object.assign(new Error('A imagem de referência deve ser JPG, PNG ou WEBP.'), {
-          statusCode: 400,
-          code: 'INVALID_REFERENCE_MIME',
-        });
-      }
-      const arrBuf = await res.arrayBuffer();
-      if (arrBuf.byteLength === 0 || arrBuf.byteLength > MAX_REF_BYTES) {
-        throw Object.assign(new Error('A imagem de referência excede o limite máximo de 5 MB.'), {
-          statusCode: 400,
-          code: 'REFERENCE_IMAGE_TOO_LARGE',
-        });
-      }
-      return {
-        data: Buffer.from(arrBuf).toString('base64'),
-        mimeType: contentType,
-      };
+    if (!referenceImageBase64 || !referenceImageBase64.trim()) {
+      return null;
     }
 
-    if (referenceImageBase64 && referenceImageBase64.trim()) {
-      const raw = referenceImageBase64.trim();
-      let mimeType = (referenceImageMimeType || '').toLowerCase();
-      let base64Body = raw;
-      const dataUrlMatch = raw.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/i);
-      if (dataUrlMatch) {
-        mimeType = dataUrlMatch[1].toLowerCase();
-        base64Body = dataUrlMatch[2].replace(/\s+/g, '');
-      } else {
-        base64Body = raw.replace(/\s+/g, '');
-      }
-
-      if (!/^image\/(jpeg|png|webp)$/.test(mimeType) || !/^[A-Za-z0-9+/=]+$/.test(base64Body)) {
-        throw Object.assign(new Error('Imagem de referência inválida. Use JPG, PNG ou WEBP.'), {
-          statusCode: 400,
-          code: 'INVALID_REFERENCE_IMAGE',
-        });
-      }
-      const buf = Buffer.from(base64Body, 'base64');
-      if (buf.byteLength === 0 || buf.byteLength > MAX_REF_BYTES) {
-        throw Object.assign(new Error('Imagem de referência excede o limite de tamanho permitido.'), {
-          statusCode: 400,
-          code: 'REFERENCE_IMAGE_TOO_LARGE',
-        });
-      }
-      return { data: base64Body, mimeType };
+    const raw = referenceImageBase64.trim();
+    let mimeType = (referenceImageMimeType || '').toLowerCase();
+    let base64Body = raw;
+    const dataUrlMatch = raw.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/i);
+    if (dataUrlMatch) {
+      mimeType = dataUrlMatch[1].toLowerCase();
+      base64Body = dataUrlMatch[2].replace(/\s+/g, '');
+    } else {
+      base64Body = raw.replace(/\s+/g, '');
     }
 
-    return null;
+    if (!/^image\/(jpeg|png|webp)$/.test(mimeType) || !/^[A-Za-z0-9+/=]+$/.test(base64Body)) {
+      throw Object.assign(new Error('Imagem de referência inválida. Use JPG, PNG ou WEBP.'), {
+        statusCode: 400,
+        code: 'INVALID_REFERENCE_IMAGE',
+      });
+    }
+    const buf = Buffer.from(base64Body, 'base64');
+    if (buf.byteLength === 0 || buf.byteLength > MAX_REF_BYTES) {
+      throw Object.assign(new Error('Imagem de referência excede o limite máximo de 5 MB.'), {
+        statusCode: 400,
+        code: 'REFERENCE_IMAGE_TOO_LARGE',
+      });
+    }
+    return { data: base64Body, mimeType };
   };
 
   app.post(
@@ -1986,7 +1923,6 @@ Retorne APENAS um JSON válido com este formato exato:
         profession,
         segment,
         format,
-        referenceImageUrl,
         referenceImageBase64,
         referenceImageMimeType,
       } = (req.body as {
@@ -1996,7 +1932,6 @@ Retorne APENAS um JSON válido com este formato exato:
         profession?: string;
         segment?: string;
         format?: '9:16' | '1:1' | '16:9';
-        referenceImageUrl?: string;
         referenceImageBase64?: string;
         referenceImageMimeType?: string;
       }) || {};
@@ -2010,9 +1945,7 @@ Retorne APENAS um JSON válido com este formato exato:
 
       let refImage: { data: string; mimeType: string } | null = null;
       try {
-        refImage = await resolveSafeAdReferenceImage({
-          uid: context.userId,
-          referenceImageUrl,
+        refImage = resolveSafeAdReferenceImage({
           referenceImageBase64,
           referenceImageMimeType,
         });
@@ -2187,7 +2120,7 @@ Retorne APENAS um JSON válido com este formato exato:
     model: string;
     status: 'processing' | 'completed' | 'failed';
     progressMessage: string;
-    videoDataUrl?: string;
+    tempFilePath?: string;
     errorCode?: string;
     errorMessage?: string;
     createdAtMs: number;
@@ -2195,17 +2128,25 @@ Retorne APENAS um JSON válido com este formato exato:
   }
 
   const adVideoJobs = new Map<string, AdVideoJobRecord>();
-  const AD_VIDEO_JOB_TTL_MS = 15 * 60 * 1000;
+  const AD_VIDEO_JOB_TTL_MS = 10 * 60 * 1000;
+  const cleanupVideoJobFile = (job?: AdVideoJobRecord) => {
+    if (job?.tempFilePath) {
+      fs.promises.unlink(job.tempFilePath).catch(() => {});
+      job.tempFilePath = undefined;
+    }
+  };
   const pruneExpiredVideoJobs = () => {
     const now = Date.now();
     for (const [k, v] of adVideoJobs.entries()) {
       if (now - v.createdAtMs > AD_VIDEO_JOB_TTL_MS) {
+        cleanupVideoJobFile(v);
         adVideoJobs.delete(k);
       }
     }
-    while (adVideoJobs.size > 200) {
+    while (adVideoJobs.size > 120) {
       const oldest = adVideoJobs.keys().next().value;
       if (!oldest) break;
+      cleanupVideoJobFile(adVideoJobs.get(oldest));
       adVideoJobs.delete(oldest);
     }
   };
@@ -2233,7 +2174,6 @@ Retorne APENAS um JSON válido com este formato exato:
         format,
         profession,
         segment,
-        referenceImageUrl,
         referenceImageBase64,
         referenceImageMimeType,
       } = (req.body as {
@@ -2243,7 +2183,6 @@ Retorne APENAS um JSON válido com este formato exato:
         format: '9:16' | '16:9';
         profession?: string;
         segment?: string;
-        referenceImageUrl?: string;
         referenceImageBase64?: string;
         referenceImageMimeType?: string;
       }) || {};
@@ -2265,9 +2204,7 @@ Retorne APENAS um JSON válido com este formato exato:
 
       let refImage: { data: string; mimeType: string } | null = null;
       try {
-        refImage = await resolveSafeAdReferenceImage({
-          uid: context.userId,
-          referenceImageUrl,
+        refImage = resolveSafeAdReferenceImage({
           referenceImageBase64,
           referenceImageMimeType,
         });
@@ -2472,9 +2409,12 @@ Retorne APENAS um JSON válido com este formato exato:
             return;
           }
 
+          const tempFilePath = path.join(os.tmpdir(), `opensketch-${jobId}.mp4`);
+          await fs.promises.writeFile(tempFilePath, Buffer.from(base64Video, 'base64'));
+          job.tempFilePath = tempFilePath;
           job.status = 'completed';
-          job.progressMessage = 'Vídeo pronto!';
-          job.videoDataUrl = `data:video/mp4;base64,${base64Video}`;
+          job.progressMessage = 'Vídeo pronto para visualização e download!';
+          job.createdAtMs = Date.now(); // renova TTL de 10 min a partir da conclusão
         } catch (err: unknown) {
           logNonFatalError('Server.generateAdVideo.worker', err);
           await failJobWithRefund(
@@ -2524,6 +2464,7 @@ Retorne APENAS um JSON válido com este formato exato:
       }
 
       if (job.status === 'failed') {
+        cleanupVideoJobFile(job);
         adVideoJobs.delete(jobId);
         return reply.send({
           jobId: job.jobId,
@@ -2533,17 +2474,51 @@ Retorne APENAS um JSON válido com este formato exato:
         });
       }
 
-      const payload = {
+      return reply.send({
         jobId: job.jobId,
         status: 'completed' as const,
-        videoDataUrl: job.videoDataUrl,
+        videoDownloadPath: `/api/ads/video-file/${encodeURIComponent(job.jobId)}`,
         mimeType: 'video/mp4',
         format: job.format,
         model: job.model,
-      };
-      // Libera buffer base64 da RAM após entrega ao cliente
-      adVideoJobs.delete(jobId);
-      return reply.send(payload);
+        expiresInMinutes: 10,
+      });
+    }
+  );
+
+  app.get(
+    '/api/ads/video-file/:jobId',
+    {
+      schema: { params: adVideoStatusParamsSchema },
+      preHandler: [authGuard.authenticate.bind(authGuard)],
+    },
+    async (req, reply) => {
+      const context = extractContext(req);
+      const { jobId } = req.params as { jobId: string };
+      pruneExpiredVideoJobs();
+      const job = adVideoJobs.get(jobId);
+
+      if (!job || job.userId !== context.userId || job.status !== 'completed' || !job.tempFilePath) {
+        return reply.status(404).send({
+          error: 'VIDEO_EXPIRED_OR_NOT_FOUND',
+          message: 'Vídeo temporário expirado ou não encontrado.',
+        });
+      }
+
+      try {
+        const videoBuffer = await fs.promises.readFile(job.tempFilePath);
+        reply.header('Content-Type', 'video/mp4');
+        reply.header('Content-Disposition', `inline; filename="opensketch-${jobId}.mp4"`);
+        reply.header('Cache-Control', 'private, no-store, max-age=0');
+        return reply.send(videoBuffer);
+      } catch {
+        cleanupVideoJobFile(job);
+        adVideoJobs.delete(jobId);
+        return reply.status(404).send({
+          error: 'VIDEO_EXPIRED_OR_NOT_FOUND',
+          message: 'Arquivo de vídeo temporário expirado.',
+        });
+      }
     }
   );
 
