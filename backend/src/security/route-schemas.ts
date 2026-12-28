@@ -150,6 +150,16 @@ export const generatePhrasesBodySchema = {
         instruction: { type: 'string', maxLength: 600 },
       },
     },
+    financeContext: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        hasCnpj: { type: 'boolean' },
+        taxRegime: { type: 'string', maxLength: 40 },
+        taxRegimeLabel: { type: 'string', maxLength: 140 },
+        defaultTaxRatePct: { type: 'number', minimum: 0, maximum: 100 },
+      },
+    },
   },
 } as const;
 

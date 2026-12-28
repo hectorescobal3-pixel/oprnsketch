@@ -1395,6 +1395,7 @@ Para começar sua base de contatos, acesse a aba **Clientes** no menu lateral e 
     userSegment?: string;
     clientRegistrationMode?: ClientRegistrationMode;
     aiProfile?: ProfessionAiProfile;
+    onNotice?: (notice: string | null) => void;
   }): Promise<
     Array<{
       id: string;
@@ -1413,14 +1414,26 @@ Para começar sua base de contatos, acesse a aba **Clientes** no menu lateral e 
     const clientRegistrationMode = params.clientRegistrationMode || fallbackResolved.clientRegistrationMode;
     const aiProfile = params.aiProfile || fallbackResolved.aiProfile;
 
+    const activeTaxRegime = activeCorpProfile.taxRegime || 'informal';
+    const taxRegimeLabel =
+      TAX_REGIME_OPTIONS.find((r) => r.id === activeTaxRegime)?.label || 'Sem CNPJ / Informal (0%)';
+    const financeContext = {
+      hasCnpj: activeTaxRegime !== 'informal',
+      taxRegime: activeTaxRegime,
+      taxRegimeLabel,
+      defaultTaxRatePct: resolveEffectiveProfileTaxRate(activeCorpProfile),
+    };
+
     if (typeof window !== 'undefined' || getApiBaseUrl()) {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 10000);
+      const timeoutId = setTimeout(() => controller.abort(), 45000);
+      let fallbackNotice = 'IA temporariamente indisponível — exibindo modelos rápidos locais.';
       try {
         const response = await fetchWithAuthRetry(`${getApiBaseUrl()}/api/prospecting/generate-phrases`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
+            'X-Workspace-Context': 'corporate',
             ...this.getAiSecurityHeaders(),
           },
           body: JSON.stringify({
@@ -1433,6 +1446,7 @@ Para começar sua base de contatos, acesse a aba **Clientes** no menu lateral e 
             userSegment,
             clientRegistrationMode,
             aiProfile,
+            financeContext,
           }),
           signal: controller.signal,
         });
@@ -1440,16 +1454,30 @@ Para começar sua base de contatos, acesse a aba **Clientes** no menu lateral e 
         if (response.ok) {
           const data = (await response.json()) as {
             phrases?: Array<{ id: string; title: string; channel: string; text: string }>;
+            fallback?: boolean;
+            message?: string;
           };
           if (Array.isArray(data?.phrases) && data.phrases.length > 0) {
+            params.onNotice?.(data.fallback ? (data.message || fallbackNotice) : null);
             return data.phrases;
           }
+        } else if (response.status === 429) {
+          const errData = (await response.json().catch(() => ({}))) as { message?: string };
+          fallbackNotice = errData.message
+            ? `${errData.message} Exibindo modelos rápidos locais.`
+            : 'Limite diário de consultas de IA atingido — exibindo modelos rápidos locais.';
+        } else if (response.status === 503) {
+          fallbackNotice = 'Servidor de IA temporariamente ocupado (503) — exibindo modelos rápidos locais.';
         }
       } catch (err: unknown) {
+        if (err instanceof Error && err.name === 'AbortError') {
+          fallbackNotice = 'A consulta à IA excedeu o tempo limite — exibindo modelos rápidos locais.';
+        }
         logClientWarning('aiConversational.fallback_54497', err);
       } finally {
         clearTimeout(timeoutId);
       }
+      params.onNotice?.(fallbackNotice);
     }
 
     // 1. Normalização rigorosa de Localidade: nunca exibe "TODOS" ou "- TODOS"

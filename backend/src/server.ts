@@ -2648,6 +2648,7 @@ Retorne APENAS um JSON válido com este formato exato:
       userSegment,
       clientRegistrationMode,
       aiProfile,
+      financeContext,
     } =
       (req.body as {
         customPrompt?: string;
@@ -2662,6 +2663,12 @@ Retorne APENAS um JSON válido com este formato exato:
           objective?: string;
           documentCollectionFocus?: boolean;
           instruction?: string;
+        };
+        financeContext?: {
+          hasCnpj?: boolean;
+          taxRegime?: string;
+          taxRegimeLabel?: string;
+          defaultTaxRatePct?: number;
         };
       }) || {};
 
@@ -2719,12 +2726,22 @@ Retorne APENAS um JSON válido com este formato exato:
     const regionLabel = [safeCity, safeState && safeState !== 'TODOS' ? safeState : ''].filter(Boolean).join(' - ') || 'sua região';
 
     const apiKey = guardResult.apiKey;
+    const userSession = (req as AuthenticatedFastifyRequest).userSession;
+    const sellerName = String(userSession?.name || '').trim().split(/\s+/)[0] || '';
+    const safeTaxLabel = String(financeContext?.taxRegimeLabel || '').trim().slice(0, 120);
+    const fiscalContextNote = safeTaxLabel
+      ? ` Enquadramento fiscal da empresa remetente: ${safeTaxLabel} (${financeContext?.hasCnpj ? 'possui CNPJ' : 'sem CNPJ / informal'}).`
+      : '';
+
     if (apiKey) {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 12000);
+      const timeout = setTimeout(() => controller.abort(), 35000);
       try {
-        const senderContext = `${profCtx.contextSummaryLine} Modo de cadastro: ${safeRegMode === 'full' ? 'ficha completa (documentos/contratos)' : 'cadastro rápido (Nome + WhatsApp, sem burocracia documental)'}.${safeAiObjective ? ` Objetivo principal: ${safeAiObjective}.` : ''}${safeAiInstruction ? ` Diretriz: ${safeAiInstruction}` : ''}${safeDocFocus ? ' Pode mencionar coleta organizada de dados/briefing quando pertinente.' : ' Evite pedir RG/CPF ou burocracia na abordagem inicial.'}`;
-        const systemInstructionText = `${profCtx.universalSemanticDirective}\nVocê gera scripts curtos de abordagem comercial em Português Brasileiro totalmente adaptados à especialidade real de quem aborda ("${profCtx.primarySpecialty}") para abordar o público-alvo informado.`;
+        const senderContext = `${profCtx.contextSummaryLine} Modo de cadastro: ${safeRegMode === 'full' ? 'ficha completa (documentos/contratos)' : 'cadastro rápido (Nome + WhatsApp, sem burocracia documental)'}.${fiscalContextNote}${safeAiObjective ? ` Objetivo principal: ${safeAiObjective}.` : ''}${safeAiInstruction ? ` Diretriz: ${safeAiInstruction}` : ''}${safeDocFocus ? ' Pode mencionar coleta organizada de dados/briefing quando pertinente.' : ' Evite pedir RG/CPF ou burocracia na abordagem inicial.'}`;
+        const sellerGuardLine = sellerName
+          ? `IDENTIDADE (VENDEDOR ≠ CLIENTE): "${sellerName}" é o vendedor/dono da conta que está enviando a mensagem — NUNCA use "${sellerName}" como nome do prospect/destinatário.`
+          : 'IDENTIDADE (VENDEDOR ≠ CLIENTE): NUNCA use o nome do vendedor como destinatário do script.';
+        const systemInstructionText = `${SHARED_INVISIBLE_RULE}\n${sellerGuardLine}\n${profCtx.universalSemanticDirective}\nVocê gera scripts curtos de abordagem comercial em Português Brasileiro totalmente adaptados à especialidade real de quem aborda ("${profCtx.primarySpecialty}") para abordar o público-alvo informado. Nunca invente preços externos nem deixe placeholders genéricos.`;
         const promptText = `Gere exatamente 3 scripts curtos de abordagem comercial B2B em Português Brasileiro.
 Contexto do remetente: ${senderContext}
 Público/segmento-alvo da busca: "${safeProf}" na região "${regionLabel}"${safeCompany ? `, direcionados para a empresa "${safeCompany}"` : ''}${customPrompt ? `, considerando o pedido: "${String(customPrompt).slice(0, 250)}"` : ''}.
@@ -2764,6 +2781,11 @@ Retorne APENAS um JSON válido com este formato:
       }
     }
 
+    // Estorna cota mensal de IA se o Gemini falhou/expirou e caiu no fallback determinístico
+    await aiQuotaGuard
+      .refundMonthlyQuota(guardResult.uid, guardResult.plan, guardResult.byokActive)
+      .catch(() => {});
+
     // Return safe deterministic approaches
     return reply.send({
       phrases: [
@@ -2777,16 +2799,18 @@ Retorne APENAS um JSON válido com este formato:
           id: `PITCH-2-${Date.now()}`,
           channel: 'Abordagem Consultiva de Valor',
           title: 'Abordagem Consultiva de Valor',
-          text: `Olá! Atuamos com ${safeProf} em ${regionLabel} ajudando empresas a otimizar custos e aumentar vendas. Posso te enviar 3 ideias rápidas aplicáveis à sua operação?`,
+          text: `Olá! Atuamos com ${profCtx.primarySpecialty} em ${regionLabel} ajudando empresas de ${safeProf} a otimizar resultados. Posso te enviar 3 ideias rápidas aplicáveis à sua operação?`,
         },
         {
           id: `PITCH-3-${Date.now()}`,
           channel: 'Apresentação Formal / E-mail',
           title: 'Apresentação Formal / E-mail',
-          text: `Prezado(a) gestor(a)${safeCompany ? ` da ${safeCompany}` : ''}, entro em contato para apresentar soluções de ${safeProf} voltadas para resultados em ${regionLabel}.`,
+          text: `Prezado(a) gestor(a)${safeCompany ? ` da ${safeCompany}` : ''}, entro em contato para apresentar soluções de ${profCtx.primarySpecialty} voltadas para resultados em ${regionLabel}.`,
         },
       ],
       source: 'deterministic-fallback',
+      fallback: true,
+      message: 'IA temporariamente indisponível — exibindo modelos rápidos locais (sua cota não foi descontada).',
     });
   });
 
@@ -3717,7 +3741,7 @@ DIRETRIZ DE LIBERDADE DE CENÁRIO, ADEQUAÇÃO UNIVERSAL E PRECISÃO:
           rating,
           userRatingsTotal: ratingsTotal,
           address: p.formatted_address || 'Endereço comercial verificado',
-          phone: '(11) 3000-0000',
+          phone: 'Não informado',
           state: state || 'SP',
           city: city || 'São Paulo',
           area: profession || 'Comércio Geral',

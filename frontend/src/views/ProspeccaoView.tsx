@@ -4,7 +4,7 @@ import { AiConversationalService } from '../services/ai-conversational-service';
 import { PlacesProspectingService, PlaceOpportunity } from '../services/places-prospecting-service';
 import { getMunicipalitiesByState, filterMunicipalities } from '../services/ibge-municipios-service';
 import { InteractiveFlatWorldMap } from '../components/InteractiveFlatWorldMap';
-import { getCurrentFirebaseIdToken } from '../services/firebase-client';
+import { fetchWithAuthRetry, getFirebaseAuthClient } from '../services/firebase-client';
 import { getApiBaseUrl } from '../services/user-plan-service';
 import {
   PROSPECCAO_FILTER_PROFESSIONS,
@@ -108,6 +108,8 @@ export const ProspeccaoView: React.FC = () => {
   // 4. Barra de Chat de IA de Frases de Prospecção
   const [aiPrompt, setAiPrompt] = useState<string>('');
   const [isGeneratingPhrases, setIsGeneratingPhrases] = useState(false);
+  const [phrasesLoadingLabel, setPhrasesLoadingLabel] = useState('Gerando abordagens...');
+  const [phrasesNotice, setPhrasesNotice] = useState<string | null>(null);
   const [generatedPhrases, setGeneratedPhrases] = useState<
     Array<{ id: string; title: string; channel: string; text: string }>
   >([]);
@@ -185,20 +187,20 @@ export const ProspeccaoView: React.FC = () => {
   // Cache em memória/localStorage por profissao_uf_cidade (0ms em consultas repetidas)
   const b2bMemCacheRef = useRef<Map<string, { ts: number; opps: PlaceOpportunity[]; leads: B2BLead[] }>>(new Map());
 
-  // Executa busca ativa no backend protegido (/api/ai/prospection) e atualiza mapa + tabela + 3 cards de abordagem
+  // Executa busca ativa no backend protegido (/api/ai/prospection) e atualiza mapa + tabela (sem disparar IA automaticamente)
   const handleExecuteSearch = async (overrideCity?: string, overrideState?: string) => {
     const targetCity = (overrideCity !== undefined ? overrideCity : cityOrSearchInput).trim();
     const targetState = overrideState !== undefined ? overrideState : selectedState;
-    const cacheKey = `opensketch_b2b_${selectedProfession.toLowerCase()}_${targetState.toLowerCase()}_${targetCity.toLowerCase()}`;
+    const activeUid = getFirebaseAuthClient()?.currentUser?.uid || activeProfile.ownerUid || 'anon';
+    const cacheKey = `opensketch_b2b_${activeUid}_${selectedProfession.toLowerCase()}_${targetState.toLowerCase()}_${targetCity.toLowerCase()}`;
 
     setIsCityDropdownOpen(false);
 
-    // 1. Retorno instantâneo (0ms) se já estiver em cache recente (10 min)
+    // 1. Retorno instantâneo (0ms) se já estiver em cache recente (10 min) — isolado por uid
     const memHit = b2bMemCacheRef.current.get(cacheKey);
     if (memHit && Date.now() - memHit.ts < 10 * 60 * 1000) {
       setOpportunities(memHit.opps);
       setSearchedLeads(memHit.leads);
-      handleGeneratePhrases(undefined, undefined, targetCity, targetState);
       return;
     }
     try {
@@ -209,13 +211,12 @@ export const ProspeccaoView: React.FC = () => {
           b2bMemCacheRef.current.set(cacheKey, parsed);
           setOpportunities(parsed.opps);
           setSearchedLeads(parsed.leads || []);
-          handleGeneratePhrases(undefined, undefined, targetCity, targetState);
           return;
         }
       }
     } catch (err: unknown) {
-        logClientWarning('ProspeccaoView.cacheRead', err);
-      }
+      logClientWarning('ProspeccaoView.cacheRead', err);
+    }
 
     setIsSearchingB2B(true);
     const controller = new AbortController();
@@ -224,14 +225,12 @@ export const ProspeccaoView: React.FC = () => {
     try {
       try {
         const apiBase = getApiBaseUrl();
-        const idToken = await getCurrentFirebaseIdToken();
-        const res = await fetch(`${apiBase}/api/ai/prospection`, {
+        const res = await fetchWithAuthRetry(`${apiBase}/api/ai/prospection`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+            'X-Workspace-Context': 'corporate',
           },
-          credentials: 'include',
           signal: controller.signal,
           body: JSON.stringify({
             profession: selectedProfession,
@@ -251,7 +250,7 @@ export const ProspeccaoView: React.FC = () => {
               return {
                 id: raw.id || `opp-${idx}`,
                 name: raw.name || 'Empresa mapeada',
-                cnpj: raw.cnpj || '00.000.000/0001-00',
+                cnpj: raw.cnpj || 'Não informado',
                 profession: raw.profession || selectedProfession,
                 area: raw.area || raw.category || 'Geral',
                 state: raw.state || targetState,
@@ -269,7 +268,7 @@ export const ProspeccaoView: React.FC = () => {
                 website: raw.website || '',
                 email: raw.email || '',
                 fitScore: typeof raw.fitScore === 'number' ? raw.fitScore : 92,
-                estimatedVolume: raw.estimatedVolume || 'R$ 30.000 / mês',
+                estimatedVolume: raw.estimatedVolume || 'Estimativa indisponível',
                 notes: raw.notes || 'Oportunidade B2B mapeada.',
               };
             });
@@ -299,7 +298,6 @@ export const ProspeccaoView: React.FC = () => {
                 logClientWarning('ProspeccaoView.action', err);
               }
             }
-            handleGeneratePhrases(undefined, undefined, targetCity, targetState);
             return;
           }
         }
@@ -321,10 +319,10 @@ export const ProspeccaoView: React.FC = () => {
           fallbackResults.map((opp) => ({
             id: opp.id,
             companyName: opp.name,
-            cnpj: opp.cnpj,
+            cnpj: opp.cnpj || 'Não informado',
             segment: opp.profession,
             fitScore: opp.fitScore,
-            estimatedVolume: opp.estimatedVolume,
+            estimatedVolume: opp.estimatedVolume || 'Estimativa indisponível',
             region: `${opp.city} - ${opp.state}`,
             status: 'NOVO',
             contactPerson: 'Responsável Comercial',
@@ -334,7 +332,6 @@ export const ProspeccaoView: React.FC = () => {
             lastInteraction: new Date().toLocaleDateString('pt-BR'),
           }))
         );
-        handleGeneratePhrases(undefined, undefined, targetCity, targetState);
       }
     } finally {
       setIsSearchingB2B(false);
@@ -460,7 +457,7 @@ export const ProspeccaoView: React.FC = () => {
         };
       });
 
-  // Gerar frases de prospecção com IA
+  // Gerar frases de prospecção com IA (acionado exclusivamente sob demanda pelo usuário)
   const handleGeneratePhrases = async (
     customText?: string,
     explicitCompany?: string,
@@ -468,12 +465,18 @@ export const ProspeccaoView: React.FC = () => {
     overrideState?: string
   ) => {
     setIsGeneratingPhrases(true);
+    setPhrasesLoadingLabel('Gerando abordagens...');
+    setPhrasesNotice(null);
     const textToUse = customText !== undefined ? customText : aiPrompt;
     const isCustomTextNotEmpty = textToUse.trim().length > 0;
 
     // Se o usuário digitou um prompt na barra de comando, respeita fielmente o pedido dele
     // Apenas força o lead específico se o clique veio do botão dedicado ou se o prompt estiver vazio
     const companyToTarget = explicitCompany || (!isCustomTextNotEmpty && selectedOpp ? selectedOpp.name : undefined);
+
+    const slowTimer = setTimeout(() => {
+      setPhrasesLoadingLabel('Aguardando resposta da IA (pode levar alguns segundos)...');
+    }, 10000);
 
     try {
       const resolvedUserProf = resolveProfessionConfig(
@@ -492,6 +495,7 @@ export const ProspeccaoView: React.FC = () => {
         userSegment: resolvedUserProf.areaTitle,
         clientRegistrationMode: resolvedUserProf.clientRegistrationMode,
         aiProfile: resolvedUserProf.aiProfile,
+        onNotice: (notice) => setPhrasesNotice(notice),
       });
       setGeneratedPhrases(phrases);
       AppStorage.recordProgressEvent(AppStorage.getActiveScopeFromStorage(), {
@@ -505,7 +509,9 @@ export const ProspeccaoView: React.FC = () => {
         console.error('Erro ao gerar frases:', err);
       }
     } finally {
+      clearTimeout(slowTimer);
       setIsGeneratingPhrases(false);
+      setPhrasesLoadingLabel('Gerando abordagens...');
     }
   };
 
@@ -637,7 +643,7 @@ export const ProspeccaoView: React.FC = () => {
               justifyContent: 'space-between',
               cursor: 'pointer',
               userSelect: 'none',
-              transition: 'all 0.15s ease',
+              transition: 'background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease',
               textAlign: 'left',
             }}
           >
@@ -706,7 +712,7 @@ export const ProspeccaoView: React.FC = () => {
                         backgroundColor: isSelected ? 'rgba(61, 90, 115, 0.4)' : 'transparent',
                         color: isSelected ? '#FFFFFF' : '#D9DEE4',
                         border: isSelected ? '1px solid #3D5A73' : '1px solid transparent',
-                        transition: 'all 0.15s ease',
+                        transition: 'background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease',
                         display: 'flex',
                         justifyContent: 'space-between',
                         alignItems: 'center',
@@ -776,7 +782,7 @@ export const ProspeccaoView: React.FC = () => {
                 justifyContent: 'space-between',
                 cursor: 'pointer',
                 userSelect: 'none',
-                transition: 'all 0.15s ease',
+                transition: 'background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease',
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -834,7 +840,7 @@ export const ProspeccaoView: React.FC = () => {
                         backgroundColor: isSelected ? 'rgba(61, 90, 115, 0.4)' : 'transparent',
                         color: isSelected ? '#FFFFFF' : '#D9DEE4',
                         border: isSelected ? '1px solid #3D5A73' : '1px solid transparent',
-                        transition: 'all 0.15s ease',
+                        transition: 'background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease',
                       }}
                       onMouseEnter={(e) => {
                         if (!isSelected) e.currentTarget.style.backgroundColor = '#272C34';
@@ -873,11 +879,29 @@ export const ProspeccaoView: React.FC = () => {
                 <span style={{ color: '#8A96A3', marginRight: '10px', flexShrink: 0 }}>🔍</span>
                 <input
                   type="text"
-                  placeholder={
-                    selectedState !== 'TODOS'
-                      ? `Digite o município em ${selectedState} (ex: Manicoré, Maués...)`
-                      : 'Ex: São Paulo, Manicoré, Campinas, Curitiba...'
-                  }
+                  placeholder={(() => {
+                    const ufExamples: Record<string, string> = {
+                      SP: 'São Paulo, Campinas, Santos...',
+                      RJ: 'Rio de Janeiro, Niterói, Petrópolis...',
+                      MG: 'Belo Horizonte, Uberlândia, Juiz de Fora...',
+                      PR: 'Curitiba, Londrina, Maringá...',
+                      RS: 'Porto Alegre, Caxias do Sul, Pelotas...',
+                      SC: 'Florianópolis, Joinville, Blumenau...',
+                      BA: 'Salvador, Feira de Santana, Vitória da Conquista...',
+                      PE: 'Recife, Olinda, Caruaru...',
+                      CE: 'Fortaleza, Sobral, Juazeiro do Norte...',
+                      AM: 'Manaus, Manicoré, Parintins...',
+                      GO: 'Goiânia, Anápolis, Aparecida de Goiânia...',
+                      DF: 'Brasília, Taguatinga, Águas Claras...',
+                    };
+                    if (selectedState !== 'TODOS') {
+                      const ex = ufExamples[selectedState];
+                      return ex
+                        ? `Digite o município em ${selectedState} (ex: ${ex})`
+                        : `Digite o município em ${selectedState}...`;
+                    }
+                    return 'Ex: São Paulo, Belo Horizonte, Curitiba, Manaus...';
+                  })()}
                   value={cityOrSearchInput}
                   onFocus={() => setIsCityDropdownOpen(true)}
                   onChange={(e) => {
@@ -907,6 +931,8 @@ export const ProspeccaoView: React.FC = () => {
                     onClick={() => {
                       setCityOrSearchInput('');
                       setSearchedLeads([]);
+                      setOpportunities([]);
+                      setSelectedOpp(null);
                     }}
                     style={{
                       backgroundColor: 'transparent',
@@ -1008,7 +1034,6 @@ export const ProspeccaoView: React.FC = () => {
           gridTemplateColumns: selectedOpp ? 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))' : '1fr',
           gap: '24px',
           marginBottom: '36px',
-          transition: 'all 0.25s ease',
         }}
       >
         {/* Painel do Mapa */}
@@ -1081,7 +1106,9 @@ export const ProspeccaoView: React.FC = () => {
                   type="button"
                   onClick={() => {
                     setSelectedState(uf);
-                    handleExecuteSearch(cityOrSearchInput, uf);
+                    if (uf !== 'TODOS' && cityOrSearchInput.trim()) {
+                      handleExecuteSearch(cityOrSearchInput, uf);
+                    }
                   }}
                   style={{
                     padding: '5px 12px',
@@ -1093,7 +1120,7 @@ export const ProspeccaoView: React.FC = () => {
                     fontWeight: isActive ? 700 : 600,
                     cursor: 'pointer',
                     whiteSpace: 'nowrap',
-                    transition: 'all 0.15s ease',
+                    transition: 'background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease',
                     boxShadow: isActive ? '0 2px 8px rgba(255,255,255,0.15)' : 'none',
                   }}
                   onMouseEnter={(e) => {
@@ -1272,7 +1299,7 @@ export const ProspeccaoView: React.FC = () => {
                   justifyContent: 'center',
                   gap: '8px',
                   boxShadow: '0 2px 8px rgba(0,0,0,0.4)',
-                  transition: 'all 0.15s ease',
+                  transition: 'background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease',
                 }}
                 onMouseEnter={(e) => {
                   e.currentTarget.style.backgroundColor = '#27323F';
@@ -1379,7 +1406,13 @@ export const ProspeccaoView: React.FC = () => {
             <span style={{ fontSize: '18px', color: '#8A96A3', flexShrink: 0 }}>💬</span>
             <input
               type="text"
-              placeholder="Ex: Abordagem que chame atenção de um restaurante... ou redução de custos"
+              placeholder={
+                selectedProfession && selectedProfession !== 'Todas as Profissões'
+                  ? `Ex: Abordagem direta para ${selectedProfession}${selectedState !== 'TODOS' ? ` em ${selectedState}` : ''} focada em resultado prático`
+                  : userSpecialty || userProfession
+                  ? `Ex: Abordagem consultiva de ${userSpecialty || userProfession} para abrir conversa com decisores`
+                  : 'Ex: Abordagem direta para abrir conversa com decisores ou reduzir custos'
+              }
               value={aiPrompt}
               onChange={(e) => setAiPrompt(e.target.value)}
               onKeyDown={(e) => {
@@ -1414,7 +1447,7 @@ export const ProspeccaoView: React.FC = () => {
               display: 'flex',
               alignItems: 'center',
               gap: '8px',
-              transition: 'all 0.15s ease',
+              transition: 'background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease',
               boxShadow: '0 2px 8px rgba(0,0,0,0.5)',
             }}
             onMouseEnter={(e) => {
@@ -1425,9 +1458,27 @@ export const ProspeccaoView: React.FC = () => {
             }}
           >
             <span>{isGeneratingPhrases ? '⏳' : '✨'}</span>
-            <span>{isGeneratingPhrases ? 'Gerando abordagens...' : 'Gerar Novas Frases'}</span>
+            <span>{isGeneratingPhrases ? phrasesLoadingLabel : 'Gerar Novas Frases'}</span>
           </button>
         </div>
+
+        {phrasesNotice && (
+          <div
+            role="alert"
+            style={{
+              marginBottom: '16px',
+              padding: '10px 14px',
+              borderRadius: '8px',
+              backgroundColor: 'rgba(245, 158, 11, 0.14)',
+              border: '1px solid rgba(245, 158, 11, 0.5)',
+              color: '#FDE68A',
+              fontSize: '12.5px',
+              fontWeight: 500,
+            }}
+          >
+            ⚠️ {phrasesNotice}
+          </div>
+        )}
 
         {/* Lista de Frases Geradas Prontas com Botão Copiar */}
         <div
@@ -1544,7 +1595,7 @@ export const ProspeccaoView: React.FC = () => {
                     alignItems: 'center',
                     justifyContent: 'center',
                     gap: '8px',
-                    transition: 'all 0.15s ease',
+                    transition: 'background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease',
                   }}
                   onMouseEnter={(e) => {
                     if (!isCopied) {

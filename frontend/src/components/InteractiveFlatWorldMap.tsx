@@ -337,9 +337,9 @@ export const InteractiveFlatWorldMap: React.FC<InteractiveFlatWorldMapProps> = (
       ctx.stroke();
     }
 
-    // Linha do Equador em Destaque
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
-    ctx.lineWidth = 1.2;
+    // Linha do Equador discreta (alinhada à grade para não cortar o Norte do Brasil visualmente)
+    ctx.strokeStyle = 'rgba(51, 65, 85, 0.16)';
+    ctx.lineWidth = 0.8;
     ctx.beginPath();
     const eq1 = project2D(0, -180, width, height);
     const eq2 = project2D(0, 180, width, height);
