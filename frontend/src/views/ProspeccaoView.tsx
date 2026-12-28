@@ -113,10 +113,50 @@ export const ProspeccaoView: React.FC = () => {
   const [isGeneratingPhrases, setIsGeneratingPhrases] = useState(false);
   const [phrasesLoadingLabel, setPhrasesLoadingLabel] = useState('Gerando abordagens...');
   const [phrasesNotice, setPhrasesNotice] = useState<string | null>(null);
+  const [phrasesMode, setPhrasesMode] = useState<'local' | 'ai'>('local');
   const [generatedPhrases, setGeneratedPhrases] = useState<
     Array<{ id: string; title: string; channel: string; text: string }>
   >([]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const activeNicheLabel =
+    selectedProfession && selectedProfession !== 'Todas as Profissões'
+      ? selectedProfession
+      : userSpecialty || userProfession || 'seu segmento';
+
+  const buildLocalProspectingTemplates = (niche: string, city: string, uf: string) => {
+    const cleanNiche = niche.trim() || 'seu segmento';
+    const cleanCity = city.trim();
+    const locationSuffix =
+      cleanCity && uf !== 'TODOS'
+        ? ` em ${cleanCity} (${uf})`
+        : cleanCity
+        ? ` em ${cleanCity}`
+        : uf !== 'TODOS'
+        ? ` em ${uf}`
+        : '';
+
+    return [
+      {
+        id: `local-wpp-1-${cleanNiche}-${cleanCity}-${uf}`,
+        channel: 'WhatsApp',
+        title: 'Abertura Direta para Decisor',
+        text: `Olá! Vi a atuação de vocês em ${cleanNiche}${locationSuffix} e identifiquei uma oportunidade prática para destravar novos clientes sem aumentar a complexidade da operação. Com quem eu falo aí para enviar um resumo objetivo de 2 linhas?`,
+      },
+      {
+        id: `local-wpp-2-${cleanNiche}-${cleanCity}-${uf}`,
+        channel: 'WhatsApp',
+        title: 'Diagnóstico Rápido de Valor',
+        text: `Tudo bem? Acompanho empresas de ${cleanNiche}${locationSuffix} e tenho ajudado gestores a ganhar previsibilidade comercial e melhorar a margem. Posso te mandar uma visão rápida de como aplicar isso no dia a dia de vocês?`,
+      },
+      {
+        id: `local-email-3-${cleanNiche}-${cleanCity}-${uf}`,
+        channel: 'E-mail / LinkedIn',
+        title: 'Abordagem Consultiva Curta',
+        text: `Olá! Trabalho com estratégias comerciais voltadas para ${cleanNiche}${locationSuffix} com foco em conversão e fechamento. Faz sentido trocarmos uma ideia rápida de 10 minutos esta semana para avaliar oportunidades na região?`,
+      },
+    ];
+  };
 
   const profDropdownRef = useRef<HTMLDivElement>(null);
   const stateDropdownRef = useRef<HTMLDivElement>(null);
@@ -374,12 +414,18 @@ export const ProspeccaoView: React.FC = () => {
     }
   };
 
+  // Preenche automaticamente 3 modelos locais prontos (0 gasto de cota de IA) ao trocar profissão, UF ou cidade
+  useEffect(() => {
+    setGeneratedPhrases(buildLocalProspectingTemplates(activeNicheLabel, cityOrSearchInput, selectedState));
+    setPhrasesMode('local');
+    setPhrasesNotice(null);
+  }, [activeNicheLabel, cityOrSearchInput, selectedState]);
+
   // Atualiza mapa automaticamente quando mudar estado ou limpar busca
   useEffect(() => {
     if (selectedState === 'TODOS' && !cityOrSearchInput.trim()) {
       setSearchedLeads([]);
       setOpportunities([]);
-      setGeneratedPhrases([]);
     } else if (selectedState !== 'TODOS' && !cityOrSearchInput.trim()) {
       handleExecuteSearch('', selectedState);
     }
@@ -540,6 +586,7 @@ export const ProspeccaoView: React.FC = () => {
         onNotice: (notice) => setPhrasesNotice(notice),
       });
       setGeneratedPhrases(phrases);
+      setPhrasesMode('ai');
       AppStorage.recordProgressEvent(AppStorage.getActiveScopeFromStorage(), {
         module: 'prospeccao',
         actionType: 'generate_phrases',
@@ -1595,6 +1642,29 @@ export const ProspeccaoView: React.FC = () => {
           </div>
         )}
 
+        {phrasesMode === 'local' && generatedPhrases.length > 0 && !isGeneratingPhrases && (
+          <div
+            style={{
+              marginBottom: '14px',
+              padding: '9px 14px',
+              borderRadius: '8px',
+              backgroundColor: 'rgba(148, 163, 184, 0.08)',
+              border: '1px solid #272C34',
+              color: '#94A3B8',
+              fontSize: '12.5px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+            }}
+          >
+            <span>⚡</span>
+            <span>
+              Modelos prontos para <strong style={{ color: '#D9DEE4' }}>{activeNicheLabel}</strong> — clique em{' '}
+              <strong style={{ color: '#93C5FD' }}>Gerar Novas Frases</strong> para criar variações inéditas com IA.
+            </span>
+          </div>
+        )}
+
         {/* Lista de Frases Geradas Prontas com Botão Copiar */}
         <div
           className="prospeccao-phrases-grid"
@@ -1642,7 +1712,7 @@ export const ProspeccaoView: React.FC = () => {
                 borderRadius: '10px',
               }}
             >
-              Os scripts de abordagem serão exibidos aqui após selecionar um estado/cidade na busca ou clicar em <strong>Gerar Novas Frases</strong>.
+              Selecione uma profissão acima ou clique em <strong>Gerar Novas Frases</strong> para criar abordagens personalizadas com IA.
             </div>
           ) : (
             generatedPhrases.map((phrase) => {
@@ -1786,7 +1856,6 @@ export const ProspeccaoView: React.FC = () => {
                   setSelectedState('TODOS');
                   setSearchedLeads([]);
                   setOpportunities([]);
-                  setGeneratedPhrases([]);
                   setSelectedOpp(null);
                   setSearchError(null);
                   setSearchSource(null);
