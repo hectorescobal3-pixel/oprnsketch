@@ -1987,19 +1987,15 @@ Retorne APENAS um JSON válido com este formato exato:
         });
       }
 
-      const byokKey = extractValidByokKey(req.headers['x-gemini-api-key']);
-      const apiKey = byokKey || process.env.GEMINI_API_KEY || '';
-      if (!apiKey) {
-        await aiQuotaGuard.refundDailyAdImageQuota(context.userId, isOwner);
-        return reply.status(503).send({
-          error: 'IMAGE_GENERATION_UNAVAILABLE',
-          message:
-            'A geração de arte com IA não está habilitada neste servidor no momento. Você pode anexar sua própria imagem normalmente.',
-        });
-      }
-
       const safeFormat: '9:16' | '1:1' | '16:9' =
         format === '1:1' || format === '16:9' ? format : '9:16';
+      const dimensions =
+        safeFormat === '1:1'
+          ? { width: 1024, height: 1024 }
+          : safeFormat === '16:9'
+          ? { width: 1344, height: 768 }
+          : { width: 768, height: 1344 };
+
       const profCtx = resolveUniversalProfessionContext({
         profession,
         segment,
@@ -2008,151 +2004,133 @@ Retorne APENAS um JSON válido com este formato exato:
 
       const imagePrompt = [
         refImage
-          ? `Remake, elevate, and adapt the attached reference image into a polished, high-converting commercial advertising visual for a Brazilian business in "${profCtx.primarySpecialty}", preserving the core subject/product identity while dramatically improving lighting, framing, and commercial appeal.`
-          : `Create a clean, realistic, high-converting commercial advertising photo/visual for a Brazilian business in "${profCtx.primarySpecialty}".`,
-        `Aspect ratio: ${safeFormat}.`,
-        safeVisual ? `Visual direction: ${safeVisual}.` : '',
-        safeTitle ? `Campaign focus: ${safeTitle}.` : '',
-        safeCaption ? `Offer context: ${safeCaption.slice(0, 260)}.` : '',
-        `Style: modern commercial photography, crisp natural lighting, uncluttered composition, realistic colors, NO watermarks, NO distorted text or gibberish letters.`,
+          ? `Commercial advertising visual variation for a Brazilian business in ${profCtx.primarySpecialty}, elevated studio lighting and composition.`
+          : `Clean realistic high-converting commercial advertising photo for a Brazilian business in ${profCtx.primarySpecialty}.`,
+        safeTitle ? `Campaign: ${safeTitle}.` : '',
+        safeVisual ? `Visual direction: ${safeVisual.slice(0, 260)}.` : '',
+        !safeVisual && safeCaption ? `Offer: ${safeCaption.slice(0, 220)}.` : '',
+        `Modern commercial photography, crisp natural lighting, uncluttered composition, realistic colors, no watermarks, no gibberish text.`,
       ]
         .filter(Boolean)
-        .join(' ');
+        .join(' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 650);
 
-      const imageRequestParts: Array<
-        { text: string } | { inlineData: { mimeType: string; data: string } }
-      > = refImage
-        ? [
-            { inlineData: { mimeType: refImage.mimeType, data: refImage.data } },
-            { text: imagePrompt },
-          ]
-        : [{ text: imagePrompt }];
-
-      const candidateModels = Array.from(
-        new Set(
-          [
-            process.env.GEMINI_IMAGE_MODEL?.trim(),
-            'gemini-3.1-flash-lite-image',
-            'gemini-3.1-flash-image',
-            'gemini-2.5-flash-image',
-          ].filter((m): m is string => Boolean(m))
-        )
-      );
+      const seed = crypto.randomInt(1, 2_147_483_647);
+      const encodedPrompt = encodeURIComponent(imagePrompt);
+      const pollinationsKey = process.env.POLLINATIONS_API_KEY?.trim() || '';
+      const attempts: Array<{ label: string; url: string }> = [
+        {
+          label: 'pollinations-flux',
+          url: `https://image.pollinations.ai/prompt/${encodedPrompt}?width=${dimensions.width}&height=${dimensions.height}&nologo=true&model=flux&seed=${seed}`,
+        },
+        {
+          label: 'pollinations-default',
+          url: `https://image.pollinations.ai/prompt/${encodedPrompt}?width=${dimensions.width}&height=${dimensions.height}&nologo=true&seed=${seed}`,
+        },
+      ];
 
       let lastStatus = 503;
-      let sawRateLimitOrQuota = false;
+      let sawRateLimit = false;
       const attemptSummaries: string[] = [];
 
-      for (const modelName of candidateModels) {
+      const detectImageMimeFromBuffer = (buf: Buffer): string | null => {
+        if (buf.length < 12) return null;
+        if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+        if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+        if (
+          buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+          buf.subarray(8, 12).toString('ascii') === 'WEBP'
+        ) {
+          return 'image/webp';
+        }
+        return null;
+      };
+
+      for (const attempt of attempts) {
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 25000);
+        const timeout = setTimeout(() => controller.abort(), 45000);
         try {
-          const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-            modelName
-          )}:generateContent`;
-          const response = await fetch(endpoint, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-goog-api-key': apiKey,
-            },
-            body: JSON.stringify({
-              contents: [{ role: 'user', parts: imageRequestParts }],
-              generationConfig: {
-                responseModalities: ['IMAGE'],
-                imageConfig: { aspectRatio: safeFormat },
-              },
-            }),
+          const reqHeaders: Record<string, string> = {
+            Accept: 'image/jpeg,image/png,image/webp,image/*;q=0.8',
+            'User-Agent': 'OpenSketch-Backend/1.12',
+          };
+          if (pollinationsKey) {
+            reqHeaders.Authorization = `Bearer ${pollinationsKey}`;
+          }
+
+          const response = await fetch(attempt.url, {
+            method: 'GET',
+            headers: reqHeaders,
             signal: controller.signal,
           });
           clearTimeout(timeout);
           lastStatus = response.status;
           if (response.status === 429) {
-            sawRateLimitOrQuota = true;
+            sawRateLimit = true;
           }
 
           if (!response.ok) {
             const errTxt = await response.text().catch(() => '');
-            let providerStatus = '';
-            let providerMsg = '';
-            try {
-              const parsedErr = JSON.parse(errTxt) as {
-                error?: { status?: string; message?: string };
-              };
-              providerStatus = String(parsedErr?.error?.status || '');
-              providerMsg = String(parsedErr?.error?.message || '');
-            } catch {
-              providerMsg = errTxt;
-            }
-            const safeMsg = (providerMsg || errTxt || 'empty_error_body')
-              .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_KEY]')
+            const safeMsg = (errTxt || 'empty_error_body')
               .replace(/\s+/g, ' ')
               .trim()
-              .slice(0, 260);
-            attemptSummaries.push(`${modelName}:HTTP_${response.status}${providerStatus ? `(${providerStatus})` : ''}`);
+              .slice(0, 220);
+            attemptSummaries.push(`${attempt.label}:HTTP_${response.status}`);
             console.error(
-              `[OPENsketch ImageGen Error] status=${response.status} model=${modelName}${providerStatus ? ` providerStatus=${providerStatus}` : ''} message=${safeMsg}`
+              `[OPENsketch ImageGen Error] status=${response.status} model=${attempt.label} message=${safeMsg}`
             );
             continue;
           }
 
-          const data = (await response.json()) as {
-            candidates?: Array<{
-              finishReason?: string;
-              content?: {
-                parts?: Array<{
-                  inlineData?: { mimeType?: string; data?: string };
-                }>;
-              };
-            }>;
-          };
-          const firstCandidate = data?.candidates?.[0];
-          const parts = firstCandidate?.content?.parts || [];
-          const imagePart = parts.find(
-            (p) => p?.inlineData?.data && /^image\/(png|jpeg|webp)$/i.test(p.inlineData.mimeType || '')
-          );
-          if (imagePart?.inlineData?.data) {
-            const mimeType = (imagePart.inlineData.mimeType || 'image/png').toLowerCase();
-            return reply.send({
-              imageDataUrl: `data:${mimeType};base64,${imagePart.inlineData.data}`,
-              mimeType,
-              format: safeFormat,
-              model: modelName,
-              quota: quotaCheck,
-            });
+          const rawBuf = Buffer.from(await response.arrayBuffer());
+          const headerMime = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+          const detectedMime = detectImageMimeFromBuffer(rawBuf);
+          const finalMime =
+            detectedMime ||
+            (/^image\/(jpeg|png|webp)$/.test(headerMime) ? headerMime : null);
+
+          if (!finalMime || rawBuf.length < 512) {
+            attemptSummaries.push(`${attempt.label}:INVALID_IMAGE(${headerMime || 'unknown'})`);
+            console.error(
+              `[OPENsketch ImageGen Error] status=200 model=${attempt.label} reason=NON_IMAGE_PAYLOAD contentType=${headerMime || 'unknown'} bytes=${rawBuf.length}`
+            );
+            continue;
           }
 
-          const finishReason = String(firstCandidate?.finishReason || 'UNKNOWN');
-          attemptSummaries.push(`${modelName}:NO_IMAGE(${finishReason})`);
-          console.error(
-            `[OPENsketch ImageGen Error] status=200 model=${modelName} reason=NO_IMAGE_PART finishReason=${finishReason}`
-          );
+          const base64Data = rawBuf.toString('base64');
+          return reply.send({
+            imageDataUrl: `data:${finalMime};base64,${base64Data}`,
+            mimeType: finalMime,
+            format: safeFormat,
+            model: attempt.label,
+            quota: quotaCheck,
+          });
         } catch (err: unknown) {
           clearTimeout(timeout);
           const errMsg =
             err instanceof Error
               ? `${err.name}: ${err.message}`
               : 'Unknown network/abort error';
-          attemptSummaries.push(`${modelName}:EXCEPTION`);
+          attemptSummaries.push(`${attempt.label}:EXCEPTION`);
           console.error(
-            `[OPENsketch ImageGen Error] status=EXCEPTION model=${modelName} message=${errMsg
-              .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_KEY]')
-              .slice(0, 200)}`
+            `[OPENsketch ImageGen Error] status=EXCEPTION model=${attempt.label} message=${errMsg.slice(0, 200)}`
           );
-          logNonFatalError(`Server.generateAdImage.${modelName}`, err);
+          logNonFatalError(`Server.generateAdImage.${attempt.label}`, err);
         }
       }
 
       console.error(
-        `[OPENsketch ImageGen Error] All models failed | attempts=[${attemptSummaries.join(', ')}] | lastStatus=${lastStatus}`
+        `[OPENsketch ImageGen Error] All Pollinations attempts failed | attempts=[${attemptSummaries.join(', ')}] | lastStatus=${lastStatus}`
       );
       await aiQuotaGuard.refundDailyAdImageQuota(context.userId, isOwner);
-      return reply.status(sawRateLimitOrQuota || lastStatus === 429 ? 429 : 503).send({
+      return reply.status(sawRateLimit || lastStatus === 429 ? 429 : 503).send({
         error: 'IMAGE_GENERATION_UNAVAILABLE',
         message:
-          sawRateLimitOrQuota || lastStatus === 429
+          sawRateLimit || lastStatus === 429
             ? 'O provedor de geração de imagens está temporariamente ocupado. Tente novamente em instantes (sua cota não foi descontada).'
-            : 'O modelo de geração de arte não está disponível neste ambiente no momento (sua cota não foi descontada). Você pode anexar uma foto do computador normalmente.',
+            : 'Não foi possível gerar a arte com IA neste instante (sua cota não foi descontada). Tente novamente ou escolha uma foto do computador.',
       });
     }
   );

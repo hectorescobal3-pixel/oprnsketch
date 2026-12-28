@@ -904,7 +904,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
                   </div>
                 )}
                 <div style={{ marginTop: '12px', fontSize: '12px', color: '#93C5FD', fontWeight: 500 }}>
-                  ✨ Clique no card para gerar imagem ou vídeo
+                  ✨ Clique no card para gerar imagem
                 </div>
               </div>
 
@@ -1300,10 +1300,8 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
                 <div>
                   <h2 id="media-studio-title" style={{ margin: 0, fontSize: '19px', fontWeight: 600, color: '#F1F5F9' }}>
                     {mediaStudioStage === 'result'
-                      ? resultMediaType === 'video'
-                        ? '🎬 Vídeo pronto para download'
-                        : '🖼️ Imagem pronta para download'
-                      : '✨ Gerar imagem / vídeo'}
+                      ? '🖼️ Imagem pronta para download'
+                      : '✨ Gerar imagem'}
                   </h2>
                   <p style={{ margin: '4px 0 0 0', fontSize: '13px', color: '#9AA6B2' }}>
                     {mediaStudioAd.title} • {mediaStudioAd.format === '16:9' ? '16:9 (Vídeo)' : mediaStudioAd.format === '1:1' ? '1:1 (Feed)' : '9:16 (Stories/Reels)'}
@@ -1331,33 +1329,32 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
                 </button>
               </div>
 
-              {/* Segmented Control: Imagem | Vídeo (Estado 1) */}
+              {/* Seletor de Mídia: apenas Imagem ativo (Vídeo ocultado temporariamente) */}
               {mediaStudioStage === 'choose' && (
                 <div
                   role="tablist"
                   aria-label="Tipo de mídia"
                   style={{
-                    display: 'inline-grid',
-                    gridTemplateColumns: '1fr 1fr',
+                    display: 'inline-flex',
                     gap: '6px',
                     padding: '4px',
                     backgroundColor: '#121417',
                     border: '1px solid #272C34',
                     borderRadius: '10px',
-                    width: 'min(100%, 280px)',
+                    width: 'fit-content',
                   }}
                 >
                   <button
                     type="button"
                     role="tab"
-                    aria-selected={modalMediaMode === 'image'}
+                    aria-selected={true}
                     onClick={() => handleSwitchMediaMode('image')}
                     style={{
-                      padding: '8px 14px',
+                      padding: '8px 16px',
                       borderRadius: '7px',
-                      border: modalMediaMode === 'image' ? '1px solid #60A5FA' : '1px solid transparent',
-                      backgroundColor: modalMediaMode === 'image' ? '#2563EB' : 'transparent',
-                      color: modalMediaMode === 'image' ? '#FFFFFF' : '#9AA6B2',
+                      border: '1px solid #60A5FA',
+                      backgroundColor: '#2563EB',
+                      color: '#FFFFFF',
                       fontSize: '13.5px',
                       fontWeight: 600,
                       cursor: 'pointer',
@@ -1365,25 +1362,6 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
                     }}
                   >
                     🖼️ Imagem
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={modalMediaMode === 'video'}
-                    onClick={() => handleSwitchMediaMode('video')}
-                    style={{
-                      padding: '8px 14px',
-                      borderRadius: '7px',
-                      border: modalMediaMode === 'video' ? '1px solid #34D399' : '1px solid transparent',
-                      backgroundColor: modalMediaMode === 'video' ? '#059669' : 'transparent',
-                      color: modalMediaMode === 'video' ? '#FFFFFF' : '#9AA6B2',
-                      fontSize: '13.5px',
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                      transition: 'all 0.15s ease',
-                    }}
-                  >
-                    🎬 Vídeo
                   </button>
                 </div>
               )}
