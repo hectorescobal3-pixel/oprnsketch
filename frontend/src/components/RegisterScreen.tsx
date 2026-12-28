@@ -6,6 +6,7 @@ import {
 } from '../services/firebase-client';
 import { completePaidActivation, validatePaidActivation } from '../services/user-plan-service';
 import { asErrorLike, logClientWarning } from '../utils/safe-log';
+import { isPasswordPwnedHibp, MIN_SIGNUP_PASSWORD_LENGTH } from '../security/password-security';
 
 interface RegisterScreenProps {
   onRegisterSuccess: (user: { uid?: string; email: string; name: string }) => void;
@@ -134,8 +135,8 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
       setErrorMessage('Por favor, informe um endereço de e-mail válido.');
       return;
     }
-    if (!password || password.length < 6) {
-      setErrorMessage('Por favor, crie uma senha com pelo menos 6 caracteres.');
+    if (!password || password.length < MIN_SIGNUP_PASSWORD_LENGTH) {
+      setErrorMessage(`Por favor, crie uma senha forte com pelo menos ${MIN_SIGNUP_PASSWORD_LENGTH} caracteres.`);
       return;
     }
     if (password !== confirmPassword) {
@@ -145,6 +146,15 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
 
     setIsLoading(true);
     try {
+      const leaked = await isPasswordPwnedHibp(password);
+      if (leaked) {
+        setIsLoading(false);
+        setErrorMessage(
+          'Esta senha aparece em vazamentos públicos conhecidos. Por segurança, escolha outra senha mais forte.'
+        );
+        return;
+      }
+
       const fbUser = await registerWithEmailFirebase(fullName.trim(), email.trim(), password);
       if (activationToken || activationRef || activationState.resolvedToken) {
         await completePaidActivation({
@@ -175,7 +185,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
       if (code.includes('email-already-in-use')) {
         setErrorMessage('Este e-mail já está cadastrado. Clique em "Entrar" abaixo para acessar sua conta.');
       } else if (code.includes('weak-password')) {
-        setErrorMessage('A senha precisa ter pelo menos 6 caracteres.');
+        setErrorMessage(`A senha precisa ter pelo menos ${MIN_SIGNUP_PASSWORD_LENGTH} caracteres.`);
       } else if (err?.message && !code.startsWith('auth/')) {
         setErrorMessage(err.message);
       } else {

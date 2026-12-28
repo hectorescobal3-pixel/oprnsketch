@@ -166,12 +166,18 @@ export class PagBankBillingService {
   private readonly paidActivationsStore = new Map<string, PaidActivationRecord>();
   private readonly cpfRegistryStore = new Map<string, string>();
   private readonly deletedCpfQuotaStore = new Map<string, { count: number; resetMonth: string }>();
-  private readonly pendingAnonCheckoutCpfStore = new Map<string, string>();
+  private readonly pendingAnonCheckoutCpfStore = new Map<
+    string,
+    { cpfHash: string; cpfEncrypted: string; cpfLast4: string }
+  >();
   private readonly processedWebhookRefs = new Set<string>();
   private readonly emitter = new EventEmitter();
   private readonly googleAuth = createFirestoreGoogleAuth();
 
-  private setPendingAnonCheckoutCpf(referenceId: string, cpfDigits: string): void {
+  private setPendingAnonCheckoutCpf(
+    referenceId: string,
+    preparedCpf: { cpfHash: string; cpfEncrypted: string; cpfLast4: string }
+  ): void {
     if (
       this.pendingAnonCheckoutCpfStore.size >= PagBankBillingService.MAX_MEMORY_CACHE_ENTRIES &&
       !this.pendingAnonCheckoutCpfStore.has(referenceId)
@@ -179,7 +185,7 @@ export class PagBankBillingService {
       const oldestKey = this.pendingAnonCheckoutCpfStore.keys().next().value;
       if (oldestKey !== undefined) this.pendingAnonCheckoutCpfStore.delete(oldestKey);
     }
-    this.pendingAnonCheckoutCpfStore.set(referenceId, cpfDigits);
+    this.pendingAnonCheckoutCpfStore.set(referenceId, preparedCpf);
   }
 
   private setUserStore(uid: string, record: UserPlanRecord): void {
@@ -675,7 +681,7 @@ export class PagBankBillingService {
     }
     const safeTaxId = rawTaxDigits.length === 11 || rawTaxDigits.length === 14 ? rawTaxDigits : '12345678909';
     if (isAnonymous && rawTaxDigits.length === 11 && isValidCpfDigits(rawTaxDigits)) {
-      this.setPendingAnonCheckoutCpf(referenceId, rawTaxDigits);
+      this.setPendingAnonCheckoutCpf(referenceId, prepareBoundCpfFields(rawTaxDigits));
     }
 
     let phoneDigits = String(params.customerPhone || '').replace(/\D/g, '');
@@ -1105,14 +1111,13 @@ export class PagBankBillingService {
       return { ...existing, alreadyExisted: true };
     }
 
-    const rawCpfDigits = String(
-      params.customerTaxId || this.pendingAnonCheckoutCpfStore.get(params.referenceId) || ''
-    ).replace(/\D/g, '');
+    const rawCpfDigits = String(params.customerTaxId || '').replace(/\D/g, '');
+    const cachedPreparedCpf = this.pendingAnonCheckoutCpfStore.get(params.referenceId) || null;
     this.pendingAnonCheckoutCpfStore.delete(params.referenceId);
     const preparedCpf =
       rawCpfDigits.length === 11 && isValidCpfDigits(rawCpfDigits)
         ? prepareBoundCpfFields(rawCpfDigits)
-        : null;
+        : cachedPreparedCpf;
 
     const activationToken = crypto.randomBytes(24).toString('hex');
     const tokenHash = hashTokenSha256(activationToken);

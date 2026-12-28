@@ -100,6 +100,19 @@ export const aiChatBodySchema = {
   properties: {
     prompt: { type: 'string', minLength: 1, maxLength: MAX_AI_INPUT_CHARS },
     agentId: { type: 'string', maxLength: 80 },
+    history: {
+      type: 'array',
+      maxItems: 12,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['sender', 'text'],
+        properties: {
+          sender: { type: 'string', enum: ['user', 'assistant'] },
+          text: { type: 'string', minLength: 1, maxLength: 1500 },
+        },
+      },
+    },
     workspaceSnapshot: { type: 'object', additionalProperties: true, maxProperties: 40 },
     attachment: {
       type: 'object',

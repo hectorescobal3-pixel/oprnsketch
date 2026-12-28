@@ -132,7 +132,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       const err = asErrorLike(rawErr);
         setIsLoading(false);
         const code = String(err?.code || '');
-        if (code.includes('invalid-credential') || code.includes('wrong-password') || code.includes('user-not-found')) {
+        if (code.includes('too-many-requests')) {
+          setErrorMessage('Muitas tentativas seguidas. Aguarde alguns instantes antes de tentar novamente.');
+        } else if (code.includes('invalid-credential') || code.includes('wrong-password') || code.includes('user-not-found')) {
           setErrorMessage(
             'E-mail ou senha inválidos. Se você já entrou com o Google nesta conta (sem senha cadastrada), clique em "Continuar com o Google" ou use "Esqueci minha senha".'
           );

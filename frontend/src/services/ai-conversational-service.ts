@@ -544,8 +544,21 @@ ${leadsSummary}
         'X-Workspace-Context': snapshot?.isCorporate ? 'corporate' : 'personal',
         ...this.getAiSecurityHeaders(),
       };
+      const sanitizedHistoryPayload = Array.isArray(_history)
+        ? _history
+            .slice(-8)
+            .filter(
+              (m): m is ChatHistoryMessage =>
+                Boolean(m && (m.sender === 'user' || m.sender === 'assistant') && typeof m.text === 'string' && m.text.trim().length > 0)
+            )
+            .map((m) => ({
+              sender: m.sender,
+              text: m.text.trim().slice(0, 1200),
+            }))
+        : [];
       const chatBody = JSON.stringify({
         prompt: query.slice(0, 1500),
+        ...(sanitizedHistoryPayload.length > 0 ? { history: sanitizedHistoryPayload } : {}),
         workspaceSnapshot: snapshot,
         attachment: attachment
           ? {
