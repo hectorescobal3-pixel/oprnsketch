@@ -290,10 +290,14 @@ export class AppStorage {
         const localUpdatedMs = Number(localProfile.profileUpdatedAt || 0);
         const remoteUpdatedMs = Number(remoteProf.profileUpdatedAt || 0);
 
-        if (remoteHasContent && (!localHasContent || remoteUpdatedMs >= localUpdatedMs || remoteUpdatedMs === 0)) {
+        if (
+          remoteHasContent &&
+          (!localHasContent || remoteUpdatedMs > localUpdatedMs || (localUpdatedMs === 0 && remoteUpdatedMs >= 0))
+        ) {
           const mergedProfile: UserProfileData = {
             ...localProfile,
             ...remoteProf,
+            segment: remoteProf.segment !== undefined ? remoteProf.segment : localProfile.segment || '',
             ownerUid: uid,
             coverImage: remoteProf.coverUrl ?? remoteProf.coverImage ?? localProfile.coverImage ?? null,
             coverUrl: remoteProf.coverUrl ?? remoteProf.coverImage ?? localProfile.coverUrl ?? null,
@@ -942,11 +946,19 @@ export class AppStorage {
     this.isHydratingFromCloud = true;
     try {
       if (!corpClosed) {
+        const hasSavedCorpProf = Boolean(existingCorp.profession?.trim());
         this.saveProfile('CORPORATE', {
-          ...existingCorp,
           ...masterBase,
-          fullName: 'ESCORP I.D.S.',
-          username: '@escorpids',
+          ...existingCorp,
+          fullName: existingCorp.fullName?.trim() || 'ESCORP I.D.S.',
+          username: existingCorp.username?.trim() || '@escorpids',
+          profession: hasSavedCorpProf ? existingCorp.profession : masterBase.profession,
+          segment: hasSavedCorpProf
+            ? (existingCorp.segment ?? '')
+            : (existingCorp.segment?.trim() || masterBase.segment),
+          phone: existingCorp.phone?.trim() || masterBase.phone,
+          email: existingCorp.email?.trim() || masterBase.email,
+          onboardingCompleted: true,
           coverImage: existingCorp.coverUrl || existingCorp.coverImage || null,
           coverUrl: existingCorp.coverUrl || existingCorp.coverImage || null,
           profilePhoto: existingCorp.avatarUrl || existingCorp.profilePhoto || null,
@@ -955,11 +967,19 @@ export class AppStorage {
       }
 
       if (!personalClosed) {
+        const hasSavedPersonalProf = Boolean(existingPersonal.profession?.trim());
         this.saveProfile('PERSONAL', {
-          ...existingPersonal,
           ...masterBase,
+          ...existingPersonal,
           fullName: existingPersonal.fullName?.trim() || 'ESCORP I.D.S.',
           username: existingPersonal.username?.trim() || '@escorpids',
+          profession: hasSavedPersonalProf ? existingPersonal.profession : masterBase.profession,
+          segment: hasSavedPersonalProf
+            ? (existingPersonal.segment ?? '')
+            : (existingPersonal.segment?.trim() || masterBase.segment),
+          phone: existingPersonal.phone?.trim() || masterBase.phone,
+          email: existingPersonal.email?.trim() || masterBase.email,
+          onboardingCompleted: true,
           coverImage: existingPersonal.coverUrl || existingPersonal.coverImage || null,
           coverUrl: existingPersonal.coverUrl || existingPersonal.coverImage || null,
           profilePhoto: existingPersonal.avatarUrl || existingPersonal.profilePhoto || null,

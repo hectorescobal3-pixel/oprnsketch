@@ -53,10 +53,7 @@ body {
   margin: 0;
   padding: 0;
   width: 100%;
-  max-width: 100vw;
-  overflow-x: hidden;
   box-sizing: border-box;
-  transition: background-color 0.25s ease, color 0.25s ease;
 }
 
 *, *::before, *::after {
@@ -67,14 +64,16 @@ body {
    RESPONSIVE & MOBILE / TABLET DESIGN SYSTEM TOKENS (PUBLICO 50+)
    ============================================================================== */
 
-/* Prevenção Absoluta de Overflow Horizontal */
+/* Prevenção de Overflow Horizontal sem quebrar pinch-to-zoom (Visual Viewport) */
 html, body, #root {
   width: 100%;
   height: 100%;
-  max-width: 100vw;
-  overflow-x: hidden;
   margin: 0;
   padding: 0;
+}
+
+#root {
+  overflow-x: clip;
 }
 
 /* Alvos de Toque Acessíveis (>= 44px para Público 50+) */
@@ -91,12 +90,12 @@ button, input[type="button"], input[type="submit"], select {
   min-height: 0;
 }
 
-/* Container padrão de todas as views roláveis (garante flex-1 + min-h-0 + sem overflow horizontal) */
+/* Container padrão de todas as views roláveis (garante flex-1 + min-h-0 + sem quebrar zoom) */
 .responsive-view-container {
   min-height: 0;
   min-width: 0;
   width: 100%;
-  overflow-x: hidden;
+  overflow-x: clip;
   -webkit-overflow-scrolling: touch;
 }
 

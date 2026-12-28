@@ -172,7 +172,7 @@ export const HeaderNavigation: React.FC<HeaderNavigationProps> = ({
               color: '#D9DEE4',
               cursor: 'pointer',
               userSelect: 'none',
-              transition: 'all 0.15s ease',
+              transition: 'border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease',
               maxWidth: '100%',
             }}
             onMouseEnter={(e) => {
@@ -325,7 +325,7 @@ export const HeaderNavigation: React.FC<HeaderNavigationProps> = ({
                 borderRadius: '6px',
                 fontSize: '12px',
                 cursor: 'pointer',
-                transition: 'all 0.15s ease',
+                transition: 'border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease',
               }}
               onMouseEnter={(e) => {
                 e.currentTarget.style.borderColor = '#E11D48';

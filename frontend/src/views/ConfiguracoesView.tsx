@@ -293,6 +293,7 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
     try {
       const normalizedCover = profile.coverUrl || profile.coverImage || null;
       const normalizedAvatar = profile.avatarUrl || profile.profilePhoto || null;
+      const cleanProfession = sanitizeCustomProfessionText(sanitizePlainText(profile.profession), 100);
       const cleanSegment = profile.segment
         ? sanitizeCustomProfessionText(sanitizePlainText(profile.segment), 120)
         : '';
@@ -301,7 +302,7 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
         ...profile,
         fullName: sanitizePlainText(profile.fullName) || (isCorporate ? 'Minha Empresa' : 'Meu Trabalho'),
         username: sanitizePlainText(profile.username) || '@usuario',
-        profession: sanitizeCustomProfessionText(sanitizePlainText(profile.profession), 100),
+        profession: cleanProfession,
         segment: cleanSegment,
         clientRegistrationModeOverride:
           profile.clientRegistrationModeOverride === 'full' || profile.clientRegistrationModeOverride === 'rapid'
@@ -313,14 +314,16 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
         coverUrl: normalizedCover,
         profilePhoto: normalizedAvatar,
         avatarUrl: normalizedAvatar,
-        onboardingCompleted: Boolean(profile.profession?.trim()),
+        onboardingCompleted: Boolean(cleanProfession.trim()),
+        profileUpdatedAt: Date.now(),
       };
-      const savedLocal = AppStorage.saveProfile(context.type, sanitizedProfile);
-      setProfile(savedLocal);
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('opensketch:profile-updated', { detail: savedLocal }));
-      }
+      AppStorage.saveProfile(context.type, sanitizedProfile);
       const synced = await CloudSyncService.pushCurrentWorkspaceNow(context.type);
+      const confirmedProfile = AppStorage.getProfile(context.type);
+      setProfile(confirmedProfile);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('opensketch:profile-updated', { detail: confirmedProfile }));
+      }
       userTouchedFormRef.current = false;
       setForceCustomProfession(false);
       setForceCustomArea(false);
