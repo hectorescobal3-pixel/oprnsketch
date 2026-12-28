@@ -101,7 +101,12 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
       setDocuments(AppStorage.getDocuments(context.type));
       setProfileTick((t) => t + 1);
     };
-    const onProfileUpdated = () => setProfileTick((t) => t + 1);
+    const onProfileUpdated = () => {
+      setCustomPlaybookCards(null);
+      setActiveScenarioLabel(null);
+      setPlaybookError(null);
+      setProfileTick((t) => t + 1);
+    };
     window.addEventListener('opensketch:cloud-synced', onCloudSynced);
     window.addEventListener('opensketch:profile-updated', onProfileUpdated);
     return () => {

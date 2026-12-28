@@ -12,7 +12,11 @@ import Redis from 'ioredis';
 import { Pool } from 'pg';
 import { AuthGuard, AuthenticatedFastifyRequest, AuthenticatedUserSession, isMasterOwnerSession } from './security/auth-guard';
 import { logNonFatalError } from './security/safe-log';
-import { getFirestoreDocumentsBaseUrl, getFirestoreProjectId } from './security/firestore-rest-client';
+import {
+  buildFirestoreRunQueryUrl,
+  getFirestoreDocumentsBaseUrl,
+  getFirestoreProjectId,
+} from './security/firestore-rest-client';
 import { createFirestoreGoogleAuth, isFirestoreCredentialsConfigured } from './security/google-auth-helper';
 import { fetchWithTimeout } from './security/fetch-with-timeout';
 import { CookieSecurityManager, SESSION_COOKIE_NAME } from './security/cookie-manager';
@@ -36,8 +40,33 @@ import crypto from 'crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import ExcelJS from 'exceljs';
+import readXlsxFile from 'read-excel-file/node';
 import mammoth from 'mammoth';
+
+async function extractXlsxTextFromBuffer(fileBuf: Buffer): Promise<string> {
+  const sheets = await readXlsxFile(fileBuf);
+  const sheetLines: string[] = [];
+  for (const ws of sheets.slice(0, 5)) {
+    sheetLines.push(`[Aba: ${ws.sheet || 'Planilha'}]`);
+    let rowCount = 0;
+    for (const row of ws.data) {
+      if (rowCount >= 250) break;
+      const rowText = (Array.isArray(row) ? row : [])
+        .map((cellVal) => {
+          if (cellVal === null || cellVal === undefined) return '';
+          if (cellVal instanceof Date) return cellVal.toISOString().slice(0, 10);
+          return String(cellVal);
+        })
+        .join(' | ')
+        .trim();
+      if (rowText && rowText.replace(/\|/g, '').trim()) {
+        rowCount++;
+        sheetLines.push(rowText);
+      }
+    }
+  }
+  return sheetLines.join('\n').trim();
+}
 import {
   decryptClientSensitiveFields,
   decryptSensitiveField,
@@ -3864,33 +3893,8 @@ Retorne APENAS um JSON válido com este formato:
         };
       } else if (attachment.mimeType === CHAT_XLSX_MIME) {
         try {
-          const workbook = new ExcelJS.Workbook();
-          await workbook.xlsx.load(buf as unknown as Parameters<typeof workbook.xlsx.load>[0]);
+          const fullText = await extractXlsxTextFromBuffer(buf);
           buf = null;
-          const sheetLines: string[] = [];
-          for (const ws of workbook.worksheets.slice(0, 5)) {
-            sheetLines.push(`[Aba: ${ws.name}]`);
-            let rowCount = 0;
-            ws.eachRow({ includeEmpty: false }, (row) => {
-              if (rowCount >= 250) return;
-              rowCount++;
-              const vals = Array.isArray(row.values) ? row.values.slice(1) : [];
-              const rowText = vals
-                .map((cellVal) => {
-                  if (cellVal === null || cellVal === undefined) return '';
-                  if (typeof cellVal === 'object') {
-                    const cellObj = cellVal as unknown as Record<string, unknown>;
-                    if ('result' in cellObj) return String(cellObj.result ?? '');
-                    if ('text' in cellObj) return String(cellObj.text ?? '');
-                  }
-                  return String(cellVal);
-                })
-                .join(' | ')
-                .trim();
-              if (rowText) sheetLines.push(rowText);
-            });
-          }
-          const fullText = sheetLines.join('\n').trim();
           if (!fullText) {
             return reply.status(400).send({
               error: 'EMPTY_ATTACHMENT',
@@ -4891,32 +4895,8 @@ DIRETRIZ DE LIBERDADE DE CENÁRIO, ADEQUAÇÃO UNIVERSAL E PRECISÃO:
       extractedStructuredText = fileBuffer.toString('utf8').slice(0, MAX_EXTRACTED_TEXT_CHARS);
     } else if (mimeType === XLSX_MIME) {
       try {
-        const workbook = new ExcelJS.Workbook();
-        await workbook.xlsx.load(fileBuffer as unknown as Parameters<typeof workbook.xlsx.load>[0]);
-        const sheetLines: string[] = [];
-        for (const ws of workbook.worksheets.slice(0, 5)) {
-          sheetLines.push(`[Aba: ${ws.name}]`);
-          let rowCount = 0;
-          ws.eachRow({ includeEmpty: false }, (row) => {
-            if (rowCount >= 250) return;
-            rowCount++;
-            const vals = Array.isArray(row.values) ? row.values.slice(1) : [];
-            const rowText = vals
-              .map((cellVal) => {
-                if (cellVal === null || cellVal === undefined) return '';
-                if (typeof cellVal === 'object') {
-                  const cellObj = cellVal as unknown as Record<string, unknown>;
-                  if ('result' in cellObj) return String(cellObj.result ?? '');
-                  if ('text' in cellObj) return String(cellObj.text ?? '');
-                }
-                return String(cellVal);
-              })
-              .join(' | ')
-              .trim();
-            if (rowText) sheetLines.push(rowText);
-          });
-        }
-        extractedStructuredText = sheetLines.join('\n').slice(0, MAX_EXTRACTED_TEXT_CHARS);
+        const fullText = await extractXlsxTextFromBuffer(fileBuffer);
+        extractedStructuredText = fullText.slice(0, MAX_EXTRACTED_TEXT_CHARS);
       } catch (err: unknown) {
         fileBuffer = null;
         logNonFatalError('Server.extractDocument.xlsx', err);
@@ -6372,19 +6352,39 @@ REGRAS OBRIGATÓRIAS:
         const token = (await client.getAccessToken())?.token;
         if (token) {
           const docsBase = getFirestoreDocumentsBaseUrl(projectId);
-          // Busca company_handles pertencentes a este uid no Firestore
+          // Consulta estruturada (runQuery) filtrada por ownerUid em company_handles (escalável >200 empresas)
+          const runQueryUrl = buildFirestoreRunQueryUrl(projectId);
           const handlesRes = await fetchWithTimeout(
-            `${docsBase}/company_handles?pageSize=200`,
-            { headers: { Authorization: `Bearer ${token}` } },
+            runQueryUrl,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${token}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                structuredQuery: {
+                  from: [{ collectionId: 'company_handles' }],
+                  where: {
+                    fieldFilter: {
+                      field: { fieldPath: 'ownerUid' },
+                      op: 'EQUAL',
+                      value: { stringValue: user.userId },
+                    },
+                  },
+                },
+              }),
+            },
             6000
           ).catch(() => null);
           if (handlesRes && handlesRes.ok) {
-            const body = (await handlesRes.json()) as {
-              documents?: Array<{ name?: string; fields?: { ownerUid?: { stringValue?: string } } }>;
-            };
-            for (const docItem of body.documents || []) {
-              if (docItem?.fields?.ownerUid?.stringValue === user.userId && docItem.name) {
-                const handleId = docItem.name.split('/').pop();
+            const rows = (await handlesRes.json()) as Array<{
+              document?: { name?: string };
+            }>;
+            for (const row of Array.isArray(rows) ? rows : []) {
+              const docName = row?.document?.name;
+              if (docName) {
+                const handleId = docName.split('/').pop();
                 if (handleId) handlesToRelease.add(handleId);
               }
             }
@@ -7054,6 +7054,18 @@ REGRAS OBRIGATÓRIAS:
       if (uidOrAnon === 'anon') {
         await pagBankService.revokePaidActivationByRef(referenceId, chargeStatus);
       } else {
+        const currentPlan = await pagBankService.getOrInitUserPlan(uidOrAnon);
+        const isDowngradingLifetimeFromMonthly =
+          currentPlan.plan === 'pro_lifetime' &&
+          currentPlan.planStatus === 'active' &&
+          rawPlan === 'essential_monthly';
+        const isDeclinedAttemptWhileLifetimeActive =
+          (chargeStatus === 'CANCELED' || chargeStatus === 'CANCELLED' || chargeStatus === 'DECLINED') &&
+          currentPlan.plan === 'pro_lifetime' &&
+          currentPlan.planStatus === 'active';
+        if (isDowngradingLifetimeFromMonthly || isDeclinedAttemptWhileLifetimeActive || currentPlan.isOwner) {
+          return reply.send({ received: true, ignored: true, protectedPlan: currentPlan.plan });
+        }
         await pagBankService.updateUserPlan(uidOrAnon, 'free', 'canceled');
       }
 

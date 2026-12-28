@@ -432,6 +432,31 @@ export class PagBankBillingService {
     const fromFirestore = await this.getFirestoreUser(uid);
     const existing = fromFirestore || this.usersStore.get(uid) || null;
     if (existing && existing.plan !== 'free') {
+      // Verifica expiração real do plano mensal (30 dias) e rebaixa automaticamente para 'free'
+      if (
+        !existing.isOwner &&
+        existing.plan === 'essential_monthly' &&
+        existing.planStatus === 'active' &&
+        existing.planExpiresAt
+      ) {
+        const expiresMs = Date.parse(existing.planExpiresAt);
+        if (Number.isFinite(expiresMs) && expiresMs < Date.now()) {
+          const downgraded: UserPlanRecord = {
+            ...existing,
+            email: existing.email || profile?.email || undefined,
+            name: existing.name || profile?.name || undefined,
+            plan: 'free',
+            planStatus: 'canceled',
+            lifetimeAccess: false,
+            updatedAt: new Date().toISOString(),
+          };
+          this.setUserStore(uid, downgraded);
+          await this.persistFirestoreUser(downgraded);
+          this.emitter.emit(`user:${uid}`, downgraded);
+          return downgraded;
+        }
+      }
+
       const mergedEmail = existing.email || profile?.email || undefined;
       const mergedName = existing.name || profile?.name || undefined;
       if (mergedEmail !== existing.email || mergedName !== existing.name) {
@@ -548,8 +573,14 @@ export class PagBankBillingService {
 
     if (planStatus === 'active') {
       if (effectivePlan === 'essential_monthly') {
-        const thirtyDaysAheadIso = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString();
-        planStartedAt = nowIso;
+        const currentExpiresMs =
+          current.plan === 'essential_monthly' && current.planStatus === 'active' && current.planExpiresAt
+            ? Date.parse(current.planExpiresAt)
+            : NaN;
+        const hasRemainingTime = Number.isFinite(currentExpiresMs) && currentExpiresMs > now.getTime();
+        const baseMs = hasRemainingTime ? currentExpiresMs : now.getTime();
+        const thirtyDaysAheadIso = new Date(baseMs + 30 * 24 * 60 * 60 * 1000).toISOString();
+        planStartedAt = hasRemainingTime && current.planStartedAt ? current.planStartedAt : nowIso;
         planExpiresAt = thirtyDaysAheadIso;
         nextBillingDate = thirtyDaysAheadIso;
       } else if (effectivePlan === 'pro_lifetime') {

@@ -229,4 +229,85 @@ describe('Assinatura Mensal PIX Avulso 30 Dias e Régua de Cobrança', () => {
 
     void fetchMock;
   });
+
+  it('rebaixa automaticamente essential_monthly expirado para free em getOrInitUserPlan', async () => {
+    const service = new PagBankBillingService();
+    const uid = 'uid_expired_monthly_1';
+    const activated = await service.updateUserPlan(uid, 'essential_monthly', 'active', {
+      email: 'expirado@escorp.systems',
+      name: 'Assinante Expirado',
+    });
+    // Simula vencimento passado (há 2 dias)
+    activated.planExpiresAt = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString();
+    activated.nextBillingDate = activated.planExpiresAt;
+
+    const checked = await service.getOrInitUserPlan(uid);
+    expect(checked.plan).toBe('free');
+    expect(checked.planStatus).toBe('canceled');
+    expect(checked.lifetimeAccess).toBe(false);
+  });
+
+  it('soma 30 dias sobre os dias restantes quando o usuário renova essential_monthly antes do vencimento', async () => {
+    const service = new PagBankBillingService();
+    const uid = 'uid_early_renew_1';
+    const first = await service.updateUserPlan(uid, 'essential_monthly', 'active', {
+      email: 'renova@escorp.systems',
+      name: 'Assinante Fiel',
+    });
+    const firstExpiresMs = Date.parse(first.planExpiresAt!);
+
+    // Renova imediatamente (ainda restam ~30 dias): deve acumular ~60 dias totais
+    const renewed = await service.updateUserPlan(uid, 'essential_monthly', 'active');
+    const renewedExpiresMs = Date.parse(renewed.planExpiresAt!);
+    const addedDays = (renewedExpiresMs - firstExpiresMs) / (24 * 60 * 60 * 1000);
+    expect(addedDays).toBeGreaterThanOrEqual(29.9);
+    expect(addedDays).toBeLessThanOrEqual(30.1);
+  });
+
+  it('protege pro_lifetime ativo contra webhook tardio de revogação de cobrança essential_monthly', async () => {
+    process.env.PAGBANK_WEBHOOK_SECRET = 'whsec_test_protect_lifetime';
+    const server = await buildServer();
+    const uid = 'uid_lifetime_protected_1';
+
+    // 1) Ativa pro_lifetime via webhook PAID
+    const paidBody = JSON.stringify({
+      reference_id: `${uid}:pro_lifetime:chk_life_ok`,
+      status: 'PAID',
+      charges: [{ status: 'PAID', amount: { value: 11990 } }],
+      customer: { email: 'vip@escorp.systems', name: 'Cliente VIP' },
+    });
+    const paidSig = crypto
+      .createHmac('sha256', process.env.PAGBANK_WEBHOOK_SECRET)
+      .update(paidBody, 'utf8')
+      .digest('hex');
+    const paidRes = await server.inject({
+      method: 'POST',
+      url: '/api/webhooks/pagbank',
+      headers: { 'content-type': 'application/json', 'x-pagbank-signature': paidSig },
+      payload: paidBody,
+    });
+    expect(paidRes.statusCode).toBe(200);
+
+    // 2) Chega webhook tardio CANCELED de uma cobrança essential_monthly anterior
+    const lateCancelBody = JSON.stringify({
+      reference_id: `${uid}:essential_monthly:chk_old_pix`,
+      status: 'CANCELED',
+      charges: [{ status: 'CANCELED', amount: { value: 3990 } }],
+      customer: { email: 'vip@escorp.systems', name: 'Cliente VIP' },
+    });
+    const cancelSig = crypto
+      .createHmac('sha256', process.env.PAGBANK_WEBHOOK_SECRET)
+      .update(lateCancelBody, 'utf8')
+      .digest('hex');
+    const cancelRes = await server.inject({
+      method: 'POST',
+      url: '/api/webhooks/pagbank',
+      headers: { 'content-type': 'application/json', 'x-pagbank-signature': cancelSig },
+      payload: lateCancelBody,
+    });
+    expect(cancelRes.statusCode).toBe(200);
+    const parsedCancel = JSON.parse(cancelRes.body);
+    expect(parsedCancel.ignored).toBe(true);
+    expect(parsedCancel.protectedPlan).toBe('pro_lifetime');
+  });
 });

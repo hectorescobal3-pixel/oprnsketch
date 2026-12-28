@@ -245,7 +245,6 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
     const authEmail = getFirebaseAuthClient()?.currentUser?.email || userEmail || '';
     const isPlaceholderEmail =
       !loaded.email?.trim() ||
-      loaded.email === 'hector.julian@escorp.systems' ||
       loaded.email === 'contato@minhaempresa.com.br';
     const isMasterAccount = isOwner;
     const shouldPrefillEscorp =
