@@ -1365,7 +1365,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
                             color: '#8A96A3',
                           }}
                         >
-                          ℹ️ A mídia (imagem ou vídeo) fica disponível nesta sessão para visualização e download imediato no seu dispositivo. Ao salvar, guardamos o nome, descrição e chamada para ação no seu histórico.
+                          Atenção: baixe sua imagem ou vídeo logo após gerar — a mídia não fica salva. Apenas o texto (nome, descrição e chamada para ação) vai para o histórico.
                         </p>
                       </div>
                     ) : (
@@ -1607,7 +1607,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
                             color: '#8A96A3',
                           }}
                         >
-                          ℹ️ A mídia (imagem ou vídeo) fica disponível nesta sessão para visualização e download imediato no seu dispositivo. Ao salvar, guardamos o nome, descrição e chamada para ação no seu histórico.
+                          Atenção: baixe sua imagem ou vídeo logo após gerar — a mídia não fica salva. Apenas o texto (nome, descrição e chamada para ação) vai para o histórico.
                         </p>
                       </div>
                     )}
