@@ -69,6 +69,68 @@ export const createAdBodySchema = {
   },
 } as const;
 
+export const generateAdIdeaBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    profession: { type: 'string', maxLength: 120 },
+    segment: { type: 'string', maxLength: 140 },
+    format: { type: 'string', enum: ['9:16', '1:1', '16:9'] },
+    objective: { type: 'string', enum: ['organic', 'paid'] },
+    topic: { type: 'string', maxLength: 300 },
+  },
+} as const;
+
+export const generateAdImageBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    visualDirection: { type: 'string', maxLength: 700 },
+    title: { type: 'string', maxLength: 180 },
+    caption: { type: 'string', maxLength: 1200 },
+    profession: { type: 'string', maxLength: 120 },
+    segment: { type: 'string', maxLength: 140 },
+    format: { type: 'string', enum: ['9:16', '1:1', '16:9'] },
+    referenceImageUrl: { type: 'string', maxLength: 2048 },
+    referenceImageBase64: { type: 'string', maxLength: 4500000 },
+    referenceImageMimeType: { type: 'string', enum: ['image/jpeg', 'image/png', 'image/webp'] },
+  },
+} as const;
+
+export const generateAdVideoBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['format'],
+  properties: {
+    title: { type: 'string', maxLength: 180 },
+    visualDirection: { type: 'string', maxLength: 700 },
+    scriptScenes: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        hook: { type: 'string', maxLength: 400 },
+        development: { type: 'string', maxLength: 600 },
+        cta: { type: 'string', maxLength: 350 },
+      },
+    },
+    format: { type: 'string', enum: ['9:16', '16:9'] },
+    profession: { type: 'string', maxLength: 120 },
+    segment: { type: 'string', maxLength: 140 },
+    referenceImageUrl: { type: 'string', maxLength: 2048 },
+    referenceImageBase64: { type: 'string', maxLength: 4500000 },
+    referenceImageMimeType: { type: 'string', enum: ['image/jpeg', 'image/png', 'image/webp'] },
+  },
+} as const;
+
+export const adVideoStatusParamsSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['jobId'],
+  properties: {
+    jobId: { type: 'string', minLength: 8, maxLength: 80, pattern: '^[a-zA-Z0-9_-]+$' },
+  },
+} as const;
+
 export const generatePhrasesBodySchema = {
   type: 'object',
   additionalProperties: false,

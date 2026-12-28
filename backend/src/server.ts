@@ -21,7 +21,12 @@ import { TenantContextRunner, RequestTenantContext } from './security/tenant-con
 import { TenantScopedRepository } from './modules/repository/tenant-scoped-repository';
 import { PromptSanitizer } from './ai/prompt-sanitizer';
 import { detectChatMode, listAgencyAgentsSummary, selectAgentsForPrompt } from './ai/agency-router';
-import { buildAlyaFirstSkillBlock } from './ai/skills/commercial-intelligence-slices';
+import {
+  buildAlyaFirstSkillBlock,
+  SHARED_INVISIBLE_RULE,
+  SLICE_CLOWE_MARKETING,
+  SLICE_LOIS_PAID_MEDIA,
+} from './ai/skills/commercial-intelligence-slices';
 import { ChatMemoryService, ChatScope } from './ai/chat-memory-service';
 import { resolveUniversalProfessionContext } from './ai/profession-context';
 import { SecretsVault } from './security/secrets-vault';
@@ -41,6 +46,10 @@ import {
   createClientBodySchema,
   updateClientBodySchema,
   createAdBodySchema,
+  generateAdIdeaBodySchema,
+  generateAdImageBodySchema,
+  generateAdVideoBodySchema,
+  adVideoStatusParamsSchema,
   generatePhrasesBodySchema,
   aiChatBodySchema,
   aiChatHistoryQuerySchema,
@@ -1669,6 +1678,874 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
     const success = await repository.deleteAd(context, id);
     return reply.send({ success });
   });
+
+  app.post(
+    '/api/ads/generate-idea',
+    {
+      schema: { body: generateAdIdeaBodySchema },
+      preHandler: [authGuard.authenticate.bind(authGuard)],
+    },
+    async (req, reply) => {
+      const context = extractContext(req);
+      const allowed = await enforceRateLimit('ads_ai_idea', context.userId, 20, 60);
+      if (!allowed) {
+        return reply.status(429).send({
+          error: 'RATE_LIMIT_EXCEEDED',
+          message: 'Muitas solicitações de ideias em sequência. Aguarde um instante.',
+        });
+      }
+
+      const { profession, segment, format, objective, topic } = (req.body as {
+        profession?: string;
+        segment?: string;
+        format?: '9:16' | '1:1' | '16:9';
+        objective?: 'organic' | 'paid';
+        topic?: string;
+      }) || {};
+
+      if (profession) {
+        PromptSanitizer.detectInjection(String(profession));
+        PromptSanitizer.validateSafeInput(String(profession));
+      }
+      if (segment) {
+        PromptSanitizer.detectInjection(String(segment));
+        PromptSanitizer.validateSafeInput(String(segment));
+      }
+      if (topic) {
+        PromptSanitizer.detectInjection(String(topic));
+        PromptSanitizer.validateSafeInput(String(topic));
+      }
+
+      const guardResult = await enforceAiPlanAndQuota(req, reply);
+      if (!guardResult) return;
+
+      const safeFormat: '9:16' | '1:1' | '16:9' =
+        format === '1:1' || format === '16:9' ? format : '9:16';
+      const safeObjective: 'organic' | 'paid' = objective === 'paid' ? 'paid' : 'organic';
+      const safeTopic = String(topic || '').trim().slice(0, 220);
+      const profCtx = resolveUniversalProfessionContext({
+        profession,
+        segment,
+        fallbackProfession: 'Negócio Local',
+      });
+      const isVideoFormat = safeFormat === '9:16' || safeFormat === '16:9';
+      const formatLabel =
+        safeFormat === '9:16'
+          ? 'Stories / Reels vertical (9:16, 15 a 35 segundos)'
+          : safeFormat === '16:9'
+          ? 'Vídeo horizontal / YouTube (16:9, 45 a 90 segundos)'
+          : 'Post / Feed quadrado (1:1, arte estática ou carrossel curto)';
+      const specialistSlice =
+        safeObjective === 'paid' ? SLICE_LOIS_PAID_MEDIA : SLICE_CLOWE_MARKETING;
+      const specialistBadge =
+        safeObjective === 'paid' ? 'Lois • Anúncios' : 'Clowe • Marketing';
+
+      const buildFallbackIdea = () => ({
+        title: safeTopic
+          ? `${safeTopic.slice(0, 68)}`
+          : safeFormat === '1:1'
+          ? `Bastidor real de ${profCtx.primarySpecialty} que resolve rápido`
+          : `3 sinais de que você precisa de ${profCtx.primarySpecialty} hoje`,
+        caption:
+          safeObjective === 'paid'
+            ? `Precisa de ${profCtx.primarySpecialty} sem dor de cabeça e com resultado previsível? Clique no botão do WhatsApp agora, conte seu cenário em 2 linhas e receba uma avaliação prática hoje.`
+            : `Muita gente só lembra de ${profCtx.primarySpecialty} quando o problema já custou caro. Salve este conteúdo e me chame no WhatsApp para ver como aplicar isso no seu caso ainda esta semana.`,
+        scriptScenes: isVideoFormat
+          ? {
+              hook: `0-3s: Mostrar de perto o erro mais caro que clientes de ${profCtx.primarySpecialty} cometem antes de contratar.`,
+              development: `3-20s: Demonstrar na prática como você resolve em etapas simples, com prova real do antes/depois ou bastidor.`,
+              cta: `20-30s: "Se você quer resolver isso sem perder tempo, me chama no WhatsApp agora que eu te passo as opções."`,
+            }
+          : null,
+        visualDirection:
+          safeFormat === '1:1'
+            ? `Foto real bem iluminada do serviço/produto em ação (${profCtx.primarySpecialty}), fundo limpo, título curto em destaque no terço superior e contraste forte para leitura no celular.`
+            : `Enquadramento ${safeFormat} com luz natural, câmera firme na altura dos olhos mostrando o bastidor real de ${profCtx.primarySpecialty} e legenda grande no centro da tela.`,
+        specialistBadge,
+        format: safeFormat,
+        objective: safeObjective,
+        source: 'fallback' as const,
+        quota: guardResult.quota,
+      });
+
+      const apiKey = guardResult.apiKey;
+      if (apiKey) {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 14000);
+        try {
+          const systemInstructionText = `${SHARED_INVISIBLE_RULE}\n${specialistSlice}\n${profCtx.universalSemanticDirective}\nVocê gera criativos comerciais prontos em Português Brasileiro (mercado brasileiro: WhatsApp, Instagram, Reels, Google/Meta Ads), sem clichês de IA e sem placeholders genéricos como "[Inserir Valor]" ou "[Seu Nome]".`;
+          const promptText = `Crie 1 ideia completa de criativo para:
+- Especialidade / Subnicho Principal: ${profCtx.primarySpecialty}
+- Profissão Base: ${profCtx.profileProfession}
+- Formato: ${formatLabel}
+- Objetivo: ${safeObjective === 'paid' ? 'Anúncio Pago (tráfego pago / conversão em R$ / Click-to-WhatsApp)' : 'Conteúdo Orgânico (atração, prova visual e geração de conversas)'}
+${safeTopic ? `- Tema / Direcionamento informado pelo gestor: "${safeTopic}"` : '- Tema: escolha o ângulo mais forte e imediato para atrair clientes reais nesse subnicho.'}
+
+Retorne APENAS um JSON válido com este formato exato:
+{
+  "title": "Título curto e direto (máx. 75 caracteres)",
+  "caption": "Legenda pronta para copiar e postar (3 a 5 linhas curtas, com chamada clara para ação no WhatsApp/Direct)",
+  "scriptScenes": ${
+    isVideoFormat
+      ? '{"hook":"Gancho 0-3s direto e visual","development":"Desenvolvimento/prova concreta em 2 frases","cta":"Chamada final direta para o WhatsApp"}'
+      : 'null'
+  },
+  "visualDirection": "Descrição objetiva da arte, foto ou enquadramento (pronta para produção ou geração de imagem)"
+}`;
+
+          const { response } = await callGeminiWithModelFallback(
+            apiKey,
+            {
+              systemInstruction: { parts: [{ text: systemInstructionText }] },
+              contents: [{ role: 'user', parts: [{ text: promptText }] }],
+              generationConfig: {
+                temperature: 0.65,
+                maxOutputTokens: 1200,
+                responseMimeType: 'application/json',
+              },
+            },
+            controller.signal,
+            { route: '/api/ads/generate-idea', thinkingLevel: 'low' }
+          );
+          clearTimeout(timeout);
+          if (response.ok) {
+            const data = (await response.json()) as GeminiGenerateResponse;
+            const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+            const parsed = JSON.parse(rawText) as {
+              title?: string;
+              caption?: string;
+              scriptScenes?: { hook?: string; development?: string; cta?: string } | null;
+              visualDirection?: string;
+            };
+            const cleanTitle = String(parsed?.title || '').trim().slice(0, 120);
+            const cleanCaption = String(parsed?.caption || '').trim().slice(0, 1800);
+            const cleanVisual = String(parsed?.visualDirection || '').trim().slice(0, 500);
+            const parsedScenes =
+              isVideoFormat && parsed?.scriptScenes && typeof parsed.scriptScenes === 'object'
+                ? {
+                    hook: String(parsed.scriptScenes.hook || '').trim().slice(0, 320),
+                    development: String(parsed.scriptScenes.development || '').trim().slice(0, 500),
+                    cta: String(parsed.scriptScenes.cta || '').trim().slice(0, 280),
+                  }
+                : null;
+
+            if (cleanTitle && cleanCaption) {
+              return reply.send({
+                title: cleanTitle,
+                caption: cleanCaption,
+                scriptScenes:
+                  parsedScenes && (parsedScenes.hook || parsedScenes.development || parsedScenes.cta)
+                    ? parsedScenes
+                    : null,
+                visualDirection: cleanVisual || buildFallbackIdea().visualDirection,
+                specialistBadge,
+                format: safeFormat,
+                objective: safeObjective,
+                source: 'gemini',
+                quota: guardResult.quota,
+              });
+            }
+          }
+        } catch (err: unknown) {
+          clearTimeout(timeout);
+          logNonFatalError('Server.generateAdIdea.gemini', err);
+        }
+      }
+
+      await aiQuotaGuard
+        .refundMonthlyQuota(guardResult.uid, guardResult.plan, guardResult.byokActive)
+        .catch((e: unknown) => logNonFatalError('Server.generateAdIdea.refundQuota', e));
+      return reply.send(buildFallbackIdea());
+    }
+  );
+
+  const resolveSafeAdReferenceImage = async (params: {
+    uid: string;
+    referenceImageUrl?: string;
+    referenceImageBase64?: string;
+    referenceImageMimeType?: string;
+  }): Promise<{ data: string; mimeType: string } | null> => {
+    const { uid, referenceImageUrl, referenceImageBase64, referenceImageMimeType } = params;
+    const MAX_REF_BYTES = 5 * 1024 * 1024;
+
+    if (referenceImageUrl && referenceImageUrl.trim()) {
+      let parsed: URL;
+      try {
+        parsed = new URL(referenceImageUrl.trim());
+      } catch {
+        throw Object.assign(new Error('URL de imagem de referência inválida.'), {
+          statusCode: 400,
+          code: 'INVALID_REFERENCE_URL',
+        });
+      }
+
+      const isAllowedHost = parsed.protocol === 'https:' && parsed.hostname === 'firebasestorage.googleapis.com';
+      const objectMarkerIdx = parsed.pathname.indexOf('/o/');
+      const encodedObjectPath = objectMarkerIdx >= 0 ? parsed.pathname.slice(objectMarkerIdx + 3) : '';
+      let decodedObjectPath = '';
+      try {
+        decodedObjectPath = decodeURIComponent(encodedObjectPath);
+      } catch {
+        decodedObjectPath = '';
+      }
+      const expectedPrefix = `users/${uid}/ads/`;
+      const isOwnedPath =
+        decodedObjectPath.startsWith(expectedPrefix) &&
+        !decodedObjectPath.includes('..') &&
+        decodedObjectPath.length > expectedPrefix.length;
+
+      if (!isAllowedHost || !isOwnedPath) {
+        throw Object.assign(
+          new Error('URL de referência bloqueada por segurança. Use apenas imagens salvas na sua própria conta.'),
+          { statusCode: 400, code: 'INVALID_REFERENCE_URL' }
+        );
+      }
+
+      const res = await fetchWithTimeout(
+        parsed.toString(),
+        { method: 'GET', redirect: 'error' },
+        10_000
+      );
+      if (!res.ok) {
+        throw Object.assign(new Error('Não foi possível carregar a imagem de referência salva.'), {
+          statusCode: 400,
+          code: 'REFERENCE_IMAGE_UNREACHABLE',
+        });
+      }
+      const contentType = String(res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      if (!/^image\/(jpeg|png|webp)$/.test(contentType)) {
+        throw Object.assign(new Error('A imagem de referência deve ser JPG, PNG ou WEBP.'), {
+          statusCode: 400,
+          code: 'INVALID_REFERENCE_MIME',
+        });
+      }
+      const arrBuf = await res.arrayBuffer();
+      if (arrBuf.byteLength === 0 || arrBuf.byteLength > MAX_REF_BYTES) {
+        throw Object.assign(new Error('A imagem de referência excede o limite máximo de 5 MB.'), {
+          statusCode: 400,
+          code: 'REFERENCE_IMAGE_TOO_LARGE',
+        });
+      }
+      return {
+        data: Buffer.from(arrBuf).toString('base64'),
+        mimeType: contentType,
+      };
+    }
+
+    if (referenceImageBase64 && referenceImageBase64.trim()) {
+      const raw = referenceImageBase64.trim();
+      let mimeType = (referenceImageMimeType || '').toLowerCase();
+      let base64Body = raw;
+      const dataUrlMatch = raw.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/i);
+      if (dataUrlMatch) {
+        mimeType = dataUrlMatch[1].toLowerCase();
+        base64Body = dataUrlMatch[2].replace(/\s+/g, '');
+      } else {
+        base64Body = raw.replace(/\s+/g, '');
+      }
+
+      if (!/^image\/(jpeg|png|webp)$/.test(mimeType) || !/^[A-Za-z0-9+/=]+$/.test(base64Body)) {
+        throw Object.assign(new Error('Imagem de referência inválida. Use JPG, PNG ou WEBP.'), {
+          statusCode: 400,
+          code: 'INVALID_REFERENCE_IMAGE',
+        });
+      }
+      const buf = Buffer.from(base64Body, 'base64');
+      if (buf.byteLength === 0 || buf.byteLength > MAX_REF_BYTES) {
+        throw Object.assign(new Error('Imagem de referência excede o limite de tamanho permitido.'), {
+          statusCode: 400,
+          code: 'REFERENCE_IMAGE_TOO_LARGE',
+        });
+      }
+      return { data: base64Body, mimeType };
+    }
+
+    return null;
+  };
+
+  app.post(
+    '/api/ads/generate-image',
+    {
+      schema: { body: generateAdImageBodySchema },
+      preHandler: [authGuard.authenticate.bind(authGuard), requirePaidPlan('essential_monthly')],
+    },
+    async (req, reply) => {
+      const context = extractContext(req);
+      const allowed = await enforceRateLimit('ads_ai_image', context.userId, 6, 60);
+      if (!allowed) {
+        return reply.status(429).send({
+          error: 'RATE_LIMIT_EXCEEDED',
+          message: 'Muitas gerações de arte em sequência. Aguarde 1 minuto.',
+        });
+      }
+
+      const {
+        visualDirection,
+        title,
+        caption,
+        profession,
+        segment,
+        format,
+        referenceImageUrl,
+        referenceImageBase64,
+        referenceImageMimeType,
+      } = (req.body as {
+        visualDirection?: string;
+        title?: string;
+        caption?: string;
+        profession?: string;
+        segment?: string;
+        format?: '9:16' | '1:1' | '16:9';
+        referenceImageUrl?: string;
+        referenceImageBase64?: string;
+        referenceImageMimeType?: string;
+      }) || {};
+
+      for (const field of [visualDirection, title, caption, profession, segment]) {
+        if (field) {
+          PromptSanitizer.detectInjection(String(field));
+          PromptSanitizer.validateSafeInput(String(field));
+        }
+      }
+
+      let refImage: { data: string; mimeType: string } | null = null;
+      try {
+        refImage = await resolveSafeAdReferenceImage({
+          uid: context.userId,
+          referenceImageUrl,
+          referenceImageBase64,
+          referenceImageMimeType,
+        });
+      } catch (err: unknown) {
+        const e = err as { statusCode?: number; code?: string; message?: string };
+        return reply.status(e.statusCode || 400).send({
+          error: e.code || 'INVALID_REFERENCE_IMAGE',
+          message: e.message || 'Imagem de referência inválida.',
+        });
+      }
+
+      const safeVisual = String(visualDirection || '').trim().slice(0, 600);
+      const safeTitle = String(title || '').trim().slice(0, 150);
+      const safeCaption = String(caption || '').trim().slice(0, 600);
+      if (!safeVisual && !safeTitle && !safeCaption && !refImage) {
+        return reply.status(400).send({
+          error: 'EMPTY_VISUAL_BRIEF',
+          message: 'Informe o título, a Direção Visual ou uma imagem de referência antes de gerar a arte.',
+        });
+      }
+
+      const session = (req as AuthenticatedFastifyRequest).userSession;
+      const isOwner = isMasterOwnerSession(session);
+      const userPlanRec = isOwner
+        ? { plan: 'pro_lifetime' as const }
+        : await pagBankService.getOrInitUserPlan(context.userId, { email: session?.email });
+      const planTier = userPlanRec.plan;
+
+      const quotaCheck = await aiQuotaGuard.consumeDailyAdImageQuota(
+        context.userId,
+        planTier,
+        isOwner
+      );
+      if (!quotaCheck.allowed) {
+        return reply.status(429).send({
+          error: 'AD_IMAGE_DAILY_QUOTA_EXCEEDED',
+          message: `Você atingiu o limite diário de ${quotaCheck.limit} artes geradas com IA hoje. O limite renova amanhã.`,
+          quota: quotaCheck,
+        });
+      }
+
+      const byokKey = extractValidByokKey(req.headers['x-gemini-api-key']);
+      const apiKey = byokKey || process.env.GEMINI_API_KEY || '';
+      if (!apiKey) {
+        await aiQuotaGuard.refundDailyAdImageQuota(context.userId, isOwner);
+        return reply.status(503).send({
+          error: 'IMAGE_GENERATION_UNAVAILABLE',
+          message:
+            'A geração de arte com IA não está habilitada neste servidor no momento. Você pode anexar sua própria imagem normalmente.',
+        });
+      }
+
+      const safeFormat: '9:16' | '1:1' | '16:9' =
+        format === '1:1' || format === '16:9' ? format : '9:16';
+      const profCtx = resolveUniversalProfessionContext({
+        profession,
+        segment,
+        fallbackProfession: 'Negócio Local',
+      });
+
+      const imagePrompt = [
+        refImage
+          ? `Remake, elevate, and adapt the attached reference image into a polished, high-converting commercial advertising visual for a Brazilian business in "${profCtx.primarySpecialty}", preserving the core subject/product identity while dramatically improving lighting, framing, and commercial appeal.`
+          : `Create a clean, realistic, high-converting commercial advertising photo/visual for a Brazilian business in "${profCtx.primarySpecialty}".`,
+        `Aspect ratio: ${safeFormat}.`,
+        safeVisual ? `Visual direction: ${safeVisual}.` : '',
+        safeTitle ? `Campaign focus: ${safeTitle}.` : '',
+        safeCaption ? `Offer context: ${safeCaption.slice(0, 260)}.` : '',
+        `Style: modern commercial photography, crisp natural lighting, uncluttered composition, realistic colors, NO watermarks, NO distorted text or gibberish letters.`,
+      ]
+        .filter(Boolean)
+        .join(' ');
+
+      const imageRequestParts: Array<
+        { text: string } | { inlineData: { mimeType: string; data: string } }
+      > = refImage
+        ? [
+            { inlineData: { mimeType: refImage.mimeType, data: refImage.data } },
+            { text: imagePrompt },
+          ]
+        : [{ text: imagePrompt }];
+
+      const candidateModels = Array.from(
+        new Set(
+          [
+            process.env.GEMINI_IMAGE_MODEL?.trim(),
+            'gemini-2.5-flash-image',
+            'gemini-3.1-flash-image-preview',
+          ].filter((m): m is string => Boolean(m))
+        )
+      );
+
+      let lastStatus = 503;
+      for (const modelName of candidateModels) {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 25000);
+        try {
+          const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+            modelName
+          )}:generateContent`;
+          const response = await fetch(endpoint, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': apiKey,
+            },
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts: imageRequestParts }],
+              generationConfig: {
+                responseModalities: ['IMAGE'],
+                imageConfig: { aspectRatio: safeFormat },
+              },
+            }),
+            signal: controller.signal,
+          });
+          clearTimeout(timeout);
+          lastStatus = response.status;
+
+          if (!response.ok) {
+            const errTxt = await response.text().catch(() => '');
+            console.warn(
+              `[OPENsketch ImageGen] HTTP ${response.status} on ${modelName}: ${errTxt.slice(0, 220)}`
+            );
+            continue;
+          }
+
+          const data = (await response.json()) as {
+            candidates?: Array<{
+              content?: {
+                parts?: Array<{
+                  inlineData?: { mimeType?: string; data?: string };
+                }>;
+              };
+            }>;
+          };
+          const parts = data?.candidates?.[0]?.content?.parts || [];
+          const imagePart = parts.find(
+            (p) => p?.inlineData?.data && /^image\/(png|jpeg|webp)$/i.test(p.inlineData.mimeType || '')
+          );
+          if (imagePart?.inlineData?.data) {
+            const mimeType = (imagePart.inlineData.mimeType || 'image/png').toLowerCase();
+            return reply.send({
+              imageDataUrl: `data:${mimeType};base64,${imagePart.inlineData.data}`,
+              mimeType,
+              format: safeFormat,
+              model: modelName,
+              quota: quotaCheck,
+            });
+          }
+        } catch (err: unknown) {
+          clearTimeout(timeout);
+          logNonFatalError(`Server.generateAdImage.${modelName}`, err);
+        }
+      }
+
+      await aiQuotaGuard.refundDailyAdImageQuota(context.userId, isOwner);
+      return reply.status(lastStatus === 429 ? 429 : 503).send({
+        error: 'IMAGE_GENERATION_UNAVAILABLE',
+        message:
+          lastStatus === 429
+            ? 'O provedor de geração de imagens está temporariamente ocupado. Tente novamente em instantes (sua cota não foi descontada).'
+            : 'O modelo de geração de arte não está disponível neste ambiente no momento (sua cota não foi descontada). Você pode anexar uma foto do computador normalmente.',
+      });
+    }
+  );
+
+  interface AdVideoJobRecord {
+    jobId: string;
+    userId: string;
+    isOwner: boolean;
+    format: '9:16' | '16:9';
+    model: string;
+    status: 'processing' | 'completed' | 'failed';
+    progressMessage: string;
+    videoDataUrl?: string;
+    errorCode?: string;
+    errorMessage?: string;
+    createdAtMs: number;
+    quotaRefunded?: boolean;
+  }
+
+  const adVideoJobs = new Map<string, AdVideoJobRecord>();
+  const AD_VIDEO_JOB_TTL_MS = 15 * 60 * 1000;
+  const pruneExpiredVideoJobs = () => {
+    const now = Date.now();
+    for (const [k, v] of adVideoJobs.entries()) {
+      if (now - v.createdAtMs > AD_VIDEO_JOB_TTL_MS) {
+        adVideoJobs.delete(k);
+      }
+    }
+    while (adVideoJobs.size > 200) {
+      const oldest = adVideoJobs.keys().next().value;
+      if (!oldest) break;
+      adVideoJobs.delete(oldest);
+    }
+  };
+
+  app.post(
+    '/api/ads/generate-video',
+    {
+      schema: { body: generateAdVideoBodySchema },
+      preHandler: [authGuard.authenticate.bind(authGuard), requirePaidPlan('essential_monthly')],
+    },
+    async (req, reply) => {
+      const context = extractContext(req);
+      const allowed = await enforceRateLimit('ads_ai_video', context.userId, 4, 60);
+      if (!allowed) {
+        return reply.status(429).send({
+          error: 'RATE_LIMIT_EXCEEDED',
+          message: 'Muitas solicitações de vídeo em sequência. Aguarde 1 minuto.',
+        });
+      }
+
+      const {
+        title,
+        visualDirection,
+        scriptScenes,
+        format,
+        profession,
+        segment,
+        referenceImageUrl,
+        referenceImageBase64,
+        referenceImageMimeType,
+      } = (req.body as {
+        title?: string;
+        visualDirection?: string;
+        scriptScenes?: { hook?: string; development?: string; cta?: string };
+        format: '9:16' | '16:9';
+        profession?: string;
+        segment?: string;
+        referenceImageUrl?: string;
+        referenceImageBase64?: string;
+        referenceImageMimeType?: string;
+      }) || {};
+
+      for (const field of [
+        title,
+        visualDirection,
+        scriptScenes?.hook,
+        scriptScenes?.development,
+        scriptScenes?.cta,
+        profession,
+        segment,
+      ]) {
+        if (field) {
+          PromptSanitizer.detectInjection(String(field));
+          PromptSanitizer.validateSafeInput(String(field));
+        }
+      }
+
+      let refImage: { data: string; mimeType: string } | null = null;
+      try {
+        refImage = await resolveSafeAdReferenceImage({
+          uid: context.userId,
+          referenceImageUrl,
+          referenceImageBase64,
+          referenceImageMimeType,
+        });
+      } catch (err: unknown) {
+        const e = err as { statusCode?: number; code?: string; message?: string };
+        return reply.status(e.statusCode || 400).send({
+          error: e.code || 'INVALID_REFERENCE_IMAGE',
+          message: e.message || 'Imagem de referência inválida.',
+        });
+      }
+
+      const safeTitle = String(title || '').trim().slice(0, 160);
+      const safeVisual = String(visualDirection || '').trim().slice(0, 600);
+      const safeHook = String(scriptScenes?.hook || '').trim().slice(0, 320);
+      const safeDev = String(scriptScenes?.development || '').trim().slice(0, 500);
+      const safeCta = String(scriptScenes?.cta || '').trim().slice(0, 280);
+      if (!safeTitle && !safeVisual && !safeHook && !safeDev && !refImage) {
+        return reply.status(400).send({
+          error: 'EMPTY_VIDEO_BRIEF',
+          message: 'Preencha o título, roteiro, Direção Visual ou envie uma imagem de referência antes de gerar o vídeo.',
+        });
+      }
+
+      const session = (req as AuthenticatedFastifyRequest).userSession;
+      const isOwner = isMasterOwnerSession(session);
+      const userPlanRec = isOwner
+        ? { plan: 'pro_lifetime' as const }
+        : await pagBankService.getOrInitUserPlan(context.userId, { email: session?.email });
+      const planTier = userPlanRec.plan;
+
+      const quotaCheck = await aiQuotaGuard.consumeDailyAdVideoQuota(
+        context.userId,
+        planTier,
+        isOwner
+      );
+      if (!quotaCheck.allowed) {
+        return reply.status(429).send({
+          error: 'AD_VIDEO_DAILY_QUOTA_EXCEEDED',
+          message: `Você atingiu o limite diário de ${quotaCheck.limit} vídeos gerados com IA hoje. O limite renova amanhã.`,
+          quota: quotaCheck,
+        });
+      }
+
+      const byokKey = extractValidByokKey(req.headers['x-gemini-api-key']);
+      const apiKey = byokKey || process.env.GEMINI_API_KEY || '';
+      if (!apiKey) {
+        await aiQuotaGuard.refundDailyAdVideoQuota(context.userId, isOwner);
+        return reply.status(503).send({
+          error: 'VIDEO_GENERATION_UNAVAILABLE',
+          message:
+            'A geração de vídeo com IA não está habilitada neste servidor no momento (sua cota não foi descontada).',
+        });
+      }
+
+      const profCtx = resolveUniversalProfessionContext({
+        profession,
+        segment,
+        fallbackProfession: 'Negócio Local',
+      });
+      const videoModel = (process.env.GEMINI_VIDEO_MODEL || 'gemini-omni-1.2-flash').trim();
+      const videoPrompt = [
+        refImage
+          ? `Animate the attached commercial reference image smoothly into a crisp, realistic advertising video (${format} aspect ratio) for a Brazilian business in "${profCtx.primarySpecialty}", preserving the exact product/scene from the reference image with natural camera motion.`
+          : `Create a crisp, realistic commercial advertising video (${format} aspect ratio) for a Brazilian business in "${profCtx.primarySpecialty}".`,
+        safeTitle ? `Theme: ${safeTitle}.` : '',
+        safeVisual ? `Visual style & framing: ${safeVisual}.` : '',
+        safeHook ? `Opening shot (0-3s): ${safeHook}.` : '',
+        safeDev ? `Main visual demonstration: ${safeDev}.` : '',
+        safeCta ? `Closing scene energy: ${safeCta}.` : '',
+        `Natural commercial lighting, smooth camera movement, realistic textures, NO distorted text overlays, NO watermarks.`,
+      ]
+        .filter(Boolean)
+        .join(' ');
+
+      const videoInputPayload: unknown = refImage
+        ? [
+            { type: 'text', text: videoPrompt },
+            { type: 'image', data: refImage.data, mime_type: refImage.mimeType },
+          ]
+        : videoPrompt;
+
+      pruneExpiredVideoJobs();
+      const jobId = `vid_${crypto.randomBytes(12).toString('hex')}`;
+      const job: AdVideoJobRecord = {
+        jobId,
+        userId: context.userId,
+        isOwner,
+        format,
+        model: videoModel,
+        status: 'processing',
+        progressMessage: 'Iniciando renderização do vídeo com IA...',
+        createdAtMs: Date.now(),
+      };
+      adVideoJobs.set(jobId, job);
+
+      const failJobWithRefund = async (code: string, message: string) => {
+        job.status = 'failed';
+        job.errorCode = code;
+        job.errorMessage = message;
+        if (!job.quotaRefunded) {
+          job.quotaRefunded = true;
+          await aiQuotaGuard.refundDailyAdVideoQuota(job.userId, job.isOwner).catch(() => {});
+        }
+      };
+
+      // Execução assíncrona em segundo plano (não bloqueia timeout HTTP do Render)
+      void (async () => {
+        const deadlineMs = Date.now() + 180_000;
+        try {
+          const createController = new AbortController();
+          const createTimer = setTimeout(() => createController.abort(), 35_000);
+          const createRes = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': apiKey,
+            },
+            body: JSON.stringify({
+              model: videoModel,
+              input: videoInputPayload,
+              background: true,
+            }),
+            signal: createController.signal,
+          });
+          clearTimeout(createTimer);
+
+          if (!createRes.ok) {
+            const errTxt = await createRes.text().catch(() => '');
+            console.warn(
+              `[OPENsketch VideoGen] HTTP ${createRes.status} on ${videoModel}: ${errTxt.slice(0, 220)}`
+            );
+            await failJobWithRefund(
+              'VIDEO_GENERATION_UNAVAILABLE',
+              createRes.status === 429
+                ? 'O provedor de vídeo está temporariamente ocupado. Tente novamente em instantes (sua cota foi estornada).'
+                : 'O modelo de geração de vídeo não está habilitado ou disponível nesta chave no momento (sua cota foi estornada).'
+            );
+            return;
+          }
+
+          type InteractionVideoResp = {
+            id?: string;
+            status?: string;
+            output_video?: { data?: string; mime_type?: string };
+            outputs?: Array<{ type?: string; data?: string; mime_type?: string }>;
+            error?: { message?: string };
+          };
+
+          const extractVideoBase64 = (payload: InteractionVideoResp): string | null => {
+            if (payload?.output_video?.data) return payload.output_video.data;
+            if (Array.isArray(payload?.outputs)) {
+              const found = payload.outputs.find(
+                (o) => (o?.type === 'video' || String(o?.mime_type || '').startsWith('video/')) && o?.data
+              );
+              if (found?.data) return found.data;
+            }
+            return null;
+          };
+
+          let current = (await createRes.json()) as InteractionVideoResp;
+          let base64Video = extractVideoBase64(current);
+
+          if (!base64Video && current?.id) {
+            const interactionId = current.id;
+            job.progressMessage = 'Renderizando cenas e movimento do vídeo...';
+            while (Date.now() < deadlineMs) {
+              await new Promise((resolve) => setTimeout(resolve, 4000));
+              const pollRes = await fetchWithTimeout(
+                `https://generativelanguage.googleapis.com/v1beta/interactions/${encodeURIComponent(interactionId)}`,
+                {
+                  method: 'GET',
+                  headers: { 'x-goog-api-key': apiKey },
+                },
+                15_000
+              );
+              if (!pollRes.ok) {
+                await failJobWithRefund(
+                  'VIDEO_GENERATION_FAILED',
+                  'Falha ao consultar o andamento do vídeo. Sua cota diária foi estornada.'
+                );
+                return;
+              }
+              current = (await pollRes.json()) as InteractionVideoResp;
+              base64Video = extractVideoBase64(current);
+              if (base64Video) break;
+              const st = String(current?.status || '').toLowerCase();
+              if (st === 'failed' || st === 'cancelled' || st === 'error') {
+                await failJobWithRefund(
+                  'VIDEO_GENERATION_FAILED',
+                  'Não foi possível concluir a geração deste vídeo. Tente ajustar a descrição (sua cota foi estornada).'
+                );
+                return;
+              }
+            }
+          }
+
+          if (!base64Video) {
+            await failJobWithRefund(
+              'VIDEO_GENERATION_TIMEOUT',
+              'A geração do vídeo demorou mais que o esperado e foi cancelada. Sua cota diária foi estornada.'
+            );
+            return;
+          }
+
+          job.status = 'completed';
+          job.progressMessage = 'Vídeo pronto!';
+          job.videoDataUrl = `data:video/mp4;base64,${base64Video}`;
+        } catch (err: unknown) {
+          logNonFatalError('Server.generateAdVideo.worker', err);
+          await failJobWithRefund(
+            'VIDEO_GENERATION_UNAVAILABLE',
+            'O serviço de vídeo não respondeu a tempo. Sua cota diária foi estornada.'
+          );
+        }
+      })();
+
+      return reply.status(202).send({
+        jobId,
+        status: 'processing',
+        format,
+        model: videoModel,
+        quota: quotaCheck,
+      });
+    }
+  );
+
+  app.get(
+    '/api/ads/video-status/:jobId',
+    {
+      schema: { params: adVideoStatusParamsSchema },
+      preHandler: [authGuard.authenticate.bind(authGuard)],
+    },
+    async (req, reply) => {
+      const context = extractContext(req);
+      const { jobId } = req.params as { jobId: string };
+      pruneExpiredVideoJobs();
+      const job = adVideoJobs.get(jobId);
+
+      // Isolamento estrito multi-tenant (zero IDOR)
+      if (!job || job.userId !== context.userId) {
+        return reply.status(404).send({
+          error: 'JOB_NOT_FOUND',
+          message: 'Geração de vídeo não encontrada ou expirada.',
+        });
+      }
+
+      if (job.status === 'processing') {
+        return reply.send({
+          jobId: job.jobId,
+          status: 'processing',
+          progressMessage: job.progressMessage,
+          format: job.format,
+        });
+      }
+
+      if (job.status === 'failed') {
+        adVideoJobs.delete(jobId);
+        return reply.send({
+          jobId: job.jobId,
+          status: 'failed',
+          error: job.errorCode || 'VIDEO_GENERATION_FAILED',
+          message: job.errorMessage || 'Não foi possível gerar o vídeo. Sua cota foi estornada.',
+        });
+      }
+
+      const payload = {
+        jobId: job.jobId,
+        status: 'completed' as const,
+        videoDataUrl: job.videoDataUrl,
+        mimeType: 'video/mp4',
+        format: job.format,
+        model: job.model,
+      };
+      // Libera buffer base64 da RAM após entrega ao cliente
+      adVideoJobs.delete(jobId);
+      return reply.send(payload);
+    }
+  );
 
   // ============================================================================
   // PROSPECTING API (Rate Limited & Protected against Prompt Injection)

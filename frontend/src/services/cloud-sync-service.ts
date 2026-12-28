@@ -92,7 +92,13 @@ function buildSafeCloudPayload(uid: string, env: ActiveWorkspace): WorkspaceClou
     base.anuncios = base.anuncios.map((a) => ({
       ...a,
       imageUrl:
-        typeof a?.imageUrl === 'string' && a.imageUrl.length > 40_000 ? undefined : a?.imageUrl,
+        typeof a?.imageUrl === 'string' && a.imageUrl.startsWith('data:') && a.imageUrl.length > 40_000
+          ? undefined
+          : a?.imageUrl,
+      videoUrl:
+        typeof a?.videoUrl === 'string' && a.videoUrl.startsWith('data:') && a.videoUrl.length > 40_000
+          ? undefined
+          : a?.videoUrl,
     }));
   }
 

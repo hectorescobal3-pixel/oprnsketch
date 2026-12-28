@@ -36,6 +36,28 @@ export const PLAN_DAILY_EXTRACT_QUOTA: Record<PlanTier, number> = {
   pro_lifetime: 15,
 };
 
+function resolvePositiveEnvInt(envVarName: string, fallback: number): number {
+  const raw = process.env[envVarName];
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+export const DEFAULT_ADS_IMAGE_DAILY_LIMIT = resolvePositiveEnvInt('ADS_IMAGE_DAILY_LIMIT', 10);
+export const DEFAULT_ADS_VIDEO_DAILY_LIMIT = resolvePositiveEnvInt('ADS_VIDEO_DAILY_LIMIT', 4);
+
+export const PLAN_DAILY_AD_IMAGE_QUOTA: Record<PlanTier, number> = {
+  free: 0,
+  essential_monthly: DEFAULT_ADS_IMAGE_DAILY_LIMIT,
+  pro_lifetime: DEFAULT_ADS_IMAGE_DAILY_LIMIT,
+};
+
+export const PLAN_DAILY_AD_VIDEO_QUOTA: Record<PlanTier, number> = {
+  free: 0,
+  essential_monthly: DEFAULT_ADS_VIDEO_DAILY_LIMIT,
+  pro_lifetime: DEFAULT_ADS_VIDEO_DAILY_LIMIT,
+};
+
 export interface AiQuotaSnapshot {
   uid: string;
   plan: PlanTier;
@@ -90,6 +112,8 @@ export function extractValidByokKey(rawHeader?: string | string[] | null): strin
 export class AiQuotaGuard {
   private readonly memoryUsage = new Map<string, { count: number; resetMonth: string; plan: PlanTier }>();
   private readonly memoryExtractUsage = new Map<string, { count: number; dayKey: string }>();
+  private readonly memoryAdImageUsage = new Map<string, { count: number; dayKey: string }>();
+  private readonly memoryAdVideoUsage = new Map<string, { count: number; dayKey: string }>();
   private readonly MAX_MEMORY_USAGE_KEYS = 5000;
   private readonly googleAuth = createFirestoreGoogleAuth();
 
@@ -584,6 +608,388 @@ export class AiQuotaGuard {
     }
     this.memoryExtractUsage.set(uid, { count: nextCount, dayKey });
     return { allowed: true, used: nextCount, limit, dayKey };
+  }
+
+  /**
+   * Cota diária atômica para geração de arte/imagem de anúncios com IA (renova à meia-noite).
+   * Plano Pago / Pro: 10/dia (configurável via ADS_IMAGE_DAILY_LIMIT) | Grátis: 0 | Master Owner: ilimitado.
+   */
+  public async consumeDailyAdImageQuota(
+    uid: string,
+    plan: PlanTier,
+    isOwner = false
+  ): Promise<{ allowed: boolean; used: number; limit: number; dayKey: string }> {
+    const dayKey = getCurrentDayKey();
+    if (isOwner) {
+      return { allowed: true, used: 0, limit: 999999, dayKey };
+    }
+    const baseLimit = PLAN_DAILY_AD_IMAGE_QUOTA[plan];
+    const limit = baseLimit > 0 ? resolvePositiveEnvInt('ADS_IMAGE_DAILY_LIMIT', baseLimit) : 0;
+    if (limit <= 0) {
+      return { allowed: false, used: 0, limit: 0, dayKey };
+    }
+
+    const redisKey = `ad_image_usage:${uid}:${dayKey}`;
+    const redisClient = this.redis as unknown as RedisQuotaClient;
+    const ttlSeconds = 48 * 60 * 60;
+
+    if (this.isRedisReady() && typeof redisClient.incr === 'function') {
+      try {
+        const nextCount = Number(await redisClient.incr(redisKey));
+        if (nextCount === 1 && typeof redisClient.expire === 'function') {
+          await redisClient.expire(redisKey, ttlSeconds);
+        }
+        if (nextCount > limit) {
+          if (typeof redisClient.decr === 'function') {
+            await redisClient.decr(redisKey).catch(() => {});
+          }
+          return { allowed: false, used: limit, limit, dayKey };
+        }
+        return { allowed: true, used: nextCount, limit, dayKey };
+      } catch (err: unknown) {
+        logNonFatalError('AiQuotaGuard.consumeDailyAdImageQuota.redis', err);
+      }
+    }
+
+    const projectId = getFirestoreProjectId();
+    if (projectId) {
+      const docId = `${uid}_${dayKey}`;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+          const client = await this.googleAuth.getClient();
+          const accessToken = (await client.getAccessToken())?.token;
+          if (!accessToken) break;
+
+          const getUrl = buildFirestoreDocumentUrl(projectId, `ad_image_usage/${encodeURIComponent(docId)}`);
+          const getRes = await fetchWithTimeout(
+            getUrl,
+            { headers: { Authorization: `Bearer ${accessToken}` } },
+            5000
+          );
+
+          let exists = false;
+          let updateTime: string | undefined;
+          let currentUsed = 0;
+          if (getRes.ok) {
+            exists = true;
+            const doc = (await getRes.json()) as FirestoreUsageDoc;
+            updateTime = doc?.updateTime;
+            currentUsed = Math.max(0, Number(doc?.fields?.count?.integerValue ?? 0) || 0);
+          } else if (getRes.status !== 404) {
+            break;
+          }
+
+          if (currentUsed >= limit) {
+            return { allowed: false, used: currentUsed, limit, dayKey };
+          }
+
+          const nextCount = currentUsed + 1;
+          const precond = exists
+            ? updateTime
+              ? `&currentDocument.updateTime=${encodeURIComponent(updateTime)}`
+              : '&currentDocument.exists=true'
+            : '&currentDocument.exists=false';
+          const patchUrl = buildFirestoreDocumentUrl(
+            projectId,
+            `ad_image_usage/${encodeURIComponent(docId)}`,
+            `updateMask.fieldPaths=count&updateMask.fieldPaths=dayKey&updateMask.fieldPaths=plan&updateMask.fieldPaths=updatedAt${precond}`
+          );
+          const patchRes = await fetchWithTimeout(
+            patchUrl,
+            {
+              method: 'PATCH',
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                fields: {
+                  count: { integerValue: String(nextCount) },
+                  dayKey: { stringValue: dayKey },
+                  plan: { stringValue: plan },
+                  updatedAt: { timestampValue: new Date().toISOString() },
+                },
+              }),
+            },
+            5000
+          );
+          if (patchRes.ok) {
+            this.memoryAdImageUsage.set(uid, { count: nextCount, dayKey });
+            return { allowed: true, used: nextCount, limit, dayKey };
+          }
+          if (patchRes.status !== 409 && patchRes.status !== 412 && patchRes.status !== 400) {
+            break;
+          }
+        } catch (err: unknown) {
+          logNonFatalError('AiQuotaGuard.consumeDailyAdImageQuota.firestore', err);
+          break;
+        }
+      }
+    }
+
+    const mem = this.memoryAdImageUsage.get(uid);
+    const memUsed = mem && mem.dayKey === dayKey ? Math.max(0, mem.count) : 0;
+    if (memUsed >= limit) {
+      return { allowed: false, used: memUsed, limit, dayKey };
+    }
+    const nextCount = memUsed + 1;
+    if (this.memoryAdImageUsage.size >= this.MAX_MEMORY_USAGE_KEYS && !this.memoryAdImageUsage.has(uid)) {
+      const oldest = this.memoryAdImageUsage.keys().next().value;
+      if (oldest !== undefined) this.memoryAdImageUsage.delete(oldest);
+    }
+    this.memoryAdImageUsage.set(uid, { count: nextCount, dayKey });
+    return { allowed: true, used: nextCount, limit, dayKey };
+  }
+
+  public async refundDailyAdImageQuota(uid: string, isOwner = false): Promise<void> {
+    if (!uid || isOwner) return;
+    const dayKey = getCurrentDayKey();
+    const redisKey = `ad_image_usage:${uid}:${dayKey}`;
+    const redisClient = this.redis as unknown as RedisQuotaClient;
+
+    if (this.isRedisReady() && typeof redisClient.decr === 'function') {
+      try {
+        const decremented = Number(await redisClient.decr(redisKey));
+        if (decremented < 0 && typeof redisClient.set === 'function') {
+          await redisClient.set(redisKey, '0', 'EX', 48 * 60 * 60);
+        }
+        return;
+      } catch (err: unknown) {
+        logNonFatalError('AiQuotaGuard.refundDailyAdImageQuota.redis', err);
+      }
+    }
+
+    const mem = this.memoryAdImageUsage.get(uid);
+    if (mem && mem.dayKey === dayKey) {
+      const nextCount = Math.max(0, mem.count - 1);
+      this.memoryAdImageUsage.set(uid, { count: nextCount, dayKey });
+      const projectId = getFirestoreProjectId();
+      if (projectId) {
+        try {
+          const client = await this.googleAuth.getClient();
+          const accessToken = (await client.getAccessToken())?.token;
+          if (accessToken) {
+            const docId = `${uid}_${dayKey}`;
+            const patchUrl = buildFirestoreDocumentUrl(
+              projectId,
+              `ad_image_usage/${encodeURIComponent(docId)}`,
+              'updateMask.fieldPaths=count&updateMask.fieldPaths=dayKey&updateMask.fieldPaths=updatedAt'
+            );
+            await fetchWithTimeout(
+              patchUrl,
+              {
+                method: 'PATCH',
+                headers: {
+                  Authorization: `Bearer ${accessToken}`,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                  fields: {
+                    count: { integerValue: String(nextCount) },
+                    dayKey: { stringValue: dayKey },
+                    updatedAt: { timestampValue: new Date().toISOString() },
+                  },
+                }),
+              },
+              5000
+            );
+          }
+        } catch (err: unknown) {
+          logNonFatalError('AiQuotaGuard.refundDailyAdImageQuota.firestore', err);
+        }
+      }
+    }
+  }
+
+  /**
+   * Cota diária atômica para geração de vídeo de anúncios com IA (renova à meia-noite).
+   * Plano Pago / Pro: 4/dia (configurável via ADS_VIDEO_DAILY_LIMIT) | Grátis: 0 | Master Owner: ilimitado.
+   */
+  public async consumeDailyAdVideoQuota(
+    uid: string,
+    plan: PlanTier,
+    isOwner = false
+  ): Promise<{ allowed: boolean; used: number; limit: number; dayKey: string }> {
+    const dayKey = getCurrentDayKey();
+    if (isOwner) {
+      return { allowed: true, used: 0, limit: 999999, dayKey };
+    }
+    const baseLimit = PLAN_DAILY_AD_VIDEO_QUOTA[plan];
+    const limit = baseLimit > 0 ? resolvePositiveEnvInt('ADS_VIDEO_DAILY_LIMIT', baseLimit) : 0;
+    if (limit <= 0) {
+      return { allowed: false, used: 0, limit: 0, dayKey };
+    }
+
+    const redisKey = `ad_video_usage:${uid}:${dayKey}`;
+    const redisClient = this.redis as unknown as RedisQuotaClient;
+    const ttlSeconds = 48 * 60 * 60;
+
+    if (this.isRedisReady() && typeof redisClient.incr === 'function') {
+      try {
+        const nextCount = Number(await redisClient.incr(redisKey));
+        if (nextCount === 1 && typeof redisClient.expire === 'function') {
+          await redisClient.expire(redisKey, ttlSeconds);
+        }
+        if (nextCount > limit) {
+          if (typeof redisClient.decr === 'function') {
+            await redisClient.decr(redisKey).catch(() => {});
+          }
+          return { allowed: false, used: limit, limit, dayKey };
+        }
+        return { allowed: true, used: nextCount, limit, dayKey };
+      } catch (err: unknown) {
+        logNonFatalError('AiQuotaGuard.consumeDailyAdVideoQuota.redis', err);
+      }
+    }
+
+    const projectId = getFirestoreProjectId();
+    if (projectId) {
+      const docId = `${uid}_${dayKey}`;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+          const client = await this.googleAuth.getClient();
+          const accessToken = (await client.getAccessToken())?.token;
+          if (!accessToken) break;
+
+          const getUrl = buildFirestoreDocumentUrl(projectId, `ad_video_usage/${encodeURIComponent(docId)}`);
+          const getRes = await fetchWithTimeout(
+            getUrl,
+            { headers: { Authorization: `Bearer ${accessToken}` } },
+            5000
+          );
+
+          let exists = false;
+          let updateTime: string | undefined;
+          let currentUsed = 0;
+          if (getRes.ok) {
+            exists = true;
+            const doc = (await getRes.json()) as FirestoreUsageDoc;
+            updateTime = doc?.updateTime;
+            currentUsed = Math.max(0, Number(doc?.fields?.count?.integerValue ?? 0) || 0);
+          } else if (getRes.status !== 404) {
+            break;
+          }
+
+          if (currentUsed >= limit) {
+            return { allowed: false, used: currentUsed, limit, dayKey };
+          }
+
+          const nextCount = currentUsed + 1;
+          const precond = exists
+            ? updateTime
+              ? `&currentDocument.updateTime=${encodeURIComponent(updateTime)}`
+              : '&currentDocument.exists=true'
+            : '&currentDocument.exists=false';
+          const patchUrl = buildFirestoreDocumentUrl(
+            projectId,
+            `ad_video_usage/${encodeURIComponent(docId)}`,
+            `updateMask.fieldPaths=count&updateMask.fieldPaths=dayKey&updateMask.fieldPaths=plan&updateMask.fieldPaths=updatedAt${precond}`
+          );
+          const patchRes = await fetchWithTimeout(
+            patchUrl,
+            {
+              method: 'PATCH',
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                fields: {
+                  count: { integerValue: String(nextCount) },
+                  dayKey: { stringValue: dayKey },
+                  plan: { stringValue: plan },
+                  updatedAt: { timestampValue: new Date().toISOString() },
+                },
+              }),
+            },
+            5000
+          );
+          if (patchRes.ok) {
+            this.memoryAdVideoUsage.set(uid, { count: nextCount, dayKey });
+            return { allowed: true, used: nextCount, limit, dayKey };
+          }
+          if (patchRes.status !== 409 && patchRes.status !== 412 && patchRes.status !== 400) {
+            break;
+          }
+        } catch (err: unknown) {
+          logNonFatalError('AiQuotaGuard.consumeDailyAdVideoQuota.firestore', err);
+          break;
+        }
+      }
+    }
+
+    const mem = this.memoryAdVideoUsage.get(uid);
+    const memUsed = mem && mem.dayKey === dayKey ? Math.max(0, mem.count) : 0;
+    if (memUsed >= limit) {
+      return { allowed: false, used: memUsed, limit, dayKey };
+    }
+    const nextCount = memUsed + 1;
+    if (this.memoryAdVideoUsage.size >= this.MAX_MEMORY_USAGE_KEYS && !this.memoryAdVideoUsage.has(uid)) {
+      const oldest = this.memoryAdVideoUsage.keys().next().value;
+      if (oldest !== undefined) this.memoryAdVideoUsage.delete(oldest);
+    }
+    this.memoryAdVideoUsage.set(uid, { count: nextCount, dayKey });
+    return { allowed: true, used: nextCount, limit, dayKey };
+  }
+
+  public async refundDailyAdVideoQuota(uid: string, isOwner = false): Promise<void> {
+    if (!uid || isOwner) return;
+    const dayKey = getCurrentDayKey();
+    const redisKey = `ad_video_usage:${uid}:${dayKey}`;
+    const redisClient = this.redis as unknown as RedisQuotaClient;
+
+    if (this.isRedisReady() && typeof redisClient.decr === 'function') {
+      try {
+        const decremented = Number(await redisClient.decr(redisKey));
+        if (decremented < 0 && typeof redisClient.set === 'function') {
+          await redisClient.set(redisKey, '0', 'EX', 48 * 60 * 60);
+        }
+        return;
+      } catch (err: unknown) {
+        logNonFatalError('AiQuotaGuard.refundDailyAdVideoQuota.redis', err);
+      }
+    }
+
+    const mem = this.memoryAdVideoUsage.get(uid);
+    if (mem && mem.dayKey === dayKey) {
+      const nextCount = Math.max(0, mem.count - 1);
+      this.memoryAdVideoUsage.set(uid, { count: nextCount, dayKey });
+      const projectId = getFirestoreProjectId();
+      if (projectId) {
+        try {
+          const client = await this.googleAuth.getClient();
+          const accessToken = (await client.getAccessToken())?.token;
+          if (accessToken) {
+            const docId = `${uid}_${dayKey}`;
+            const patchUrl = buildFirestoreDocumentUrl(
+              projectId,
+              `ad_video_usage/${encodeURIComponent(docId)}`,
+              'updateMask.fieldPaths=count&updateMask.fieldPaths=dayKey&updateMask.fieldPaths=updatedAt'
+            );
+            await fetchWithTimeout(
+              patchUrl,
+              {
+                method: 'PATCH',
+                headers: {
+                  Authorization: `Bearer ${accessToken}`,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                  fields: {
+                    count: { integerValue: String(nextCount) },
+                    dayKey: { stringValue: dayKey },
+                    updatedAt: { timestampValue: new Date().toISOString() },
+                  },
+                }),
+              },
+              5000
+            );
+          }
+        } catch (err: unknown) {
+          logNonFatalError('AiQuotaGuard.refundDailyAdVideoQuota.firestore', err);
+        }
+      }
+    }
   }
 
   /**

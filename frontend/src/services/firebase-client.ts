@@ -13,6 +13,7 @@ import {
   updateProfile,
 } from 'firebase/auth';
 import { Firestore, getFirestore } from 'firebase/firestore';
+import { FirebaseStorage, getDownloadURL, getStorage, ref, uploadBytes } from 'firebase/storage';
 import { logClientWarning } from '../utils/safe-log';
 
 export interface FirebaseSessionUser {
@@ -40,6 +41,7 @@ export function getFirebaseWebConfig() {
 let cachedApp: FirebaseApp | null = null;
 let cachedAuth: Auth | null = null;
 let cachedDb: Firestore | null = null;
+let cachedStorage: FirebaseStorage | null = null;
 let lastIdToken: string | null = null;
 
 export function getFirebaseApp(): FirebaseApp | null {
@@ -75,6 +77,102 @@ export function getFirebaseFirestoreDb(): Firestore | null {
   if (!app) return null;
   cachedDb = getFirestore(app);
   return cachedDb;
+}
+
+export function getFirebaseStorageClient(): FirebaseStorage | null {
+  if (cachedStorage) return cachedStorage;
+  const app = getFirebaseApp();
+  if (!app) return null;
+  cachedStorage = getStorage(app);
+  return cachedStorage;
+}
+
+export async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
+  const res = await fetch(dataUrl);
+  return await res.blob();
+}
+
+export async function uploadAdImageToStorage(
+  blob: Blob,
+  adIdHint?: string
+): Promise<string | null> {
+  try {
+    const auth = getFirebaseAuthClient();
+    const storage = getFirebaseStorageClient();
+    if (!auth || !storage) return null;
+    try {
+      await auth.authStateReady();
+    } catch {
+      // fallback para currentUser já presente
+    }
+    const uid = auth.currentUser?.uid;
+    if (!uid) return null;
+
+    const mime = (blob.type || 'image/jpeg').toLowerCase();
+    if (!/^image\/(jpeg|png|webp|gif)$/.test(mime)) {
+      throw new Error('Formato de imagem inválido para armazenamento.');
+    }
+    if (blob.size > 5 * 1024 * 1024) {
+      throw new Error('Imagem excede o limite máximo de 5 MB.');
+    }
+
+    const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
+    const safePrefix = String(adIdHint || 'ad')
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, 24) || 'ad';
+    const fileName = `${safePrefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.${ext}`;
+    const storageRef = ref(storage, `users/${uid}/ads/${fileName}`);
+
+    await uploadBytes(storageRef, blob, {
+      contentType: mime,
+      cacheControl: 'public, max-age=31536000',
+    });
+    return await getDownloadURL(storageRef);
+  } catch (err: unknown) {
+    logClientWarning('FirebaseStorage.uploadAdImage', err);
+    return null;
+  }
+}
+
+export async function uploadAdVideoToStorage(
+  blob: Blob,
+  adIdHint?: string
+): Promise<string | null> {
+  try {
+    const auth = getFirebaseAuthClient();
+    const storage = getFirebaseStorageClient();
+    if (!auth || !storage) return null;
+    try {
+      await auth.authStateReady();
+    } catch {
+      // fallback para currentUser já presente
+    }
+    const uid = auth.currentUser?.uid;
+    if (!uid) return null;
+
+    const mime = (blob.type || 'video/mp4').toLowerCase();
+    if (mime !== 'video/mp4') {
+      throw new Error('Formato de vídeo inválido. Apenas MP4 é permitido.');
+    }
+    if (blob.size > 25 * 1024 * 1024) {
+      throw new Error('Vídeo excede o limite máximo de 25 MB.');
+    }
+
+    const safePrefix = String(adIdHint || 'vid')
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, 24) || 'vid';
+    const fileName = `${safePrefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.mp4`;
+    const storageRef = ref(storage, `users/${uid}/ads/${fileName}`);
+
+    await uploadBytes(storageRef, blob, {
+      contentType: 'video/mp4',
+      cacheControl: 'public, max-age=31536000',
+    });
+    return await getDownloadURL(storageRef);
+  } catch (err: unknown) {
+    logClientWarning('FirebaseStorage.uploadAdVideo', err);
+    return null;
+  }
 }
 
 export async function getCurrentFirebaseIdToken(forceRefresh = false): Promise<string | null> {

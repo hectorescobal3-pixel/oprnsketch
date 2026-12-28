@@ -67,10 +67,17 @@ export interface ClientRecord {
   origin?: 'MANUAL' | 'DOCUMENTO_IA' | 'PROSPECCAO_B2B';
 }
 
+export interface AdScriptScenes {
+  hook: string;
+  development: string;
+  cta: string;
+}
+
 export interface AdItem {
   id: string;
   title: string;
   format: '9:16' | '1:1' | '16:9';
+  objective?: 'organic' | 'paid';
   version?: string;
   status?: 'APROVADO' | 'RASCUNHO' | 'REVISAO';
   impressions?: number;
@@ -78,7 +85,10 @@ export interface AdItem {
   lastUpdated: string;
   aspectRatioLabel: string;
   caption?: string;
+  scriptScenes?: AdScriptScenes;
+  visualDirection?: string;
   imageUrl?: string;
+  videoUrl?: string;
 }
 
 export interface DistributionItem {
