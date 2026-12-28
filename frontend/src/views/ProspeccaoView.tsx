@@ -654,17 +654,22 @@ export const ProspeccaoView: React.FC = () => {
       useProfileSubniche ? userSpecialty : undefined
     );
     const cityClean = cityOrSearchInput.trim();
-    const ufLabel = selectedState !== 'TODOS' ? selectedState : 'Brasil';
-    const locationPart = cityClean ? `${cityClean} ${ufLabel}` : ufLabel;
-    const cleanMapsQuery = `${cleanTerm} ${locationPart}`.trim();
-    const cleanGoogleQuery = `${cleanTerm} em ${locationPart}`.trim();
+    const stateEntry = STATES_LIST.find((s) => s.uf === selectedState);
+    const fullStateName = selectedState !== 'TODOS' ? (stateEntry?.name || selectedState) : '';
+    const unifiedQuery = fullStateName
+      ? cityClean
+        ? `${cleanTerm} em ${cityClean}, ${fullStateName}`
+        : `${cleanTerm} em ${fullStateName}`
+      : cityClean
+      ? `${cleanTerm} em ${cityClean}, Brasil`
+      : `${cleanTerm} no Brasil`;
 
     return {
       googleMapsExploreUrl: toSafeExternalHttpUrl(
-        `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(cleanMapsQuery)}`
+        `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(unifiedQuery)}`
       ),
       googleListSearchUrl: toSafeExternalHttpUrl(
-        `https://www.google.com/search?q=${encodeURIComponent(cleanGoogleQuery)}`
+        `https://www.google.com/search?q=${encodeURIComponent(unifiedQuery)}`
       ),
     };
   })();
