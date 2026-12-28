@@ -56,6 +56,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
   const [composedArtVariants, setComposedArtVariants] = useState<ComposedAdArtResult | null>(null);
   const [artOverlayMode, setArtOverlayMode] = useState<'with_text' | 'bg_only'>('with_text');
   const [copiedPromptKind, setCopiedPromptKind] = useState<'image' | 'video' | null>(null);
+  const [showFullPrompts, setShowFullPrompts] = useState(false);
   const [formVideoPreview, setFormVideoPreview] = useState<string | null>(null);
   const [isCompressingImage, setIsCompressingImage] = useState(false);
   const [profileTick, setProfileTick] = useState(0);
@@ -158,6 +159,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
     setComposedArtVariants(null);
     setArtOverlayMode('with_text');
     setCopiedPromptKind(null);
+    setShowFullPrompts(false);
     setEphemeralVideoPreview(null);
     setIsCompressingImage(false);
   };
@@ -167,6 +169,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
     setComposedArtVariants(null);
     setArtOverlayMode('with_text');
     setCopiedPromptKind(null);
+    setShowFullPrompts(false);
     setEphemeralVideoPreview(null);
     setMediaStudioStage('choose');
     setMediaStudioAd(null);
@@ -1090,7 +1093,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
               backgroundColor: '#1C1E22',
               border: '1px solid #3D5A73',
               borderRadius: '16px',
-              maxWidth: '900px',
+              maxWidth: '660px',
               boxShadow: '0 8px 32px rgba(0,0,0,0.65)',
             }}
           >
@@ -1139,11 +1142,11 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
               </div>
             </div>
 
-            {/* Miolo rolável em 2 colunas no desktop e 1 no mobile */}
+            {/* Miolo rolável em coluna única centralizada */}
             <div className="ads-studio-scroll-body" style={{ padding: '20px 24px' }}>
               {mediaStudioStage === 'choose' ? (
-                <div className="ads-studio-columns">
-                  {/* COLUNA ESQUERDA (ESTADO 1): Dados do anúncio salvo */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                  {/* Bloco compacto: IDEIA SALVA */}
                   <div
                     style={{
                       backgroundColor: '#121417',
@@ -1187,202 +1190,178 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
                     )}
                   </div>
 
-                  {/* COLUNA DIREITA (ESTADO 1): Dica + Prompts Prontos + Escolher foto */}
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                    <p
-                      style={{
-                        margin: 0,
-                        padding: '10px 12px',
-                        backgroundColor: 'rgba(37, 99, 235, 0.1)',
-                        border: '1px solid rgba(96, 165, 250, 0.28)',
-                        borderRadius: '8px',
-                        fontSize: '12.5px',
-                        lineHeight: 1.5,
-                        color: '#CBD5E1',
-                      }}
-                    >
-                      Gere a imagem ou vídeo em sua IA favorita usando os prompts abaixo. Se quiser, suba a imagem aqui para aplicar o texto automaticamente.
-                    </p>
+                  {(() => {
+                    const readyImgPrompt = buildReadyImagePrompt({
+                      title: mediaStudioAd.title,
+                      caption: mediaStudioAd.caption,
+                      cta: mediaStudioAd.scriptScenes?.cta,
+                      format: mediaStudioAd.format,
+                      specialty: currentProfession,
+                    });
+                    const readyVidPrompt = buildReadyVideoPrompt({
+                      title: mediaStudioAd.title,
+                      caption: mediaStudioAd.caption,
+                      cta: mediaStudioAd.scriptScenes?.cta,
+                      format: mediaStudioAd.format,
+                      specialty: currentProfession,
+                    });
 
-                    {(() => {
-                      const readyImgPrompt = buildReadyImagePrompt({
-                        title: mediaStudioAd.title,
-                        caption: mediaStudioAd.caption,
-                        cta: mediaStudioAd.scriptScenes?.cta,
-                        format: mediaStudioAd.format,
-                        specialty: currentProfession,
-                      });
-                      const readyVidPrompt = buildReadyVideoPrompt({
-                        title: mediaStudioAd.title,
-                        caption: mediaStudioAd.caption,
-                        cta: mediaStudioAd.scriptScenes?.cta,
-                        format: mediaStudioAd.format,
-                        specialty: currentProfession,
-                      });
+                    return (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                        {/* Legenda discreta de uma linha */}
+                        <p style={{ margin: 0, fontSize: '12.5px', color: '#9AA6B2' }}>
+                          Copie um prompt para gerar fora ou suba uma foto para montar a arte.
+                        </p>
 
-                      return (
-                        <>
-                          {/* Caixa 1: Prompt pronto para Imagem */}
-                          <div
+                        {/* Faixa limpa de botões lado a lado */}
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px' }}>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyReadyPrompt('image', readyImgPrompt)}
                             style={{
-                              backgroundColor: '#121417',
-                              border: '1px solid #272C34',
-                              borderRadius: '10px',
-                              padding: '12px',
+                              flex: '1 1 175px',
                               display: 'flex',
-                              flexDirection: 'column',
-                              gap: '8px',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: '7px',
+                              padding: '11px 12px',
+                              borderRadius: '8px',
+                              border: copiedPromptKind === 'image' ? '1px solid #10B981' : '1px solid #334155',
+                              backgroundColor: copiedPromptKind === 'image' ? 'rgba(16, 185, 129, 0.16)' : '#121417',
+                              color: copiedPromptKind === 'image' ? '#A7F3D0' : '#E2E8F0',
+                              fontSize: '13px',
+                              fontWeight: 600,
+                              cursor: 'pointer',
                             }}
                           >
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                              <span style={{ fontSize: '12.5px', fontWeight: 700, color: '#93C5FD' }}>
-                                🖼️ Prompt pronto para Imagem
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => void handleCopyReadyPrompt('image', readyImgPrompt)}
-                                style={{
-                                  padding: '6px 12px',
-                                  borderRadius: '6px',
-                                  border: copiedPromptKind === 'image' ? '1px solid #10B981' : '1px solid #3B82F6',
-                                  backgroundColor: copiedPromptKind === 'image' ? 'rgba(16, 185, 129, 0.16)' : 'rgba(37, 99, 235, 0.18)',
-                                  color: copiedPromptKind === 'image' ? '#A7F3D0' : '#DBEAFE',
-                                  fontSize: '12px',
-                                  fontWeight: 600,
-                                  cursor: 'pointer',
-                                }}
-                              >
-                                {copiedPromptKind === 'image' ? '✓ Copiado!' : '📋 Copiar prompt de imagem'}
-                              </button>
-                            </div>
-                            <div
-                              style={{
-                                fontSize: '12.5px',
-                                lineHeight: 1.5,
-                                color: '#CBD5E1',
-                                backgroundColor: '#0D0F12',
-                                border: '1px solid #1F242B',
-                                borderRadius: '7px',
-                                padding: '10px',
-                                userSelect: 'all',
-                              }}
-                            >
-                              {readyImgPrompt}
-                            </div>
-                          </div>
+                            <span>{copiedPromptKind === 'image' ? '✓' : '🖼️'}</span>
+                            <span>{copiedPromptKind === 'image' ? 'Prompt copiado!' : 'Copiar prompt de imagem'}</span>
+                          </button>
 
-                          {/* Caixa 2: Prompt pronto para Vídeo */}
-                          <div
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyReadyPrompt('video', readyVidPrompt)}
                             style={{
-                              backgroundColor: '#121417',
-                              border: '1px solid #272C34',
-                              borderRadius: '10px',
-                              padding: '12px',
+                              flex: '1 1 175px',
                               display: 'flex',
-                              flexDirection: 'column',
-                              gap: '8px',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: '7px',
+                              padding: '11px 12px',
+                              borderRadius: '8px',
+                              border: copiedPromptKind === 'video' ? '1px solid #10B981' : '1px solid #334155',
+                              backgroundColor: copiedPromptKind === 'video' ? 'rgba(16, 185, 129, 0.16)' : '#121417',
+                              color: copiedPromptKind === 'video' ? '#A7F3D0' : '#E2E8F0',
+                              fontSize: '13px',
+                              fontWeight: 600,
+                              cursor: 'pointer',
                             }}
                           >
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                              <span style={{ fontSize: '12.5px', fontWeight: 700, color: '#6EE7B7' }}>
-                                🎬 Prompt pronto para Vídeo
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => void handleCopyReadyPrompt('video', readyVidPrompt)}
+                            <span>{copiedPromptKind === 'video' ? '✓' : '🎬'}</span>
+                            <span>{copiedPromptKind === 'video' ? 'Prompt copiado!' : 'Copiar prompt de vídeo'}</span>
+                          </button>
+
+                          <label
+                            style={{
+                              flex: '1 1 150px',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: '7px',
+                              padding: '11px 14px',
+                              backgroundColor: '#2563EB',
+                              border: '1px solid #60A5FA',
+                              borderRadius: '8px',
+                              color: '#FFFFFF',
+                              fontSize: '13.5px',
+                              fontWeight: 600,
+                              cursor: isCompressingImage ? 'wait' : 'pointer',
+                              opacity: isCompressingImage ? 0.75 : 1,
+                            }}
+                          >
+                            <span>📷</span>
+                            <span>{isCompressingImage ? 'Montando...' : 'Escolher foto'}</span>
+                            <input
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp"
+                              style={{ display: 'none' }}
+                              disabled={isCompressingImage}
+                              onChange={handleImageUpload}
+                            />
+                          </label>
+                        </div>
+
+                        {/* Accordion discreto recolhido por padrão */}
+                        <div style={{ marginTop: '2px' }}>
+                          <button
+                            type="button"
+                            onClick={() => setShowFullPrompts((prev) => !prev)}
+                            style={{
+                              background: 'none',
+                              border: 'none',
+                              padding: '4px 0',
+                              color: '#93C5FD',
+                              fontSize: '12.5px',
+                              fontWeight: 500,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {showFullPrompts ? '▾ Ocultar prompts completos' : '▸ Ver prompts completos'}
+                          </button>
+
+                          {showFullPrompts && (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '8px' }}>
+                              <div
                                 style={{
-                                  padding: '6px 12px',
-                                  borderRadius: '6px',
-                                  border: copiedPromptKind === 'video' ? '1px solid #10B981' : '1px solid #10B981',
-                                  backgroundColor: copiedPromptKind === 'video' ? 'rgba(16, 185, 129, 0.28)' : 'rgba(5, 150, 105, 0.16)',
-                                  color: '#A7F3D0',
-                                  fontSize: '12px',
-                                  fontWeight: 600,
-                                  cursor: 'pointer',
+                                  backgroundColor: '#121417',
+                                  border: '1px solid #272C34',
+                                  borderRadius: '8px',
+                                  padding: '10px 12px',
                                 }}
                               >
-                                {copiedPromptKind === 'video' ? '✓ Copiado!' : '📋 Copiar prompt de vídeo'}
-                              </button>
+                                <div style={{ fontSize: '11.5px', fontWeight: 700, color: '#93C5FD', marginBottom: '5px' }}>
+                                  Prompt de Imagem
+                                </div>
+                                <div style={{ fontSize: '12.5px', lineHeight: 1.5, color: '#CBD5E1', userSelect: 'all' }}>
+                                  {readyImgPrompt}
+                                </div>
+                              </div>
+                              <div
+                                style={{
+                                  backgroundColor: '#121417',
+                                  border: '1px solid #272C34',
+                                  borderRadius: '8px',
+                                  padding: '10px 12px',
+                                }}
+                              >
+                                <div style={{ fontSize: '11.5px', fontWeight: 700, color: '#6EE7B7', marginBottom: '5px' }}>
+                                  Prompt de Vídeo
+                                </div>
+                                <div style={{ fontSize: '12.5px', lineHeight: 1.5, color: '#CBD5E1', userSelect: 'all' }}>
+                                  {readyVidPrompt}
+                                </div>
+                              </div>
                             </div>
-                            <div
-                              style={{
-                                fontSize: '12.5px',
-                                lineHeight: 1.5,
-                                color: '#CBD5E1',
-                                backgroundColor: '#0D0F12',
-                                border: '1px solid #1F242B',
-                                borderRadius: '7px',
-                                padding: '10px',
-                                userSelect: 'all',
-                              }}
-                            >
-                              {readyVidPrompt}
-                            </div>
-                          </div>
-                        </>
-                      );
-                    })()}
-
-                    {/* Botão Escolher foto conectado ao compositor HTML5 Canvas */}
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                      <label style={{ ...simpleLabelStyle, marginBottom: 0 }}>
-                        Montar arte final com sua foto
-                      </label>
-                      <label
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          gap: '8px',
-                          padding: '13px 14px',
-                          backgroundColor: '#2563EB',
-                          border: '1px solid #60A5FA',
-                          borderRadius: '8px',
-                          color: '#FFFFFF',
-                          fontSize: '14px',
-                          fontWeight: 600,
-                          cursor: isCompressingImage ? 'wait' : 'pointer',
-                          opacity: isCompressingImage ? 0.75 : 1,
-                        }}
-                      >
-                        <span>📷</span>
-                        <span>
-                          {isCompressingImage
-                            ? 'Montando arte...'
-                            : formImagePreview
-                            ? 'Escolher outra foto'
-                            : 'Escolher foto'}
-                        </span>
-                        <input
-                          type="file"
-                          accept="image/jpeg,image/png,image/webp"
-                          style={{ display: 'none' }}
-                          disabled={isCompressingImage}
-                          onChange={handleImageUpload}
-                        />
-                      </label>
-                    </div>
-
-                    <p style={{ margin: '2px 0 0 0', fontSize: '12px', lineHeight: 1.45, color: '#9AA6B2' }}>
-                      Baixe logo após montar — a imagem não fica salva na nuvem.
-                    </p>
-                  </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               ) : (
-                /* ESTADO 2 — RESULTADO PRONTO (Mídia em destaque + texto do anúncio ao lado) */
-                <div className="ads-studio-columns">
-                  {/* COLUNA ESQUERDA (ESTADO 2): Imagem ou Player de Vídeo em destaque */}
+                /* ESTADO 2 — RESULTADO PRONTO EM COLUNA ÚNICA */
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                   <div
                     style={{
                       backgroundColor: '#0B0D10',
                       border: '1px solid #2C4257',
                       borderRadius: '12px',
-                      padding: '12px',
+                      padding: '14px',
                       display: 'flex',
                       flexDirection: 'column',
                       alignItems: 'center',
                       justifyContent: 'center',
-                      gap: '10px',
+                      gap: '12px',
                     }}
                   >
                     {resultMediaType === 'image' && composedArtVariants && (
