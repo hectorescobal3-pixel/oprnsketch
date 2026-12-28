@@ -52,14 +52,14 @@ export const ChatView: React.FC<ChatViewProps> = ({ context }) => {
   const [isSending, setIsSending] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isMobile, setIsMobile] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth <= 768 : false
+    typeof window !== 'undefined' ? window.innerWidth <= 960 : false
   );
   const [mobileShowList, setMobileShowList] = useState<boolean>(false);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    const onResize = () => setIsMobile(window.innerWidth <= 768);
+    const onResize = () => setIsMobile(window.innerWidth <= 960);
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
@@ -236,28 +236,55 @@ export const ChatView: React.FC<ChatViewProps> = ({ context }) => {
     <div
       style={{
         width: isMobile ? '100%' : '300px',
-        minWidth: isMobile ? '100%' : '280px',
+        minWidth: isMobile ? 0 : '280px',
         maxWidth: isMobile ? '100%' : '320px',
         height: '100%',
+        minHeight: 0,
+        flexShrink: isMobile ? 1 : 0,
         backgroundColor: '#121417',
         borderRight: isMobile ? 'none' : '1px solid #1E232B',
         display: 'flex',
         flexDirection: 'column',
+        overflow: 'hidden',
       }}
     >
       <div
         style={{
-          padding: '16px',
+          padding: '14px 16px',
           borderBottom: '1px solid #1E232B',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
           gap: '10px',
+          flexShrink: 0,
+          flexWrap: 'wrap',
         }}
       >
-        <div>
-          <div style={{ fontSize: '15px', fontWeight: 700, color: '#F8FAFC' }}>Conversas</div>
-          <div style={{ fontSize: '11px', color: '#94A3B8', marginTop: '2px' }}>{envLabel}</div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+          {isMobile && (
+            <button
+              type="button"
+              onClick={() => setMobileShowList(false)}
+              style={{
+                padding: '6px 10px',
+                minHeight: '36px',
+                borderRadius: '8px',
+                backgroundColor: '#1C1E22',
+                border: '1px solid #2C333D',
+                color: '#E2E8F0',
+                fontSize: '12px',
+                fontWeight: 600,
+                cursor: 'pointer',
+                flexShrink: 0,
+              }}
+            >
+              ← Voltar
+            </button>
+          )}
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: '15px', fontWeight: 700, color: '#F8FAFC' }}>Conversas</div>
+            <div style={{ fontSize: '11px', color: '#94A3B8', marginTop: '2px' }}>{envLabel}</div>
+          </div>
         </div>
         <button
           type="button"
@@ -265,6 +292,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ context }) => {
           disabled={isSending}
           style={{
             padding: '8px 12px',
+            minHeight: '38px',
             borderRadius: '8px',
             backgroundColor: '#2C4863',
             color: '#FFFFFF',
@@ -274,13 +302,24 @@ export const ChatView: React.FC<ChatViewProps> = ({ context }) => {
             cursor: isSending ? 'not-allowed' : 'pointer',
             opacity: isSending ? 0.6 : 1,
             whiteSpace: 'nowrap',
+            flexShrink: 0,
           }}
         >
           + Nova conversa
         </button>
       </div>
 
-      <div style={{ flex: 1, overflowY: 'auto', padding: '10px' }}>
+      <div
+        style={{
+          flex: 1,
+          minHeight: 0,
+          overflowY: 'auto',
+          overflowX: 'hidden',
+          padding: '12px 10px 20px',
+          scrollPaddingTop: '12px',
+          WebkitOverflowScrolling: 'touch',
+        }}
+      >
         {isLoadingThreads ? (
           <div style={{ padding: '20px 12px', color: '#94A3B8', fontSize: '13px', textAlign: 'center' }}>
             Carregando conversas...
@@ -369,22 +408,25 @@ export const ChatView: React.FC<ChatViewProps> = ({ context }) => {
       style={{
         flex: 1,
         height: '100%',
+        minHeight: 0,
         display: 'flex',
         flexDirection: 'column',
         backgroundColor: '#0F1115',
         minWidth: 0,
+        overflow: 'hidden',
       }}
     >
       {/* Header */}
       <div
         style={{
-          padding: '14px 20px',
+          padding: isMobile ? '12px 14px' : '14px 20px',
           borderBottom: '1px solid #1E232B',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          gap: '12px',
+          gap: '10px',
           backgroundColor: '#121417',
+          flexShrink: 0,
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
@@ -452,11 +494,15 @@ export const ChatView: React.FC<ChatViewProps> = ({ context }) => {
       <div
         style={{
           flex: 1,
+          minHeight: 0,
           overflowY: 'auto',
+          overflowX: 'hidden',
           padding: isMobile ? '16px 14px' : '24px 28px',
+          scrollPaddingTop: '16px',
           display: 'flex',
           flexDirection: 'column',
           gap: '16px',
+          WebkitOverflowScrolling: 'touch',
         }}
       >
         {isLoadingMessages ? (
@@ -585,6 +631,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ context }) => {
           padding: isMobile ? '12px 14px' : '14px 24px 18px',
           borderTop: '1px solid #1E232B',
           backgroundColor: '#121417',
+          flexShrink: 0,
         }}
       >
         <div
@@ -653,9 +700,11 @@ export const ChatView: React.FC<ChatViewProps> = ({ context }) => {
     <div
       style={{
         display: 'flex',
+        flex: 1,
         width: '100%',
-        height: 'calc(100vh - 64px)',
-        minHeight: '520px',
+        height: '100%',
+        minHeight: 0,
+        minWidth: 0,
         backgroundColor: '#0F1115',
         overflow: 'hidden',
       }}

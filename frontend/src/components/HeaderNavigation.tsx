@@ -68,6 +68,9 @@ export const HeaderNavigation: React.FC<HeaderNavigationProps> = ({
       className="header-nav-bar"
       style={{
         height: '60px',
+        minHeight: '60px',
+        width: '100%',
+        flexShrink: 0,
         backgroundColor: '#121417',
         borderBottom: '1px solid #1C1E22',
         borderLeft: isCorporate ? '4px solid #3D5A73' : '4px solid #64748B',

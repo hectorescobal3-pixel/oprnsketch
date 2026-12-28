@@ -73,9 +73,23 @@ const CATEGORY_KEYWORDS: Record<AgencyCategory, string[]> = {
   ],
   strategy: [
     'modelo de negocio', 'modelos de negocio',
-    'estrategia', 'estrategico', 'plano', 'planejamento', 'expansao', 'escala', 'escalar',
+    'estrategia de vendas', 'estrategia comercial',
+    'plano de acao', 'plano estrategico', 'plano comercial',
+    'estrategia', 'estrategico', 'planejamento', 'expansao', 'escala', 'escalar',
     'lancamento', 'roadmap', 'diagnostico', 'swot', 'competitivo', 'diferencial', 'visao',
+    'metodo ids',
   ],
+};
+
+const EXCLUDED_PLAYBOOK_PATTERN =
+  /baidu|bilibili|china|douyin|kuaishou|wechat|weibo|xiaohongshu|zhihu/i;
+
+const PREFERRED_DEFAULT_AGENT_BY_CATEGORY: Record<AgencyCategory, string> = {
+  sales: 'sales/sales-coach',
+  marketing: 'marketing/marketing-growth-hacker',
+  'paid-media': 'paid-media/paid-media-creative-strategist',
+  finance: 'finance/finance-fpa-analyst',
+  strategy: 'strategy/nexus-strategy',
 };
 
 let cachedAgents: AgencyAgentDefinition[] | null = null;
@@ -123,6 +137,7 @@ export function loadAgencyAgents(): AgencyAgentDefinition[] {
     for (const entry of entries) {
       if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
       if (entry.name === 'QUICKSTART.md' || entry.name === 'EXECUTIVE-BRIEF.md') continue;
+      if (EXCLUDED_PLAYBOOK_PATTERN.test(entry.name)) continue;
 
       const fullPath = path.join(catDir, entry.name);
       const raw = fs.readFileSync(fullPath, 'utf8');
@@ -145,7 +160,7 @@ export function loadAgencyAgents(): AgencyAgentDefinition[] {
         name: meta.name || fallbackName,
         description: meta.description || `Especialista em ${persona.label} da suíte opensketch.`,
         emoji: persona.emoji,
-        instructions: body.slice(0, 3200),
+        instructions: body.slice(0, 1400),
         filePath: fullPath,
       });
     }
@@ -259,8 +274,9 @@ function pickBestAgentInCategory(
   const pool = agents.filter((a) => a.category === category);
   if (pool.length === 0) return null;
 
-  let bestAgent = pool[0];
-  let bestAgentScore = -1;
+  const preferredId = PREFERRED_DEFAULT_AGENT_BY_CATEGORY[category];
+  let bestAgent = pool.find((a) => a.id === preferredId) || pool[0];
+  let bestAgentScore = 0;
 
   for (const agent of pool) {
     const haystack = normalizeText(`${agent.name} ${agent.description}`);
@@ -302,6 +318,19 @@ const NAME_MENTION_PATTERNS: Array<{ pattern: RegExp; category: AgencyCategory }
   { pattern: /\blex\b/i, category: 'strategy' },
 ];
 
+const PLATFORM_SUPPORT_PATTERNS: RegExp[] = [
+  /\b(conversas antigas|historico de conversas|historico do chat|minhas conversas|nova conversa|aba chat)\b/i,
+  /\b(meu plano|mudar (de |o |meu )?plano|trocar (de |o |meu )?plano|cancelar (a |minha )?assinatura|minha assinatura|plano gratis|plano essencial|plano vitalicio|fazer upgrade|minha cota|limite diario|pagbank)\b/i,
+  /\b(minha conta|meu perfil|configuracoes|configurar (a |minha )?conta|vincular equipe|codigo de vinculo|excluir (a |minha )?conta|trocar senha|cpf vinculado)\b/i,
+  /\b(onde vejo|onde fica|onde encontro|como uso|como usar|como acesso|como altero|como mudo|como configuro)\b.*\b(app|plataforma|sistema|opensketch|tela|aba|modulo|menu|chat|perfil|plano|conta|historico|conversa|configuracao|configuracoes|workspace)\b/i,
+  /\b(erro no (app|sistema|chat)|bug no|nao carrega|nao esta carregando|nao abre|nao salva|nao esta salvando|tela travou|falha ao salvar|sem conexao com o servidor)\b/i,
+];
+
+export function isPlatformSupportIntent(prompt: string): boolean {
+  const norm = normalizeText(prompt);
+  return PLATFORM_SUPPORT_PATTERNS.some((rx) => rx.test(norm));
+}
+
 export function selectAgentsForPrompt(
   prompt: string,
   explicitAgentId?: string,
@@ -316,6 +345,11 @@ export function selectAgentsForPrompt(
   }
 
   const normPrompt = normalizeText(prompt);
+
+  // 0. Trava explícita de suporte/plataforma: somente Alya responde (sem acionar especialistas)
+  if (isPlatformSupportIntent(normPrompt)) {
+    return [];
+  }
 
   // 1. Detectar menções explícitas por nome próprio (ex: "Clowe e Lois", "Chloe", "Lois")
   const mentionedCategories: Array<{ category: AgencyCategory; index: number }> = [];
@@ -388,7 +422,12 @@ export function selectAgentsForPrompt(
     categoryScores.push({ category: cat, score });
   }
 
-  categoryScores.sort((a, b) => b.score - a.score);
+  categoryScores.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    if (a.category === 'strategy') return -1;
+    if (b.category === 'strategy') return 1;
+    return 0;
+  });
   const top = categoryScores[0];
 
   if (!top || top.score === 0) {
@@ -397,12 +436,12 @@ export function selectAgentsForPrompt(
   }
 
   const selectedCategories: AgencyCategory[] = [top.category];
-  // Se houver intenções híbridas fortes (>= 4 pontos ou >= 2 com termos combinados de venda/oferta + marketing + anúncio)
+  // No máximo 2 especialistas por roteamento automático (mantém resposta enxuta no mobile/tablet)
   for (const candidate of categoryScores.slice(1)) {
     if (candidate.score >= 4 || (top.score >= 3 && candidate.score >= 3)) {
       selectedCategories.push(candidate.category);
     }
-    if (selectedCategories.length >= 3) break;
+    if (selectedCategories.length >= 2) break;
   }
 
   const result: AgencyAgentDefinition[] = [];

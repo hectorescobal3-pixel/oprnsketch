@@ -68,8 +68,9 @@ body {
    ============================================================================== */
 
 /* Prevenção Absoluta de Overflow Horizontal */
-html, #root {
+html, body, #root {
   width: 100%;
+  height: 100%;
   max-width: 100vw;
   overflow-x: hidden;
   margin: 0;
@@ -83,8 +84,20 @@ button, input[type="button"], input[type="submit"], select {
 
 /* App Shell Fullscreen Viewport Safe Height */
 .app-shell-root {
+  width: 100%;
   height: 100vh;
   height: 100dvh;
+  max-height: 100dvh;
+  min-height: 0;
+}
+
+/* Container padrão de todas as views roláveis (garante flex-1 + min-h-0 + sem overflow horizontal) */
+.responsive-view-container {
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
 }
 
 /* Responsive Toast (nunca corta ou vaza da viewport no mobile) */

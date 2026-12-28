@@ -1608,7 +1608,7 @@ export const App: React.FC = () => {
         </React.Suspense>
       ) : (
         /* ================= 4. RESPONSIVE GRID (DESKTOP SIDEBAR + MOBILE DRAWER + WORK AREA) ================= */
-        <div style={{ display: 'flex', flex: 1, overflow: 'hidden', position: 'relative' }}>
+        <div style={{ display: 'flex', flex: 1, minHeight: 0, minWidth: 0, overflow: 'hidden', position: 'relative' }}>
           {/* Column 1: Left Sidebar (Desktop fixed, Mobile sliding drawer) */}
           {(!isMobileView || isMobileMenuOpen) && (
             <div
@@ -1624,7 +1624,7 @@ export const App: React.FC = () => {
                       zIndex: 300,
                       boxShadow: '4px 0 24px rgba(0,0,0,0.8)',
                     }
-                  : { display: 'flex' }
+                  : { display: 'flex', height: '100%', minHeight: 0, flexShrink: 0 }
               }
             >
               <Sidebar
@@ -1667,8 +1667,11 @@ export const App: React.FC = () => {
             data-sync-version={cloudSyncVersion}
             style={{
               flex: 1,
+              minHeight: 0,
+              minWidth: 0,
               display: 'flex',
               overflow: 'hidden',
+              overflowX: 'hidden',
               backgroundColor: theme === 'light' ? '#F3F4F6' : '#121417',
               width: '100%',
             }}
