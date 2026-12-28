@@ -40,11 +40,11 @@ interface FirestoreFieldMap {
   };
 }
 
-interface FirestoreRunQueryRow {
-  document?: {
+interface FirestoreListDocumentsResponse {
+  documents?: Array<{
     name?: string;
     fields?: FirestoreFieldMap;
-  };
+  }>;
 }
 
 const VALID_THREAD_ID_RE = /^[a-zA-Z0-9_-]{4,64}$/;
@@ -223,27 +223,10 @@ export class ChatMemoryService {
     if (ctx) {
       try {
         const stateUrl = `${ctx.baseUrl}/users/${encodeURIComponent(uid)}/chatState/${encodeURIComponent(scope)}`;
-        const userUrl = `${ctx.baseUrl}/users/${encodeURIComponent(uid)}:runQuery`;
-        const [stateRes, queryRes] = await Promise.all([
+        const threadsListUrl = `${ctx.baseUrl}/users/${encodeURIComponent(uid)}/chatThreads?pageSize=60`;
+        const [stateRes, listRes] = await Promise.all([
           fetchWithTimeout(stateUrl, { headers: { Authorization: `Bearer ${ctx.token}` } }, 4000).catch(() => null),
-          fetchWithTimeout(
-            userUrl,
-            {
-              method: 'POST',
-              headers: {
-                Authorization: `Bearer ${ctx.token}`,
-                'Content-Type': 'application/json',
-              },
-              body: JSON.stringify({
-                structuredQuery: {
-                  from: [{ collectionId: 'chatThreads' }],
-                  orderBy: [{ field: { fieldPath: 'updatedAtMs' }, direction: 'DESCENDING' }],
-                  limit: 60,
-                },
-              }),
-            },
-            4500
-          ),
+          fetchWithTimeout(threadsListUrl, { headers: { Authorization: `Bearer ${ctx.token}` } }, 4500),
         ]);
 
         if (stateRes && stateRes.ok) {
@@ -252,22 +235,40 @@ export class ChatMemoryService {
           if (storedId) activeThreadId = storedId;
         }
 
-        if (queryRes.ok) {
-          const rows = (await queryRes.json()) as FirestoreRunQueryRow[];
+        if (listRes.ok) {
+          const body = (await listRes.json()) as FirestoreListDocumentsResponse;
+          const docs = Array.isArray(body?.documents) ? body.documents : [];
           const parsed: StoredChatThread[] = [];
-          for (const row of Array.isArray(rows) ? rows : []) {
-            if (!row?.document?.fields) continue;
-            const thr = decodeDocThread(row.document.name || '', row.document.fields);
+          for (const doc of docs) {
+            if (!doc?.fields) continue;
+            const thr = decodeDocThread(doc.name || '', doc.fields);
             if (!thr) continue;
             if (thr.scope !== scope) continue;
-            // Evita listar threads vazias criadas sem mensagens
-            if (!thr.title && !thr.lastMessagePreview) continue;
+            // Se for thread legada (sem title/preview) mas for a thread ativa, mantém como recuperável
+            if (!thr.title && !thr.lastMessagePreview) {
+              if (activeThreadId && thr.threadId === activeThreadId) {
+                const recovered = await this.getRecentMessages(uid, scope, {
+                  threadId: thr.threadId,
+                  limit: 6,
+                });
+                if (recovered.messages.length === 0) continue;
+                const firstUser = recovered.messages.find((m) => m.role === 'user');
+                const lastMsg = recovered.messages[recovered.messages.length - 1];
+                thr.title = buildCleanThreadTitle(firstUser?.text || lastMsg?.text || 'Conversa');
+                thr.lastMessagePreview = buildMessagePreview(lastMsg?.text || '');
+                thr.updatedAt = lastMsg?.createdAt || thr.updatedAt;
+                thr.updatedAtMs = lastMsg?.createdAtMs || thr.updatedAtMs;
+              } else {
+                continue;
+              }
+            }
             this.setMemoryThreadMeta(uid, thr);
             parsed.push(thr);
-            if (parsed.length >= safeLimit) break;
           }
           parsed.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
-          return { activeThreadId, threads: parsed };
+          return { activeThreadId, threads: parsed.slice(0, safeLimit) };
+        } else {
+          console.warn(`[ChatMemoryService.listThreads] Firestore GET chatThreads HTTP ${listRes.status}`);
         }
       } catch (err: unknown) {
         logNonFatalError('ChatMemoryService.listThreads.firestore', err);
@@ -504,37 +505,33 @@ export class ChatMemoryService {
 
     if (ctx) {
       try {
-        const parentUrl = `${ctx.baseUrl}/users/${encodeURIComponent(uid)}/chatThreads/${encodeURIComponent(threadId)}:runQuery`;
+        const messagesListUrl = `${ctx.baseUrl}/users/${encodeURIComponent(uid)}/chatThreads/${encodeURIComponent(threadId)}/messages?pageSize=60`;
         const res = await fetchWithTimeout(
-          parentUrl,
+          messagesListUrl,
           {
-            method: 'POST',
+            method: 'GET',
             headers: {
               Authorization: `Bearer ${ctx.token}`,
-              'Content-Type': 'application/json',
             },
-            body: JSON.stringify({
-              structuredQuery: {
-                from: [{ collectionId: 'messages' }],
-                orderBy: [{ field: { fieldPath: 'createdAtMs' }, direction: 'DESCENDING' }],
-                limit,
-              },
-            }),
           },
           4500
         );
 
         if (res.ok) {
-          const rows = (await res.json()) as FirestoreRunQueryRow[];
+          const body = (await res.json()) as FirestoreListDocumentsResponse;
+          const docs = Array.isArray(body?.documents) ? body.documents : [];
           const parsed: StoredChatMessage[] = [];
-          for (const row of Array.isArray(rows) ? rows : []) {
-            if (!row?.document?.fields) continue;
-            const msg = decodeDocMessage(row.document.name || '', row.document.fields, threadId);
+          for (const doc of docs) {
+            if (!doc?.fields) continue;
+            const msg = decodeDocMessage(doc.name || '', doc.fields, threadId);
             if (msg) parsed.push(msg);
           }
-          parsed.reverse(); // Chronological order (oldest -> newest)
+          parsed.sort((a, b) => a.createdAtMs - b.createdAtMs);
+          const sliced = parsed.slice(-limit);
           this.setMemoryMessages(uid, threadId, parsed);
-          return { threadId, messages: parsed };
+          return { threadId, messages: sliced };
+        } else if (res.status !== 404) {
+          console.warn(`[ChatMemoryService.getRecentMessages] Firestore GET messages HTTP ${res.status}`);
         }
       } catch (err: unknown) {
         logNonFatalError('ChatMemoryService.getRecentMessages.firestore', err);
@@ -637,7 +634,7 @@ export class ChatMemoryService {
       );
 
     try {
-      await Promise.all([
+      const results = await Promise.all([
         writeMessage(userMsg),
         writeMessage(assistantMsg),
         fetchWithTimeout(
@@ -680,6 +677,12 @@ export class ChatMemoryService {
           4500
         ),
       ]);
+      const failed = results.filter((r) => !r.ok);
+      if (failed.length > 0) {
+        console.warn(
+          `[ChatMemoryService.appendTurn] ${failed.length} escrita(s) Firestore falharam: statuses=${failed.map((r) => r.status).join(',')}`
+        );
+      }
     } catch (err: unknown) {
       logNonFatalError('ChatMemoryService.appendTurn.firestore', err);
     }
