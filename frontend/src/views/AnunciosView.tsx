@@ -17,6 +17,17 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
   const [ads, setAds] = useState<AdItem[]>([]);
   const [activeFormatFilter, setActiveFormatFilter] = useState<'TODOS' | AdItem['format']>('TODOS');
   const { toastMessage: notification, showToast } = useToast(3500);
+  const [toastVariant, setToastVariant] = useState<'success' | 'error'>('success');
+
+  const notifySuccess = (msg: string, durationMs = 3500) => {
+    setToastVariant('success');
+    showToast(msg, durationMs);
+  };
+
+  const notifyError = (msg: string, durationMs = 5000) => {
+    setToastVariant('error');
+    showToast(msg, durationMs);
+  };
 
   // Modal de Texto (Nova Ideia / Editar Ideia)
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -204,10 +215,10 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
       a.click();
       document.body.removeChild(a);
       window.setTimeout(() => URL.revokeObjectURL(objUrl), 2000);
-      showToast(ext === 'mp4' ? '✓ Download do vídeo iniciado!' : '✓ Download da imagem iniciado!');
+      notifySuccess(ext === 'mp4' ? 'Download do vídeo iniciado!' : 'Download da imagem iniciado!');
     } catch {
       window.open(url, '_blank', 'noopener,noreferrer');
-      showToast('Abrimos a mídia em nova aba para você salvar.', 3500);
+      notifySuccess('Abrimos a mídia em nova aba para você salvar.', 3500);
     }
   };
 
@@ -223,12 +234,12 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
     try {
       await navigator.clipboard.writeText(textToCopy);
       setCopiedAdId(ad.id);
-      showToast('✓ Legenda copiada para a área de transferência!');
+      notifySuccess('Legenda copiada para a área de transferência!');
       window.setTimeout(() => {
         setCopiedAdId((prev) => (prev === ad.id ? null : prev));
       }, 2200);
     } catch {
-      showToast('Não foi possível copiar automaticamente. Selecione e copie o texto.', 3500);
+      notifyError('Não foi possível copiar automaticamente. Selecione e copie o texto.', 3500);
     }
   };
 
@@ -276,7 +287,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
         setInternalVisualDirection(data.visualDirection);
       }
 
-      showToast(
+      notifySuccess(
         `✨ Ideia gerada por ${data.specialistBadge || (formObjective === 'paid' ? 'Lois • Anúncios' : 'Clowe • Marketing')}!`
       );
     } catch (err: unknown) {
@@ -287,7 +298,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
         err instanceof Error && err.message && !err.message.startsWith('HTTP ')
           ? `${err.message} Aplicamos um modelo base para você editar.`
           : 'Servidor de IA indisponível agora. Aplicamos um modelo base para você continuar.';
-      showToast(msg, 4500);
+      notifyError(msg, 4500);
     } finally {
       setIsGeneratingIdea(false);
     }
@@ -305,16 +316,16 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
       if (modalMediaMode === 'image') {
         setResultMediaType('image');
         setMediaStudioStage('result');
-        showToast('✓ Imagem pronta para download ou variação com IA.');
+        notifySuccess('Imagem pronta para download ou variação com IA.');
       } else {
-        showToast('✓ Foto base carregada! Clique em "Gerar vídeo com IA" para animar.');
+        notifySuccess('Foto base carregada! Clique em "Gerar vídeo com IA" para animar.');
       }
     } catch (err: unknown) {
       if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV) {
         console.warn('OPENsketch File Armor: Upload bloqueado por segurança:', err);
       }
       const errMsg = err instanceof Error && err.message ? err.message : 'Arquivo não permitido ou inválido. Envie apenas fotos JPG, PNG ou WEBP.';
-      showToast(errMsg, 4500);
+      notifyError(errMsg, 4500);
       setFormImagePreview(null);
       if (e.target) e.target.value = '';
     } finally {
@@ -370,13 +381,13 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
       setUseReferenceImage(true);
       setResultMediaType('image');
       setMediaStudioStage('result');
-      showToast('🎨 Arte gerada com IA! Clique em "Download" para salvar no seu dispositivo.');
+      notifySuccess('🎨 Arte gerada com IA! Clique em "Download" para salvar no seu dispositivo.');
     } catch (err: unknown) {
       const msg =
         err instanceof Error && err.message
           ? err.message
           : 'Não foi possível gerar a arte com IA neste momento.';
-      showToast(msg, 5000);
+      notifyError(msg, 5000);
     } finally {
       setIsGeneratingImage(false);
     }
@@ -386,7 +397,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
     videoPollingCancelledRef.current = true;
     setIsGeneratingVideo(false);
     setVideoProgressText('');
-    showToast('Espera do vídeo cancelada.');
+    notifySuccess('Espera do vídeo cancelada.');
   };
 
   const handleGenerateVideoWithAi = async () => {
@@ -498,12 +509,12 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
             setEphemeralVideoPreview(objUrl);
             setResultMediaType('video');
             setMediaStudioStage('result');
-            showToast('🎬 Vídeo pronto! Clique em "Download" para salvar no dispositivo.');
+            notifySuccess('🎬 Vídeo pronto! Clique em "Download" para salvar no dispositivo.');
           } else if (statusData.videoDataUrl) {
             setEphemeralVideoPreview(statusData.videoDataUrl);
             setResultMediaType('video');
             setMediaStudioStage('result');
-            showToast('🎬 Vídeo pronto! Clique em "Download" para salvar no dispositivo.');
+            notifySuccess('🎬 Vídeo pronto! Clique em "Download" para salvar no dispositivo.');
           } else {
             throw new Error('O vídeo foi concluído sem arquivo de mídia válido.');
           }
@@ -519,7 +530,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
             ? err.message
             : 'Não foi possível gerar o vídeo com IA neste momento.';
         setVideoErrorText(msg);
-        showToast(msg, 5000);
+        notifyError(msg, 5000);
       }
     } finally {
       if (!videoPollingCancelledRef.current) {
@@ -534,7 +545,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
 
     const cleanTitle = sanitizePlainText(formTitle);
     if (!cleanTitle) {
-      showToast('Por favor, informe o nome do anúncio.');
+      notifyError('Por favor, informe o nome do anúncio.', 3500);
       return;
     }
 
@@ -586,17 +597,17 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
       setIsSaving(false);
 
       // Provide immediate feedback toast
-      showToast(
+      notifySuccess(
         editingAd
-          ? '✓ Alterações no anúncio salvas com sucesso!'
-          : '✓ Novo anúncio adicionado à sua lista com sucesso!'
+          ? 'Alterações no anúncio salvas com sucesso!'
+          : 'Novo anúncio adicionado à sua lista com sucesso!'
       );
     } catch (error) {
       if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV) {
         console.error('Falha ao salvar anúncio:', error);
       }
       setIsSaving(false);
-      showToast('Não foi possível salvar o anúncio. Tente novamente sem a imagem.', 4500);
+      notifyError('Não foi possível salvar o anúncio. Tente novamente sem a imagem.', 4500);
     }
   };
 
@@ -604,7 +615,7 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
     if (window.confirm(`Deseja remover o anúncio "${adTitle}" da sua lista?`)) {
       const updated = AppStorage.deleteAd(scope, adId);
       setAds(updated);
-      showToast('✓ Anúncio removido da lista.');
+      notifySuccess('Anúncio removido da lista.');
     }
   };
 
@@ -618,17 +629,17 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
       {/* Toast de Feedback Imediato */}
       {notification && (
         <div
-          role="status"
-          aria-live="polite"
+          role={toastVariant === 'error' ? 'alert' : 'status'}
+          aria-live={toastVariant === 'error' ? 'assertive' : 'polite'}
           className="responsive-toast"
           style={{
             position: 'fixed',
             top: '24px',
             right: '24px',
-            backgroundColor: '#1C1E22',
-            border: '1px solid #10B981',
+            backgroundColor: toastVariant === 'error' ? '#241619' : '#1C1E22',
+            border: `1px solid ${toastVariant === 'error' ? '#EF4444' : '#10B981'}`,
             boxShadow: '0 4px 20px rgba(0,0,0,0.6)',
-            color: '#D9DEE4',
+            color: toastVariant === 'error' ? '#FECACA' : '#D9DEE4',
             padding: '12px 20px',
             borderRadius: '10px',
             fontSize: '14px',
@@ -639,7 +650,15 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
             gap: '8px',
           }}
         >
-          <span style={{ color: '#10B981', fontSize: '18px' }}>✓</span>
+          <span
+            style={{
+              color: toastVariant === 'error' ? '#F87171' : '#10B981',
+              fontSize: '18px',
+              lineHeight: 1,
+            }}
+          >
+            {toastVariant === 'error' ? '✕' : '✓'}
+          </span>
           <span>{notification}</span>
         </div>
       )}

@@ -1686,7 +1686,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
     '/api/ads/generate-idea',
     {
       schema: { body: generateAdIdeaBodySchema },
-      preHandler: [authGuard.authenticate.bind(authGuard)],
+      preHandler: [requireAuth],
     },
     async (req, reply) => {
       const context = extractContext(req);
@@ -1904,7 +1904,7 @@ Retorne APENAS um JSON válido com este formato exato:
     '/api/ads/generate-image',
     {
       schema: { body: generateAdImageBodySchema },
-      preHandler: [authGuard.authenticate.bind(authGuard), requirePaidPlan('essential_monthly')],
+      preHandler: [requireAuth, requirePaidPlan('essential_monthly')],
     },
     async (req, reply) => {
       const context = extractContext(req);
@@ -2155,7 +2155,7 @@ Retorne APENAS um JSON válido com este formato exato:
     '/api/ads/generate-video',
     {
       schema: { body: generateAdVideoBodySchema },
-      preHandler: [authGuard.authenticate.bind(authGuard), requirePaidPlan('essential_monthly')],
+      preHandler: [requireAuth, requirePaidPlan('essential_monthly')],
     },
     async (req, reply) => {
       const context = extractContext(req);
@@ -2438,7 +2438,7 @@ Retorne APENAS um JSON válido com este formato exato:
     '/api/ads/video-status/:jobId',
     {
       schema: { params: adVideoStatusParamsSchema },
-      preHandler: [authGuard.authenticate.bind(authGuard)],
+      preHandler: [requireAuth],
     },
     async (req, reply) => {
       const context = extractContext(req);
@@ -2490,7 +2490,7 @@ Retorne APENAS um JSON válido com este formato exato:
     '/api/ads/video-file/:jobId',
     {
       schema: { params: adVideoStatusParamsSchema },
-      preHandler: [authGuard.authenticate.bind(authGuard)],
+      preHandler: [requireAuth],
     },
     async (req, reply) => {
       const context = extractContext(req);
