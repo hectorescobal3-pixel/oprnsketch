@@ -226,7 +226,7 @@ interface GlobalProspectCache {
   __osmGeocodeCache?: Map<string, { lat: number; lng: number; detectedUf?: string }>;
   __osmCityCache?: Map<string, { ts: number; elements: OsmElement[]; usedSource: string; detectedUf?: string }>;
   __osmProspectCache?: Map<string, { ts: number; data: Record<string, unknown>[] }>;
-  __osmInFlight?: Map<string, Promise<{ elements: OsmElement[]; usedSource: string; finalUf: string }>>;
+  __osmInFlight?: Map<string, Promise<{ elements: OsmElement[]; usedSource: string; finalUf: string; providerError?: string }>>;
 }
 
 const GEMINI_MODEL_CANDIDATES = [
@@ -4175,11 +4175,16 @@ REGRAS OBRIGATÓRIAS:
       });
     }
 
-    const { profession, state, city } =
-      (req.body as { profession?: string; state?: string; city?: string }) || {};
+    const { profession, state, city, radiusKm } =
+      (req.body as { profession?: string; state?: string; city?: string; radiusKm?: number }) || {};
     const safeProf = String(profession || 'Gestão Geral').trim().slice(0, 100);
     const safeState = String(state || 'SP').trim().toUpperCase().slice(0, 10);
     const safeCity = String(city || '').trim().slice(0, 100);
+    const safeRadiusKm =
+      typeof radiusKm === 'number' && Number.isFinite(radiusKm)
+        ? Math.max(10, Math.min(100, Math.round(radiusKm)))
+        : 25;
+    const safeRadiusMeters = safeRadiusKm * 1000;
 
     try {
       if (safeProf) PromptSanitizer.validateSafeInput(safeProf);
@@ -4326,22 +4331,15 @@ REGRAS OBRIGATÓRIAS:
       nodeSelectors: string[],
       lat: number,
       lng: number,
-      radiusMeters = 15000
+      radiusMeters = safeRadiusMeters
     ): string => {
-      const poles = [
-        { lat: Number(lat.toFixed(6)), lng: Number(lng.toFixed(6)) }, // Polo 1: Centro Comercial / Financeiro
-        { lat: Number((lat + 0.045).toFixed(6)), lng: Number((lng + 0.035).toFixed(6)) }, // Polo 2: Corredor Empresarial / Norte-Leste
-        { lat: Number((lat - 0.040).toFixed(6)), lng: Number((lng - 0.035).toFixed(6)) }, // Polo 3: Polo de Serviços & Expansão / Sul-Oeste
-      ];
-      const poleBlocks = poles
-        .map((p) => {
-          const lines = nodeSelectors
-            .map((sel) => `nwr${sel}(around:${radiusMeters},${p.lat},${p.lng});`)
-            .join('');
-          return `(${lines});out center 15;`;
-        })
+      // Query única e leve (node + way, sem relations pesadas) centrada no município com o raio escolhido
+      const cLat = Number(lat.toFixed(6));
+      const cLng = Number(lng.toFixed(6));
+      const lines = nodeSelectors
+        .map((sel) => `nw${sel}(around:${radiusMeters},${cLat},${cLng});`)
         .join('');
-      return `[out:json][timeout:12];${poleBlocks}`;
+      return `[out:json][timeout:14];(${lines});out center 25;`;
     };
 
     type ProfessionSearchSpec = {
@@ -4393,15 +4391,15 @@ REGRAS OBRIGATÓRIAS:
       }
       if (pLower.includes('recursos humanos') || pLower.includes('departamento pessoal') || pLower.includes('recrutamento') || pLower === 'rh' || pLower.includes(' rh')) {
         return makeSpec(
-          ['["office"="employment_agency"]["name"]'],
+          ['["office"~"employment_agency|consulting|association|company"]["name"]'],
           ['recursos humanos', 'recrutamento', 'agência de empregos', 'consultoria rh', 'treinamento'],
-          { office: ['employment_agency'] },
-          ['recursos humanos', 'recrutamento', 'selecao', 'emprego', 'empregos', 'departamento pessoal', 'talentos', 'treinamento']
+          { office: ['employment_agency', 'consulting'] },
+          ['recursos humanos', 'recrutamento', 'selecao', 'emprego', 'empregos', 'departamento pessoal', 'talentos', 'treinamento', 'consultoria', 'rh', 'gente', 'gestao de pessoas', 'sindicato', 'trabalho']
         );
       }
       if (pLower.includes('direito') || pLower.includes('juridic') || pLower.includes('advocacia') || pLower.includes('advogad')) {
         return makeSpec(
-          ['["office"="lawyer"]["name"]', '["office"="notary"]["name"]'],
+          ['["office"~"lawyer|notary"]["name"]'],
           ['advocacia', 'escritório de advocacia', 'advogado', 'cartório', 'jurídico'],
           { office: ['lawyer', 'notary'] },
           ['advocacia', 'advogad', 'juridic', 'cartorio', 'tabelionato', 'notario', 'direito', 'defensoria']
@@ -4409,10 +4407,10 @@ REGRAS OBRIGATÓRIAS:
       }
       if (pLower.includes('saude') || pLower.includes('clinic') || pLower.includes('odonto') || pLower.includes('dent') || pLower.includes('psicolog') || pLower.includes('fisioterap') || pLower.includes('nutri')) {
         return makeSpec(
-          ['["amenity"="clinic"]["name"]', '["amenity"="doctors"]["name"]', '["amenity"="dentist"]["name"]', '["healthcare"]["name"]', '["amenity"="pharmacy"]["name"]'],
-          ['clínica médica', 'clínica odontológica', 'consultório', 'dentista', 'fisioterapia', 'psicologia'],
+          ['["amenity"~"clinic|doctors|dentist|hospital|pharmacy"]["name"]', '["healthcare"]["name"]'],
+          ['clínica médica', 'clínica odontológica', 'consultório', 'dentista', 'farmácia', 'posto de saúde'],
           { amenity: ['clinic', 'doctors', 'dentist', 'hospital', 'pharmacy'], healthcare: ['*'] },
-          ['clinica', 'odonto', 'dent', 'medic', 'consultorio', 'saude', 'hospital', 'psicolog', 'fisioterap', 'nutri', 'fono', 'laboratorio', 'farmacia']
+          ['clinica', 'odonto', 'dent', 'medic', 'consultorio', 'saude', 'hospital', 'psicolog', 'fisioterap', 'nutri', 'fono', 'laboratorio', 'farmacia', 'drogaria', 'ubs']
         );
       }
       if (pLower.includes('comercial') || pLower.includes('vendas') || pLower.includes('imove') || pLower.includes('imobil') || pLower.includes('corretor') || pLower.includes('seguro') || pLower.includes('sdr')) {
@@ -4568,25 +4566,31 @@ REGRAS OBRIGATÓRIAS:
       );
     };
 
-    const queryOverpassPlaces = async (lat: number, lng: number, radiusMeters: number, profFilter: string) => {
+    const queryOverpassPlaces = async (
+      lat: number,
+      lng: number,
+      radiusMeters: number,
+      profFilter: string
+    ): Promise<{ elements: OsmElement[]; error?: string }> => {
       const spec = resolveProfessionSearchSpec(profFilter);
       const overpassQuery = spec.buildOverpass(lat, lng, radiusMeters);
       const overpassEndpoints = [
         'https://overpass-api.de/api/interpreter',
         'https://overpass.kumi.systems/api/interpreter',
+        'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
       ];
 
       try {
         const result = await Promise.any(
           overpassEndpoints.map(async (endpoint) => {
             const controller = new AbortController();
-            const timeout = setTimeout(() => controller.abort(), 4500);
+            const timeout = setTimeout(() => controller.abort(), 14000);
             try {
               const res = await fetch(endpoint, {
                 method: 'POST',
                 headers: {
                   'Content-Type': 'application/x-www-form-urlencoded',
-                  'User-Agent': 'opensketch-ESCORP-IDS/1.0',
+                  'User-Agent': 'opensketch-ESCORP-IDS/1.12',
                 },
                 body: `data=${encodeURIComponent(overpassQuery)}`,
                 signal: controller.signal,
@@ -4597,17 +4601,24 @@ REGRAS OBRIGATÓRIAS:
               if (!contentType.includes('json')) throw new Error('NON_JSON');
               const json = (await res.json()) as { elements?: OsmElement[] };
               if (!Array.isArray(json?.elements)) throw new Error('NO_ELEMENTS');
-              return json.elements.slice(0, 15);
+              return json.elements.slice(0, 25);
             } catch (err) {
               clearTimeout(timeout);
               throw err;
             }
           })
         );
-        return result;
+        return { elements: result };
       } catch (err: unknown) {
+        const summary =
+          err instanceof AggregateError
+            ? err.errors.map((e) => (e instanceof Error ? e.message : String(e))).join('; ')
+            : err instanceof Error
+            ? err.message
+            : 'OVERPASS_FAILED';
+        console.error(`[OPENsketch Prospection Overpass Error] radiusKm=${Math.round(radiusMeters / 1000)} prof="${profFilter}" reason=${summary.slice(0, 220)}`);
         logNonFatalError('Server.aiProspection.queryOverpassPlaces', err);
-        return [];
+        return { elements: [], error: summary.slice(0, 140) };
       }
     };
 
@@ -4628,61 +4639,59 @@ REGRAS OBRIGATÓRIAS:
         'tourism',
       ]);
 
+      // Execução sequencial enxuta (máx. 2 termos) para respeitar rate-limit de 1 req/s do Nominatim
       const runNominatimTerms = async (terms: string[], bounded: boolean): Promise<OsmElement[]> => {
-        const batches = await Promise.all(
-          terms.map(async (term) => {
-            const controller = new AbortController();
-            const timeout = setTimeout(() => controller.abort(), 5000);
-            try {
-              const boundQuery = bounded ? `&bounded=1&viewbox=${viewbox}` : `&viewbox=${viewbox}`;
-              const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(
-                `${term}, ${locationClause}`
-              )}&format=json&limit=10&addressdetails=1&extratags=1${boundQuery}`;
-              const res = await fetch(url, {
-                headers: { 'User-Agent': 'opensketch-ESCORP-IDS/1.0' },
-                signal: controller.signal,
-              });
-              clearTimeout(timeout);
-              if (!res.ok) return [];
-              const items = (await res.json()) as NominatimItem[];
-              if (!Array.isArray(items)) return [];
-              const mapped: OsmElement[] = [];
-              for (const it of items) {
-                if (!it?.name && !it?.display_name) continue;
-                if (!it.class || !ALLOWED_OSM_CLASSES.has(it.class)) continue;
-                if (it.type === 'place_of_worship') continue;
-                const tags: Record<string, string> = {
-                  name: it.name || String(it.display_name).split(',')[0],
-                  ...(it.extratags || {}),
-                };
-                if (it.class === 'shop' && it.type) tags.shop = it.type;
-                else if (it.class === 'amenity' && it.type) tags.amenity = it.type;
-                else if (it.class === 'office' && it.type) tags.office = it.type;
-                else if (it.class === 'leisure' && it.type) tags.leisure = it.type;
-                else if (it.class === 'healthcare' && it.type) tags.healthcare = it.type;
-                if (it.address?.road) tags['addr:street'] = it.address.road;
-                if (it.address?.house_number) tags['addr:housenumber'] = it.address.house_number;
-                if (it.address?.suburb) tags['addr:suburb'] = it.address.suburb;
-                if (it.address?.city || it.address?.town || it.address?.municipality) {
-                  tags['addr:city'] = it.address.city || it.address.town || it.address.municipality;
-                }
-                mapped.push({
-                  type: it.osm_type || 'node',
-                  id: it.osm_id || it.place_id,
-                  lat: Number(it.lat),
-                  lon: Number(it.lon),
-                  tags,
-                });
+        const collected: OsmElement[] = [];
+        for (const term of terms.slice(0, 2)) {
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 6500);
+          try {
+            const boundQuery = bounded ? `&bounded=1&viewbox=${viewbox}` : `&viewbox=${viewbox}`;
+            const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(
+              `${term}, ${locationClause}`
+            )}&format=json&limit=10&addressdetails=1&extratags=1${boundQuery}`;
+            const res = await fetch(url, {
+              headers: { 'User-Agent': 'opensketch-ESCORP-IDS/1.12 (escorpsystems@gmail.com)' },
+              signal: controller.signal,
+            });
+            clearTimeout(timeout);
+            if (!res.ok) continue;
+            const items = (await res.json()) as NominatimItem[];
+            if (!Array.isArray(items)) continue;
+            for (const it of items) {
+              if (!it?.name && !it?.display_name) continue;
+              if (!it.class || !ALLOWED_OSM_CLASSES.has(it.class)) continue;
+              if (it.type === 'place_of_worship') continue;
+              const tags: Record<string, string> = {
+                name: it.name || String(it.display_name).split(',')[0],
+                ...(it.extratags || {}),
+              };
+              if (it.class === 'shop' && it.type) tags.shop = it.type;
+              else if (it.class === 'amenity' && it.type) tags.amenity = it.type;
+              else if (it.class === 'office' && it.type) tags.office = it.type;
+              else if (it.class === 'leisure' && it.type) tags.leisure = it.type;
+              else if (it.class === 'healthcare' && it.type) tags.healthcare = it.type;
+              if (it.address?.road) tags['addr:street'] = it.address.road;
+              if (it.address?.house_number) tags['addr:housenumber'] = it.address.house_number;
+              if (it.address?.suburb) tags['addr:suburb'] = it.address.suburb;
+              if (it.address?.city || it.address?.town || it.address?.municipality) {
+                tags['addr:city'] = it.address.city || it.address.town || it.address.municipality;
               }
-              return mapped;
-            } catch (err: unknown) {
-              clearTimeout(timeout);
-              logNonFatalError('Server.aiProspection.queryNominatimPois', err);
-              return [];
+              collected.push({
+                type: it.osm_type || 'node',
+                id: it.osm_id || it.place_id,
+                lat: Number(it.lat),
+                lon: Number(it.lon),
+                tags,
+              });
             }
-          })
-        );
-        return batches.flat();
+          } catch (err: unknown) {
+            clearTimeout(timeout);
+            logNonFatalError('Server.aiProspection.queryNominatimPois', err);
+          }
+          if (collected.length >= 10) break;
+        }
+        return collected;
       };
 
       const boundedHits = await runNominatimTerms(termsToQuery, true);
@@ -4690,7 +4699,7 @@ REGRAS OBRIGATÓRIAS:
         return boundedHits.slice(0, 15);
       }
 
-      const unboundedHits = await runNominatimTerms(termsToQuery.slice(0, 2), false);
+      const unboundedHits = await runNominatimTerms(termsToQuery.slice(0, 1), false);
       return [...boundedHits, ...unboundedHits].slice(0, 15);
     };
 
@@ -4698,10 +4707,10 @@ REGRAS OBRIGATÓRIAS:
       city: string,
       uf: string,
       profFilter: string
-    ): Promise<{ elements: OsmElement[]; usedSource: string; detectedUf?: string }> => {
+    ): Promise<{ elements: OsmElement[]; usedSource: string; detectedUf?: string; providerError?: string }> => {
       const globalProspectCache = globalThis as unknown as GlobalProspectCache;
       const cityCache = (globalProspectCache.__osmCityCache ||= new Map());
-      const cKey = `${uf}|${city.toLowerCase()}|${profFilter.toLowerCase()}`;
+      const cKey = `${uf}|${city.toLowerCase()}|${profFilter.toLowerCase()}|${safeRadiusKm}km`;
       const cachedCity = cityCache.get(cKey);
       if (cachedCity && Date.now() - cachedCity.ts < 5 * 60 * 1000) {
         return cachedCity;
@@ -4709,10 +4718,13 @@ REGRAS OBRIGATÓRIAS:
 
       const center = await geocodeCityOsm(city, uf);
       const effectiveUf = (safeState === 'TODOS' && center.detectedUf) ? center.detectedUf : uf;
-      const [overpassElements, nomPois] = await Promise.all([
-        queryOverpassPlaces(center.lat, center.lng, 15000, profFilter),
-        queryNominatimPois(city, effectiveUf, profFilter, center.lat, center.lng),
-      ]);
+      const overpassRes = await queryOverpassPlaces(center.lat, center.lng, safeRadiusMeters, profFilter);
+      const overpassElements = overpassRes.elements;
+      // Só consulta Nominatim se Overpass retornar menos de 5 resultados (evita 429 do Nominatim)
+      const nomPois =
+        overpassElements.length < 5
+          ? await queryNominatimPois(city, effectiveUf, profFilter, center.lat, center.lng)
+          : [];
       const seenNames = new Set<string>();
       const elements: OsmElement[] = [];
       for (const el of [...overpassElements, ...nomPois]) {
@@ -4721,7 +4733,7 @@ REGRAS OBRIGATÓRIAS:
         if (!matchesProfessionStrict(el, profFilter)) continue;
         seenNames.add(nameKey);
         elements.push(el);
-        if (elements.length >= 15) break;
+        if (elements.length >= 20) break;
       }
 
       const usedSource = overpassElements.length > 0 ? 'openstreetmap-overpass' : 'openstreetmap-nominatim';
@@ -4729,13 +4741,18 @@ REGRAS OBRIGATÓRIAS:
       if (tagged.length > 0) {
         setBoundedOsmCache(cityCache, cKey, { ts: Date.now(), elements: tagged, usedSource, detectedUf: center.detectedUf });
       }
-      return { elements: tagged, usedSource, detectedUf: center.detectedUf };
+      return {
+        elements: tagged,
+        usedSource,
+        detectedUf: center.detectedUf,
+        providerError: tagged.length === 0 ? overpassRes.error : undefined,
+      };
     };
 
     const globalProspectCache = globalThis as unknown as GlobalProspectCache;
     const osmCache = (globalProspectCache.__osmProspectCache ||= new Map());
     const inFlight = (globalProspectCache.__osmInFlight ||= new Map());
-    const prospectKey = `${safeState === 'TODOS' ? 'ANY' : resolvedUf}|${normalizedCityInput ? targetCity.toLowerCase() : '__STATE_WIDE__'}|${safeProf.toLowerCase()}`;
+    const prospectKey = `${safeState === 'TODOS' ? 'ANY' : resolvedUf}|${normalizedCityInput ? targetCity.toLowerCase() : '__STATE_WIDE__'}|${safeProf.toLowerCase()}|${safeRadiusKm}km`;
     const cached = osmCache.get(prospectKey);
     if (cached && Date.now() - cached.ts < 20 * 60 * 1000) {
       return reply.send({
@@ -4836,28 +4853,28 @@ REGRAS OBRIGATÓRIAS:
       let loader = inFlight.get(prospectKey);
       if (!loader) {
         loader = (async () => {
-          // Caso 1: Apenas Estado (UF) selecionado sem cidade digitada -> Busca rápida na Capital (raio 15km)
+          // Caso 1: Apenas Estado (UF) selecionado sem cidade digitada -> Busca rápida na Capital
           if (!normalizedCityInput && safeState !== 'TODOS') {
             const res = await fetchRealCityElements(ufMeta.capital, resolvedUf, safeProf);
-            return { elements: res.elements.slice(0, 15), usedSource: res.usedSource, finalUf: resolvedUf };
+            return { elements: res.elements.slice(0, 20), usedSource: res.usedSource, finalUf: resolvedUf, providerError: res.providerError };
           }
 
-          // Caso 2: Município específico digitado/selecionado -> Busca direta por raio 15km (sem loops multi-cidade)
+          // Caso 2: Município específico digitado/selecionado -> Busca direta pelo raio escolhido
           const primaryRes = await fetchRealCityElements(targetCity, resolvedUf, safeProf);
           const finalUf = (safeState === 'TODOS' && primaryRes.detectedUf) ? primaryRes.detectedUf : resolvedUf;
-          return { elements: primaryRes.elements.slice(0, 15), usedSource: primaryRes.usedSource, finalUf };
+          return { elements: primaryRes.elements.slice(0, 20), usedSource: primaryRes.usedSource, finalUf, providerError: primaryRes.providerError };
         })();
         inFlight.set(prospectKey, loader);
       }
 
-      let loadResult: { elements: OsmElement[]; usedSource: string; finalUf: string };
+      let loadResult: { elements: OsmElement[]; usedSource: string; finalUf: string; providerError?: string };
       try {
         loadResult = await loader;
       } finally {
         inFlight.delete(prospectKey);
       }
 
-      const { elements, usedSource, finalUf } = loadResult;
+      const { elements, usedSource, finalUf, providerError } = loadResult;
       const seenNames = new Set<string>();
       const opportunities = elements
         .filter((el): el is OsmElement & { tags: Record<string, string> } => Boolean(el?.tags?.name && typeof el.tags.name === 'string'))
@@ -4923,6 +4940,7 @@ REGRAS OBRIGATÓRIAS:
         opportunities,
         fallback: false,
         source: usedSource,
+        ...(opportunities.length === 0 && providerError ? { providerError } : {}),
       });
     } catch (err: unknown) {
       logNonFatalError('Server.aiProspection', err);

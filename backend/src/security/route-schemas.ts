@@ -270,6 +270,7 @@ export const aiProspectionBodySchema = {
     profession: { type: 'string', maxLength: 120 },
     state: { type: 'string', maxLength: 20 },
     city: { type: 'string', maxLength: 120 },
+    radiusKm: { type: 'number', minimum: 5, maximum: 100 },
   },
 } as const;
 

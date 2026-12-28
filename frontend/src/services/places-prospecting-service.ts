@@ -69,10 +69,10 @@ function getSectorSearchSpec(profFilter: string): SectorSearchSpec {
   }
   if (p.includes('recursos humanos') || p.includes('departamento pessoal') || p.includes('recrutamento') || p === 'rh' || p.includes(' rh')) {
     return {
-      selectors: ['["office"="employment_agency"]["name"]'],
+      selectors: ['["office"~"employment_agency|consulting|association|company"]["name"]'],
       terms: ['recursos humanos', 'recrutamento', 'agência de empregos', 'consultoria rh', 'treinamento'],
-      allowedTags: { office: ['employment_agency'] },
-      nameKeywords: ['recursos humanos', 'recrutamento', 'selecao', 'emprego', 'empregos', 'departamento pessoal', 'talentos', 'treinamento'],
+      allowedTags: { office: ['employment_agency', 'consulting'] },
+      nameKeywords: ['recursos humanos', 'recrutamento', 'selecao', 'emprego', 'empregos', 'departamento pessoal', 'talentos', 'treinamento', 'consultoria', 'rh', 'gente', 'gestao de pessoas', 'sindicato', 'trabalho'],
     };
   }
   if (p.includes('direito') || p.includes('juridic') || p.includes('advocacia') || p.includes('advogad')) {
@@ -268,6 +268,7 @@ export interface PlacesSearchFilter {
   profession?: string;
   state?: string;
   city?: string;
+  radiusKm?: number;
   skipBackend?: boolean;
 }
 
@@ -413,21 +414,17 @@ export class PlacesProspectingService {
     }
 
     const spec = getSectorSearchSpec(prof);
-    const poles = [
-      { lat: Number(centerLat.toFixed(6)), lng: Number(centerLng.toFixed(6)) },
-      { lat: Number((centerLat + 0.045).toFixed(6)), lng: Number((centerLng + 0.035).toFixed(6)) },
-      { lat: Number((centerLat - 0.040).toFixed(6)), lng: Number((centerLng - 0.035).toFixed(6)) },
-    ];
-    const buildOverpassFallbackQuery = (selectors: string[], radiusMeters: number) =>
-      `[out:json][timeout:12];${poles
-        .map((p) => `(${selectors.map((s) => `nwr${s}(around:${radiusMeters},${p.lat},${p.lng});`).join('')});out center 15;`)
-        .join('')}`;
-    const query = buildOverpassFallbackQuery(spec.selectors, 15000);
+    const radiusMeters = Math.max(10, Math.min(100, Math.round(filter.radiusKm || 25))) * 1000;
+    const cLat = Number(centerLat.toFixed(6));
+    const cLng = Number(centerLng.toFixed(6));
+    const query = `[out:json][timeout:14];(${spec.selectors
+      .map((s) => `nw${s}(around:${radiusMeters},${cLat},${cLng});`)
+      .join('')});out center 25;`;
 
     const seen = new Set<string>();
     const results: PlaceOpportunity[] = [];
     const ovController = new AbortController();
-    const ovTimeout = setTimeout(() => ovController.abort(), 12000);
+    const ovTimeout = setTimeout(() => ovController.abort(), 16000);
     const pushOverpassElements = (elements: Array<{ id?: number | string; lat?: number; lon?: number; center?: { lat?: number; lon?: number }; tags?: Record<string, string> }>) => {
       for (const el of elements) {
         const name = String(el?.tags?.name || '').trim();

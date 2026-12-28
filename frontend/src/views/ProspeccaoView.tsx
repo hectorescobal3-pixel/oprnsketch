@@ -92,9 +92,11 @@ export const ProspeccaoView: React.FC = () => {
   const [selectedState, setSelectedState] = useState<string>('TODOS');
   const [isStateDropdownOpen, setIsStateDropdownOpen] = useState(false);
   const [cityOrSearchInput, setCityOrSearchInput] = useState<string>('');
+  const [radiusKm, setRadiusKm] = useState<number>(25);
   const [stateMunicipalities, setStateMunicipalities] = useState<string[]>([]);
   const [isCityDropdownOpen, setIsCityDropdownOpen] = useState(false);
   const [isSearchingB2B, setIsSearchingB2B] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
 
   // 2. Resultados da Busca (Mapa + Base Dinâmica)
   const [opportunities, setOpportunities] = useState<PlaceOpportunity[]>([]);
@@ -188,15 +190,17 @@ export const ProspeccaoView: React.FC = () => {
   const b2bMemCacheRef = useRef<Map<string, { ts: number; opps: PlaceOpportunity[]; leads: B2BLead[] }>>(new Map());
 
   // Executa busca ativa no backend protegido (/api/ai/prospection) e atualiza mapa + tabela (sem disparar IA automaticamente)
-  const handleExecuteSearch = async (overrideCity?: string, overrideState?: string) => {
+  const handleExecuteSearch = async (overrideCity?: string, overrideState?: string, overrideRadiusKm?: number) => {
     const targetCity = (overrideCity !== undefined ? overrideCity : cityOrSearchInput).trim();
     const targetState = overrideState !== undefined ? overrideState : selectedState;
+    const targetRadiusKm = overrideRadiusKm !== undefined ? overrideRadiusKm : radiusKm;
     const activeUid = getFirebaseAuthClient()?.currentUser?.uid || activeProfile.ownerUid || 'anon';
-    const cacheKey = `opensketch_b2b_${activeUid}_${selectedProfession.toLowerCase()}_${targetState.toLowerCase()}_${targetCity.toLowerCase()}`;
+    const cacheKey = `opensketch_b2b_${activeUid}_${selectedProfession.toLowerCase()}_${targetState.toLowerCase()}_${targetCity.toLowerCase()}_${targetRadiusKm}km`;
 
     setIsCityDropdownOpen(false);
+    setSearchError(null);
 
-    // 1. Retorno instantâneo (0ms) se já estiver em cache recente (10 min) — isolado por uid
+    // 1. Retorno instantâneo (0ms) se já estiver em cache recente (10 min) — isolado por uid e raio
     const memHit = b2bMemCacheRef.current.get(cacheKey);
     if (memHit && Date.now() - memHit.ts < 10 * 60 * 1000) {
       setOpportunities(memHit.opps);
@@ -207,7 +211,7 @@ export const ProspeccaoView: React.FC = () => {
       const rawCached = localStorage.getItem(cacheKey);
       if (rawCached) {
         const parsed = JSON.parse(rawCached);
-        if (parsed && Array.isArray(parsed.opps) && Date.now() - Number(parsed.ts || 0) < 10 * 60 * 1000) {
+        if (parsed && Array.isArray(parsed.opps) && parsed.opps.length > 0 && Date.now() - Number(parsed.ts || 0) < 10 * 60 * 1000) {
           b2bMemCacheRef.current.set(cacheKey, parsed);
           setOpportunities(parsed.opps);
           setSearchedLeads(parsed.leads || []);
@@ -220,7 +224,8 @@ export const ProspeccaoView: React.FC = () => {
 
     setIsSearchingB2B(true);
     const controller = new AbortController();
-    const abortTimer = setTimeout(() => controller.abort(), 15000);
+    const abortTimer = setTimeout(() => controller.abort(), 28000);
+    let backendFailureReason: string | null = null;
 
     try {
       try {
@@ -236,6 +241,7 @@ export const ProspeccaoView: React.FC = () => {
             profession: selectedProfession,
             state: targetState,
             city: targetCity,
+            radiusKm: targetRadiusKm,
           }),
         });
         clearTimeout(abortTimer);
@@ -243,7 +249,7 @@ export const ProspeccaoView: React.FC = () => {
         const contentType = res.headers.get('content-type') || '';
         if (res.ok && contentType.includes('application/json')) {
           const data = await res.json();
-          if (Array.isArray(data?.opportunities)) {
+          if (Array.isArray(data?.opportunities) && data.opportunities.length > 0) {
             const opps: PlaceOpportunity[] = (data.opportunities as Array<Partial<PlaceOpportunity> & { category?: string; address?: string; phone?: string; latitude?: number; longitude?: number }>).map((raw, idx) => {
               const lat = typeof raw.coordinates?.lat === 'number' ? raw.coordinates.lat : (typeof raw.latitude === 'number' ? raw.latitude : -14.235);
               const lng = typeof raw.coordinates?.lng === 'number' ? raw.coordinates.lng : (typeof raw.longitude === 'number' ? raw.longitude : -51.925);
@@ -289,49 +295,73 @@ export const ProspeccaoView: React.FC = () => {
             }));
             setOpportunities(opps);
             setSearchedLeads(mappedLeads);
-            if (opps.length > 0) {
-              const cachePayload = { ts: Date.now(), opps, leads: mappedLeads };
-              b2bMemCacheRef.current.set(cacheKey, cachePayload);
-              try {
-                localStorage.setItem(cacheKey, JSON.stringify(cachePayload));
-              } catch (err: unknown) {
-                logClientWarning('ProspeccaoView.action', err);
-              }
+            const cachePayload = { ts: Date.now(), opps, leads: mappedLeads };
+            b2bMemCacheRef.current.set(cacheKey, cachePayload);
+            try {
+              localStorage.setItem(cacheKey, JSON.stringify(cachePayload));
+            } catch (err: unknown) {
+              logClientWarning('ProspeccaoView.action', err);
             }
             return;
           }
+          if (data?.providerError) {
+            backendFailureReason = `Serviço de mapa temporariamente instável (${data.providerError}).`;
+          }
+        } else {
+          const errPayload = (await res.json().catch(() => ({}))) as { message?: string };
+          backendFailureReason =
+            errPayload.message ||
+            (res.status === 429
+              ? 'Muitas buscas em sequência (HTTP 429). Aguarde um instante.'
+              : res.status === 401 || res.status === 403
+              ? `Acesso não autorizado à busca B2B (HTTP ${res.status}).`
+              : `Servidor de prospecção indisponível (HTTP ${res.status}).`);
         }
       } catch (err: unknown) {
         clearTimeout(abortTimer);
+        if (err instanceof Error && err.name === 'AbortError') {
+          backendFailureReason = 'A busca excedeu o tempo limite do servidor (28s).';
+        } else {
+          backendFailureReason = 'Falha de conexão com o servidor de prospecção.';
+        }
         logClientWarning('ProspeccaoView.backendProspectionFallback', err);
       }
 
+      // Fallback direto client-side via OpenStreetMap Overpass usando o mesmo raio
       const fallbackResults = await PlacesProspectingService.searchPlaces({
         profession: selectedProfession,
         state: targetState,
         city: targetCity,
         query: targetCity,
+        radiusKm: targetRadiusKm,
         skipBackend: true,
       });
       setOpportunities(fallbackResults);
-      if (targetCity || targetState !== 'TODOS') {
-        setSearchedLeads(
-          fallbackResults.map((opp) => ({
-            id: opp.id,
-            companyName: opp.name,
-            cnpj: opp.cnpj || 'Não informado',
-            segment: opp.profession,
-            fitScore: opp.fitScore,
-            estimatedVolume: opp.estimatedVolume || 'Estimativa indisponível',
-            region: `${opp.city} - ${opp.state}`,
-            status: 'NOVO',
-            contactPerson: 'Responsável Comercial',
-            contactPhone: opp.phoneNumber,
-            contactEmail: opp.email,
-            notes: [opp.notes],
-            lastInteraction: new Date().toLocaleDateString('pt-BR'),
-          }))
-        );
+      if (fallbackResults.length > 0 && (targetCity || targetState !== 'TODOS')) {
+        const mappedFallback: B2BLead[] = fallbackResults.map((opp) => ({
+          id: opp.id,
+          companyName: opp.name,
+          cnpj: opp.cnpj || 'Não informado',
+          segment: opp.profession,
+          fitScore: opp.fitScore,
+          estimatedVolume: opp.estimatedVolume || 'Estimativa indisponível',
+          region: `${opp.city} - ${opp.state}`,
+          status: 'NOVO',
+          contactPerson: 'Responsável Comercial',
+          contactPhone: opp.phoneNumber,
+          contactEmail: opp.email,
+          notes: [opp.notes],
+          lastInteraction: new Date().toLocaleDateString('pt-BR'),
+        }));
+        setSearchedLeads(mappedFallback);
+        setSearchError(null);
+      } else {
+        setSearchedLeads([]);
+        if (backendFailureReason) {
+          setSearchError(
+            `${backendFailureReason} Tente aumentar o raio (${targetRadiusKm} km → 50/100 km) ou explore diretamente no Google Maps.`
+          );
+        }
       }
     } finally {
       setIsSearchingB2B(false);
@@ -946,6 +976,36 @@ export const ProspeccaoView: React.FC = () => {
                   </button>
                 )}
               </div>
+
+              {/* Seletor Compacto de Raio de Busca */}
+              <select
+                aria-label="Raio da busca em quilômetros"
+                value={radiusKm}
+                onChange={(e) => {
+                  const nextR = Number(e.target.value) || 25;
+                  setRadiusKm(nextR);
+                  if (cityOrSearchInput.trim() || selectedState !== 'TODOS') {
+                    void handleExecuteSearch(cityOrSearchInput, selectedState, nextR);
+                  }
+                }}
+                style={{
+                  height: '34px',
+                  padding: '0 10px',
+                  backgroundColor: '#1C1E22',
+                  border: '1px solid #2C4257',
+                  borderRadius: '7px',
+                  color: '#D9DEE4',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  outline: 'none',
+                }}
+              >
+                <option value={10}>Raio: 10 km</option>
+                <option value={25}>Raio: 25 km</option>
+                <option value={50}>Raio: 50 km</option>
+                <option value={100}>Raio: 100 km</option>
+              </select>
 
               {/* Botão Compacto de Pesquisa Ativa (34px) */}
               <button
@@ -1638,7 +1698,43 @@ export const ProspeccaoView: React.FC = () => {
               Atualizada dinamicamente conforme as buscas e filtros realizados acima.
             </span>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            {(() => {
+              const gmapsQuery = [
+                selectedProfession !== 'Todas as Profissões' ? selectedProfession : 'empresas',
+                cityOrSearchInput.trim(),
+                selectedState !== 'TODOS' ? selectedState : 'Brasil',
+              ]
+                .filter(Boolean)
+                .join(' ');
+              const gmapsUrl = toSafeExternalHttpUrl(
+                `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(gmapsQuery)}`
+              );
+              return gmapsUrl ? (
+                <a
+                  href={gmapsUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{
+                    height: '32px',
+                    padding: '4px 12px',
+                    backgroundColor: '#1B2430',
+                    border: '1px solid #3D5A73',
+                    borderRadius: '6px',
+                    color: '#93C5FD',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    textDecoration: 'none',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                  }}
+                >
+                  <span>🗺️</span>
+                  <span>Explorar no Google Maps</span>
+                </a>
+              ) : null;
+            })()}
             {hasActiveSearch && (
               <button
                 type="button"
@@ -1649,6 +1745,7 @@ export const ProspeccaoView: React.FC = () => {
                   setOpportunities([]);
                   setGeneratedPhrases([]);
                   setSelectedOpp(null);
+                  setSearchError(null);
                 }}
                 style={{
                   height: '32px',
@@ -1701,9 +1798,110 @@ export const ProspeccaoView: React.FC = () => {
           <div style={{ padding: '28px', textAlign: 'center', color: '#8A96A3', fontSize: '14px' }}>
             Nenhuma busca realizada ainda. Selecione um Estado (UF) ou pesquise uma cidade/termo acima para visualizar oportunidades reais.
           </div>
+        ) : searchError ? (
+          <div
+            role="alert"
+            style={{
+              padding: '20px',
+              borderRadius: '10px',
+              backgroundColor: 'rgba(239, 68, 68, 0.12)',
+              border: '1px solid #EF4444',
+              color: '#FECACA',
+              fontSize: '13.5px',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              gap: '12px',
+              textAlign: 'center',
+            }}
+          >
+            <div>⚠️ {searchError}</div>
+            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', justifyContent: 'center' }}>
+              <button
+                type="button"
+                onClick={() => void handleExecuteSearch()}
+                style={{
+                  padding: '8px 16px',
+                  borderRadius: '7px',
+                  border: '1px solid #60A5FA',
+                  backgroundColor: '#2563EB',
+                  color: '#FFFFFF',
+                  fontSize: '12.5px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                🔄 Tentar novamente
+              </button>
+              {(() => {
+                const gmapsQuery = [
+                  selectedProfession !== 'Todas as Profissões' ? selectedProfession : 'empresas',
+                  cityOrSearchInput.trim(),
+                  selectedState !== 'TODOS' ? selectedState : 'Brasil',
+                ]
+                  .filter(Boolean)
+                  .join(' ');
+                const gmapsUrl = toSafeExternalHttpUrl(
+                  `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(gmapsQuery)}`
+                );
+                return gmapsUrl ? (
+                  <a
+                    href={gmapsUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style={{
+                      padding: '8px 16px',
+                      borderRadius: '7px',
+                      border: '1px solid #3D5A73',
+                      backgroundColor: '#1B2430',
+                      color: '#93C5FD',
+                      fontSize: '12.5px',
+                      fontWeight: 600,
+                      textDecoration: 'none',
+                    }}
+                  >
+                    🗺️ Explorar no Google Maps
+                  </a>
+                ) : null;
+              })()}
+            </div>
+          </div>
         ) : displayedLeads.length === 0 ? (
-          <div style={{ padding: '28px', textAlign: 'center', color: '#8A96A3', fontSize: '14px' }}>
-            Nenhum resultado correspondente encontrado para o filtro aplicado. Tente outro município ou termo de busca.
+          <div style={{ padding: '28px', textAlign: 'center', color: '#8A96A3', fontSize: '14px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px' }}>
+            <div>
+              Nenhum estabelecimento mapeado no OpenStreetMap em um raio de {radiusKm} km para este filtro. Tente aumentar o raio ou explorar diretamente no Google Maps.
+            </div>
+            {(() => {
+              const gmapsQuery = [
+                selectedProfession !== 'Todas as Profissões' ? selectedProfession : 'empresas',
+                cityOrSearchInput.trim(),
+                selectedState !== 'TODOS' ? selectedState : 'Brasil',
+              ]
+                .filter(Boolean)
+                .join(' ');
+              const gmapsUrl = toSafeExternalHttpUrl(
+                `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(gmapsQuery)}`
+              );
+              return gmapsUrl ? (
+                <a
+                  href={gmapsUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{
+                    padding: '8px 16px',
+                    borderRadius: '7px',
+                    border: '1px solid #3D5A73',
+                    backgroundColor: '#1B2430',
+                    color: '#93C5FD',
+                    fontSize: '13px',
+                    fontWeight: 600,
+                    textDecoration: 'none',
+                  }}
+                >
+                  🗺️ Explorar no Google Maps
+                </a>
+              ) : null;
+            })()}
           </div>
         ) : (
           <div style={{ overflowX: 'auto' }}>
@@ -1785,24 +1983,54 @@ export const ProspeccaoView: React.FC = () => {
                       </span>
                     </td>
                     <td style={{ padding: '14px 16px', textAlign: 'right' }}>
-                      {lead.status !== 'CONVERTIDO' && (
-                        <button
-                          type="button"
-                          onClick={() => handleConvertLead(lead)}
-                          style={{
-                            padding: '6px 12px',
-                            backgroundColor: '#1E252F',
-                            border: '1px solid #10B981',
-                            borderRadius: '6px',
-                            color: '#6EE7B7',
-                            fontSize: '12px',
-                            fontWeight: 600,
-                            cursor: 'pointer',
-                          }}
-                        >
-                          Converter em Cliente
-                        </button>
-                      )}
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                        {(() => {
+                          const leadMapsUrl = toSafeExternalHttpUrl(
+                            `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+                              `${lead.companyName} ${lead.region || ''}`.trim()
+                            )}`
+                          );
+                          return leadMapsUrl ? (
+                            <a
+                              href={leadMapsUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              style={{
+                                padding: '6px 10px',
+                                backgroundColor: '#16191E',
+                                border: '1px solid #3D5A73',
+                                borderRadius: '6px',
+                                color: '#93C5FD',
+                                fontSize: '12px',
+                                fontWeight: 600,
+                                textDecoration: 'none',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              📍 Google Maps
+                            </a>
+                          ) : null;
+                        })()}
+                        {lead.status !== 'CONVERTIDO' && (
+                          <button
+                            type="button"
+                            onClick={() => handleConvertLead(lead)}
+                            style={{
+                              padding: '6px 12px',
+                              backgroundColor: '#1E252F',
+                              border: '1px solid #10B981',
+                              borderRadius: '6px',
+                              color: '#6EE7B7',
+                              fontSize: '12px',
+                              fontWeight: 600,
+                              cursor: 'pointer',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            Converter em Cliente
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
