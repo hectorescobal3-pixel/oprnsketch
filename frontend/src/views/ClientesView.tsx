@@ -81,6 +81,7 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
     existingClient: ClientRecord;
   } | null>(null);
   const importFileRef = useRef<HTMLInputElement | null>(null);
+  const cameraFileRef = useRef<HTMLInputElement | null>(null);
 
   const findDuplicateClient = (docValue: string, phoneValue: string, emailValue: string, ignoreId?: string) => {
     const cleanDoc = sanitizeCpfCnpj(docValue);
@@ -262,9 +263,32 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
         }),
       });
 
-      const data = await res.json();
+      const data = (await res.json().catch(() => ({}))) as {
+        extracted?: {
+          nome?: string;
+          cpf?: string;
+          rg?: string;
+          endereco?: string;
+          telefone?: string;
+          email?: string;
+          contexto?: string;
+        } | null;
+        fallback?: boolean;
+        message?: string;
+      };
 
-      if (!res.ok || data.fallback || !data.extracted) {
+      if (!res.ok) {
+        const statusHint =
+          res.status === 413
+            ? 'Arquivo grande demais para envio (HTTP 413). Reduza o tamanho para até 5 MB.'
+            : res.status === 429
+            ? data.message || 'Limite diário ou por minuto de extrações atingido (HTTP 429).'
+            : data.message || `Falha ao ler documento no servidor (HTTP ${res.status}).`;
+        setExtractMessage({ type: 'error', text: statusHint });
+        return;
+      }
+
+      if (data.fallback || !data.extracted) {
         setExtractMessage({
           type: 'info',
           text: data.message || 'Não foi possível extrair automaticamente. Preencha os campos manualmente.',
@@ -273,44 +297,101 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
       }
 
       const ext = data.extracted;
-      if (ext.nome) setFormName(sanitizePlainText(ext.nome));
+      const preservedFields: string[] = [];
       let hasInvalidExtractedDoc = false;
+
+      let nextCpf = formCpf;
+      let nextPhone = formPhone;
+      let nextEmail = formEmail;
+
+      if (ext.nome) {
+        if (!formName.trim()) setFormName(sanitizePlainText(ext.nome));
+        else preservedFields.push('Nome');
+      }
       if (ext.cpf) {
         const formattedDoc = formatCpfCnpj(sanitizePlainText(ext.cpf));
-        setFormCpf(formattedDoc);
-        const docCheck = validateCpfCnpj(formattedDoc);
-        if (docCheck.status !== 'valid' && docCheck.status !== 'empty') {
-          hasInvalidExtractedDoc = true;
+        if (!formCpf.trim()) {
+          setFormCpf(formattedDoc);
+          setCpfValidationError(null);
+          nextCpf = formattedDoc;
+          const docCheck = validateCpfCnpj(formattedDoc);
+          if (docCheck.status !== 'valid' && docCheck.status !== 'empty') {
+            hasInvalidExtractedDoc = true;
+          }
+        } else {
+          preservedFields.push('CPF/CNPJ');
         }
       }
-      if (ext.telefone) setFormPhone(sanitizePhone(ext.telefone));
-      if (ext.email) setFormEmail(sanitizeEmail(ext.email));
-      if (ext.contexto) setFormContext(sanitizePlainText(ext.contexto));
+      if (ext.rg) {
+        if (!formRg.trim()) {
+          setFormRg(sanitizePlainText(ext.rg).slice(0, 14));
+          setRgValidationError(null);
+        } else {
+          preservedFields.push('RG');
+        }
+      }
+      if (ext.endereco) {
+        if (!formAddress.trim()) setFormAddress(sanitizePlainText(ext.endereco).slice(0, 200));
+        else preservedFields.push('Endereço');
+      }
+      if (ext.telefone) {
+        let phoneDigits = sanitizePhone(ext.telefone).replace(/\D/g, '');
+        if ((phoneDigits.length === 12 || phoneDigits.length === 13) && phoneDigits.startsWith('55')) {
+          phoneDigits = phoneDigits.slice(2);
+        }
+        const formattedPhone = formatBrazilianPhone(phoneDigits);
+        if (!formPhone.trim()) {
+          setFormPhone(formattedPhone);
+          setPhoneValidationError(null);
+          nextPhone = formattedPhone;
+        } else {
+          preservedFields.push('Telefone');
+        }
+      }
+      if (ext.email) {
+        const cleanExtEmail = sanitizeEmail(ext.email);
+        if (!formEmail.trim()) {
+          setFormEmail(cleanExtEmail);
+          nextEmail = cleanExtEmail;
+        } else {
+          preservedFields.push('E-mail');
+        }
+      }
+      if (ext.contexto) {
+        if (!formContext.trim()) setFormContext(sanitizePlainText(ext.contexto));
+        else preservedFields.push('Observações');
+      }
+
+      // Se estiver em Cadastro Rápido mas o documento trouxe campos extras, expande para evitar erro escondido
+      if (!showMoreFields && (ext.cpf || ext.rg || ext.endereco || ext.email)) {
+        setShowMoreFields(true);
+      }
+
       setFormOrigin('DOCUMENTO_IA');
 
-      const dupFromOcr = findDuplicateClient(
-        ext.cpf ? formatCpfCnpj(sanitizePlainText(ext.cpf)) : '',
-        ext.telefone ? sanitizePhone(ext.telefone) : '',
-        ext.email ? sanitizeEmail(ext.email) : '',
-        editingClient?.id
-      );
+      const dupFromOcr = findDuplicateClient(nextCpf, nextPhone, nextEmail, editingClient?.id);
       setDuplicateAlert(dupFromOcr);
+
+      const preservedNote =
+        preservedFields.length > 0
+          ? ` Campos já preenchidos preservados: ${preservedFields.join(', ')}.`
+          : '';
 
       setExtractMessage(
         hasInvalidExtractedDoc
           ? {
               type: 'info',
-              text: 'Dados extraídos! Atenção: o CPF/CNPJ lido parece incorreto ou incompleto — confira os dígitos antes de salvar.',
+              text: `Dados extraídos! Atenção: o CPF/CNPJ lido parece incompleto ou incorreto — confira antes de salvar.${preservedNote}`,
             }
           : {
               type: 'success',
-              text: 'Dados e contexto extraídos! Confira os campos abaixo antes de salvar.',
+              text: `Dados extraídos com sucesso! Confira os campos abaixo antes de salvar.${preservedNote}`,
             }
       );
     } catch {
       setExtractMessage({
         type: 'error',
-        text: 'Erro de comunicação ao processar arquivo. Preencha manualmente.',
+        text: 'Erro de comunicação ao enviar o arquivo. Verifique sua conexão e tente novamente.',
       });
     } finally {
       setIsExtracting(false);
@@ -872,6 +953,14 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
             style={{ display: 'none' }}
             onChange={handleImportDocument}
           />
+          <input
+            ref={cameraFileRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            style={{ display: 'none' }}
+            onChange={handleImportDocument}
+          />
           <div
             className="responsive-modal-card"
             role="dialog"
@@ -916,30 +1005,54 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
               </button>
             </div>
 
-            {/* Botão Compacto de Importação Inteligente (34px) */}
+            {/* Botões Separados de Importação Inteligente: Câmera Mobile + Arquivo */}
             <div style={{ marginBottom: '18px' }}>
-              <button
-                type="button"
-                disabled={isExtracting}
-                onClick={() => importFileRef.current?.click()}
-                style={{
-                  height: '34px',
-                  padding: '6px 14px',
-                  backgroundColor: '#16191E',
-                  border: '1px solid #3D5A73',
-                  borderRadius: '7px',
-                  color: '#93C5FD',
-                  fontSize: '12px',
-                  fontWeight: 600,
-                  cursor: isExtracting ? 'wait' : 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                }}
-              >
-                <span>📎</span>
-                <span>{isExtracting ? 'Extraindo dados...' : 'Importar de foto ou arquivo (IA)'}</span>
-              </button>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  disabled={isExtracting}
+                  onClick={() => cameraFileRef.current?.click()}
+                  style={{
+                    height: '36px',
+                    padding: '6px 14px',
+                    backgroundColor: '#1B2430',
+                    border: '1px solid #3D5A73',
+                    borderRadius: '8px',
+                    color: '#93C5FD',
+                    fontSize: '12.5px',
+                    fontWeight: 600,
+                    cursor: isExtracting ? 'wait' : 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                  }}
+                >
+                  <span>📷</span>
+                  <span>{isExtracting ? 'Lendo foto...' : 'Tirar Foto'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isExtracting}
+                  onClick={() => importFileRef.current?.click()}
+                  style={{
+                    height: '36px',
+                    padding: '6px 14px',
+                    backgroundColor: '#16191E',
+                    border: '1px solid #3D5A73',
+                    borderRadius: '8px',
+                    color: '#CBD5E1',
+                    fontSize: '12.5px',
+                    fontWeight: 600,
+                    cursor: isExtracting ? 'wait' : 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                  }}
+                >
+                  <span>📎</span>
+                  <span>{isExtracting ? 'Extraindo dados...' : 'Enviar Arquivo'}</span>
+                </button>
+              </div>
 
               {extractMessage && (
                 <div

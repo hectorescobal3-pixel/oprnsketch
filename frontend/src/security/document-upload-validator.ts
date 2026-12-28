@@ -1,7 +1,7 @@
 export const MAX_DOCUMENT_IMPORT_BYTES = 5 * 1024 * 1024;
 
 export const DOCUMENT_IMPORT_ACCEPT =
-  '.jpg,.jpeg,.png,.webp,.pdf,.txt,.csv,.xlsx,.docx,image/jpeg,image/png,image/webp,application/pdf,text/plain,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  '.jpg,.jpeg,.png,.webp,.heic,.heif,.pdf,.txt,.csv,.xlsx,.docx,image/jpeg,image/png,image/webp,image/heic,image/heif,application/pdf,text/plain,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
 export const DOC_ONLY_IMPORT_ACCEPT =
   '.pdf,.txt,.csv,.xlsx,.docx,application/pdf,text/plain,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -10,6 +10,8 @@ const ALLOWED_MIMES = new Set([
   'image/jpeg',
   'image/png',
   'image/webp',
+  'image/heic',
+  'image/heif',
   'application/pdf',
   'text/plain',
   'text/csv',
@@ -22,6 +24,8 @@ const EXT_TO_MIME: Record<string, string> = {
   jpeg: 'image/jpeg',
   png: 'image/png',
   webp: 'image/webp',
+  heic: 'image/heic',
+  heif: 'image/heif',
   pdf: 'application/pdf',
   txt: 'text/plain',
   csv: 'text/csv',
@@ -117,14 +121,17 @@ export async function compressRasterImageDataUrl(
   file: File,
   sourceMime: string,
   maxDimension = 1600,
-  quality = 0.82
-): Promise<{ dataUrl: string; mimeType: string; sizeBytes: number; compressed: boolean }> {
+  quality = 0.82,
+  forceConvertToJpeg = false
+): Promise<{ dataUrl: string; mimeType: string; sizeBytes: number; compressed: boolean; decodedOk?: boolean }> {
   const shouldAttemptCompression =
-    file.size > 1.2 * 1024 * 1024 && typeof document !== 'undefined' && typeof URL !== 'undefined';
+    (forceConvertToJpeg || file.size > 1.2 * 1024 * 1024) &&
+    typeof document !== 'undefined' &&
+    typeof URL !== 'undefined';
 
   if (!shouldAttemptCompression) {
     const dataUrl = await readFileAsDataUrl(file);
-    return { dataUrl, mimeType: sourceMime, sizeBytes: file.size, compressed: false };
+    return { dataUrl, mimeType: sourceMime, sizeBytes: file.size, compressed: false, decodedOk: true };
   }
 
   const objectUrl = URL.createObjectURL(file);
@@ -153,27 +160,37 @@ export async function compressRasterImageDataUrl(
     canvas.height = height;
     const ctx = canvas.getContext('2d');
     if (!ctx) {
+      if (forceConvertToJpeg) {
+        return { dataUrl: '', mimeType: sourceMime, sizeBytes: file.size, compressed: false, decodedOk: false };
+      }
       const fallbackUrl = await readFileAsDataUrl(file);
-      return { dataUrl: fallbackUrl, mimeType: sourceMime, sizeBytes: file.size, compressed: false };
+      return { dataUrl: fallbackUrl, mimeType: sourceMime, sizeBytes: file.size, compressed: false, decodedOk: true };
     }
     ctx.drawImage(img, 0, 0, width, height);
 
-    const targetMime = sourceMime === 'image/webp' ? 'image/webp' : 'image/jpeg';
+    const targetMime = !forceConvertToJpeg && sourceMime === 'image/webp' ? 'image/webp' : 'image/jpeg';
     const compressedUrl = canvas.toDataURL(targetMime, quality);
     const compressedBytes = estimateDataUrlBytes(compressedUrl);
-    if (compressedBytes > 0 && compressedBytes < file.size) {
+    if (compressedBytes > 0 && (forceConvertToJpeg || compressedBytes < file.size)) {
       return {
         dataUrl: compressedUrl,
         mimeType: targetMime,
         sizeBytes: compressedBytes,
         compressed: true,
+        decodedOk: true,
       };
     }
+    if (forceConvertToJpeg) {
+      return { dataUrl: '', mimeType: sourceMime, sizeBytes: file.size, compressed: false, decodedOk: false };
+    }
     const rawUrl = await readFileAsDataUrl(file);
-    return { dataUrl: rawUrl, mimeType: sourceMime, sizeBytes: file.size, compressed: false };
+    return { dataUrl: rawUrl, mimeType: sourceMime, sizeBytes: file.size, compressed: false, decodedOk: true };
   } catch {
+    if (forceConvertToJpeg) {
+      return { dataUrl: '', mimeType: sourceMime, sizeBytes: file.size, compressed: false, decodedOk: false };
+    }
     const rawUrl = await readFileAsDataUrl(file);
-    return { dataUrl: rawUrl, mimeType: sourceMime, sizeBytes: file.size, compressed: false };
+    return { dataUrl: rawUrl, mimeType: sourceMime, sizeBytes: file.size, compressed: false, decodedOk: true };
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
@@ -188,6 +205,31 @@ export async function prepareDocumentOrImageForUpload(
   const preCheck = resolveSupportedImportMime(file, { skipSizeCheck: true });
   if (!preCheck.ok) {
     return preCheck;
+  }
+
+  const isHeic = preCheck.mimeType === 'image/heic' || preCheck.mimeType === 'image/heif';
+  if (isHeic) {
+    const converted = await compressRasterImageDataUrl(file, preCheck.mimeType, 1600, 0.82, true);
+    if (!converted.decodedOk || !converted.dataUrl) {
+      return {
+        ok: false,
+        reason:
+          'Este navegador não conseguiu converter a foto HEIC/HEIF do iPhone. Envie em JPG/PNG ou tire um print da tela.',
+      };
+    }
+    if (converted.sizeBytes > MAX_DOCUMENT_IMPORT_BYTES) {
+      return {
+        ok: false,
+        reason: 'Foto muito grande mesmo após conversão para JPEG. O limite máximo é de 5 MB.',
+      };
+    }
+    return {
+      ok: true,
+      mimeType: 'image/jpeg',
+      base64Data: converted.dataUrl,
+      sizeBytes: converted.sizeBytes,
+      compressed: true,
+    };
   }
 
   const isRasterImage =

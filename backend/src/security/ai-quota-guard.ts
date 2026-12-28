@@ -610,6 +610,81 @@ export class AiQuotaGuard {
     return { allowed: true, used: nextCount, limit, dayKey };
   }
 
+  public async refundDailyExtractQuota(uid: string, isOwner = false): Promise<void> {
+    if (isOwner) return;
+    const dayKey = getCurrentDayKey();
+    const redisKey = `extract_usage:${uid}:${dayKey}`;
+    const redisClient = this.redis as unknown as RedisQuotaClient;
+
+    if (this.isRedisReady() && typeof redisClient.decr === 'function') {
+      try {
+        const decremented = Number(await redisClient.decr(redisKey));
+        if (decremented < 0 && typeof redisClient.incr === 'function') {
+          await redisClient.incr(redisKey).catch(() => undefined);
+        }
+        return;
+      } catch (err: unknown) {
+        logNonFatalError('AiQuotaGuard.refundDailyExtractQuota.redis', err);
+      }
+    }
+
+    const projectId = getFirestoreProjectId();
+    if (projectId) {
+      const docId = `${uid}_${dayKey}`;
+      try {
+        const client = await this.googleAuth.getClient();
+        const accessToken = (await client.getAccessToken())?.token;
+        if (accessToken) {
+          const docUrl = buildFirestoreDocumentUrl(projectId, `extract_usage/${encodeURIComponent(docId)}`);
+          const getRes = await fetchWithTimeout(
+            docUrl,
+            { headers: { Authorization: `Bearer ${accessToken}` } },
+            5000
+          );
+          if (getRes.ok) {
+            const doc = (await getRes.json()) as {
+              updateTime?: string;
+              fields?: { count?: { integerValue?: string | number } };
+            };
+            const currentCount = Math.max(0, Number(doc?.fields?.count?.integerValue ?? 0) || 0);
+            if (currentCount > 0) {
+              const precond = doc.updateTime
+                ? `?currentDocument.updateTime=${encodeURIComponent(doc.updateTime)}`
+                : '';
+              await fetchWithTimeout(
+                `${docUrl}${precond}`,
+                {
+                  method: 'PATCH',
+                  headers: {
+                    Authorization: `Bearer ${accessToken}`,
+                    'Content-Type': 'application/json',
+                  },
+                  body: JSON.stringify({
+                    fields: {
+                      uid: { stringValue: uid },
+                      dayKey: { stringValue: dayKey },
+                      count: { integerValue: String(currentCount - 1) },
+                      updatedAt: { timestampValue: new Date().toISOString() },
+                    },
+                  }),
+                },
+                5000
+              ).catch(() => undefined);
+              return;
+            }
+          }
+        }
+      } catch (err: unknown) {
+        logNonFatalError('AiQuotaGuard.refundDailyExtractQuota.firestore', err);
+      }
+    }
+
+    const mem = this.memoryExtractUsage.get(uid);
+    if (mem && mem.dayKey === dayKey && mem.count > 0) {
+      this.memoryExtractUsage.set(uid, { count: mem.count - 1, dayKey });
+    }
+  }
+
   /**
    * Cota diária atômica para geração de arte/imagem de anúncios com IA (renova à meia-noite).
    * Plano Pago / Pro: 10/dia (configurável via ADS_IMAGE_DAILY_LIMIT) | Grátis: 0 | Master Owner: ilimitado.
