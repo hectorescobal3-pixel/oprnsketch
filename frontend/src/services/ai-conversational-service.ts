@@ -390,6 +390,48 @@ ${leadsSummary}
   }
 
   /**
+   * Detecta ESTRITAMENTE consultas ao banco/CRM de clientes cadastrados no sistema
+   * (ex.: "meus clientes", "listar clientes", "quantos clientes tenho", "clientes cadastrados").
+   * NUNCA deve disparar para cenários consultivos reais (ex.: "Tem uma cliente que quer...").
+   */
+  public static isExplicitRegisteredClientsLookup(rawQuery: string): boolean {
+    const q = String(rawQuery || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!q) return false;
+    return /\b(meus clientes|minha lista de clientes|lista de clientes|clientes cadastrados|listar clientes|ver clientes|mostrar clientes|consultar clientes|quantos clientes|quais (sao )?(os )?meus clientes|historico (de )?clientes|base de clientes|carteira de clientes|meus contatos|contatos cadastrados|meus compradores|quem sao (os )?meus clientes)\b/i.test(
+      q
+    );
+  }
+
+  public static buildZeroClientsLookupResponse(environmentName: string): AiChatResponse {
+    return {
+      text: `Verifiquei seus registros e, no momento, **não há nenhum cliente cadastrado** no **${environmentName}**.
+
+Para começar sua base de contatos:
+1. Abra a aba **"Clientes"** no menu ao lado.
+2. Clique no botão **"+ Cadastrar Novo Cliente"**.
+3. Preencha o **Nome** e o **Telefone** e salve.`,
+      agentUsed: {
+        id: 'alya-parceira',
+        name: 'Alya',
+        displayName: 'Alya',
+        badge: 'Alya',
+        category: 'general',
+        categoryLabel: 'Parceira IA',
+        emoji: '✨',
+      },
+      toolAction: {
+        label: '👥 Cadastrar Primeiro Cliente',
+        actionType: 'NAVIGATE_CLIENTES',
+      },
+    };
+  }
+
+  /**
    * Executa a chamada à API do Google Gemini se houver chave configurada,
    * ou aciona o Motor Cognitivo Dinâmico Inteligente como fallback garantido.
    */
@@ -410,6 +452,16 @@ ${leadsSummary}
 
     const cleanQuery = validation.sanitized;
     const snapshot = this.collectActiveWorkspaceSnapshot(scope);
+
+    // 1.5. Consulta explícita ao CRM/lista de clientes com base vazia:
+    // responde deterministicamente SEM chamar /api/ai/chat e SEM consumir cota de IA.
+    if (
+      !attachment &&
+      snapshot.clients.length === 0 &&
+      this.isExplicitRegisteredClientsLookup(cleanQuery)
+    ) {
+      return this.buildZeroClientsLookupResponse(snapshot.environmentName);
+    }
 
     // 2. Roteamento Seguro via Backend (Proxy Autenticado com SecretsVault no Servidor)
     try {
@@ -1210,29 +1262,12 @@ ${leadsLines}
       };
     }
 
-    // E. Clientes Cadastrados
-    const isClientQuery =
-      q.includes('cliente') ||
-      q.includes('contato') ||
-      q.includes('telefone') ||
-      q.includes('quem sao') ||
-      q.includes('meus compradores') ||
-      q.includes('lista de clientes');
+    // E. Clientes Cadastrados (ESTRITAMENTE consulta explícita ao CRM/banco de clientes)
+    const isClientQuery = this.isExplicitRegisteredClientsLookup(query);
 
     if (isClientQuery) {
       if (snapshot.clients.length === 0) {
-        return {
-          text: `Verifiquei seus registros e, no momento, **não há nenhum cliente cadastrado** no **${snapshot.environmentName}**.
-
-Como seu Gerente de Vendas, meu primeiro conselho é cadastrar pelo menos 1 contato com quem você já realizou trabalhos ou está conversando:
-1. Abra a aba **"Clientes"** no menu ao lado.
-2. Clique no botão **"+ Cadastrar Novo Cliente"**.
-3. Preencha apenas o **Nome** e o **Telefone** e salve!`,
-          toolAction: {
-            label: '👥 Cadastrar Primeiro Cliente',
-            actionType: 'NAVIGATE_CLIENTES',
-          },
-        };
+        return this.buildZeroClientsLookupResponse(snapshot.environmentName);
       }
 
       // Busca cliente específico
