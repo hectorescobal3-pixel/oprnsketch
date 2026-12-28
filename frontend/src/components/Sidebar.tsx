@@ -4,6 +4,7 @@ import { APP_VERSION } from '../config/version';
 
 export type NavigationModuleId =
   | 'inicio'
+  | 'chat'
   | 'clientes'
   | 'equipe'
   | 'prospeccao'
@@ -45,6 +46,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   // Módulos de "Meu Trabalho" (3 base gratuitos + 2 extras com cadeado no plano free)
   const personalModules: ModuleItem[] = [
     { id: 'inicio', label: 'Início', icon: '🏠' },
+    { id: 'chat', label: 'Chat', icon: '💬' },
     { id: 'clientes', label: 'Clientes', icon: '👥' },
     {
       id: 'prospeccao',
@@ -71,6 +73,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   // Módulos de "Minha Empresa" (inclui Centro de Inteligência Financeira & Margem)
   const corporateModules: ModuleItem[] = [
     { id: 'inicio', label: 'Início', icon: '🏠' },
+    { id: 'chat', label: 'Chat', icon: '💬' },
     { id: 'clientes', label: 'Clientes', icon: '👥' },
     {
       id: 'equipe',

@@ -46,6 +46,7 @@ const ConfiguracoesView = React.lazy(() => import('./views/ConfiguracoesView').t
 const ProspeccaoView = React.lazy(() => import('./views/ProspeccaoView').then((m) => ({ default: m.ProspeccaoView })));
 const FinanceiroView = React.lazy(() => import('./views/FinanceiroView').then((m) => ({ default: m.FinanceiroView })));
 const MinhaEquipeView = React.lazy(() => import('./views/MinhaEquipeView').then((m) => ({ default: m.MinhaEquipeView })));
+const ChatView = React.lazy(() => import('./views/ChatView').then((m) => ({ default: m.ChatView })));
 
 const ModuleLoadingFallback: React.FC = () => (
   <div
@@ -1112,6 +1113,8 @@ export const App: React.FC = () => {
         return <AnunciosView context={context} />;
       case 'metas':
         return <MetasObjetivosView context={context} />;
+      case 'chat':
+        return <ChatView context={context} />;
       case 'biblioteca':
         return (
           <BibliotecaView

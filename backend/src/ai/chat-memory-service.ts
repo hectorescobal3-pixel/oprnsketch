@@ -15,6 +15,17 @@ export interface StoredChatMessage {
   threadId: string;
 }
 
+export interface StoredChatThread {
+  threadId: string;
+  title: string;
+  lastMessagePreview: string;
+  professionSignature: string;
+  scope: ChatScope;
+  createdAt: string;
+  updatedAt: string;
+  updatedAtMs: number;
+}
+
 interface FirestoreAuthLike {
   getClient(): Promise<{
     getAccessToken(): Promise<{ token?: string | null } | string | null>;
@@ -55,6 +66,43 @@ function generateMessageId(timestampMs: number, suffix: string): string {
   return `${String(timestampMs).padStart(14, '0')}_${suffix}_${crypto.randomBytes(3).toString('hex')}`;
 }
 
+function buildCleanThreadTitle(rawText: string): string {
+  const cleaned = String(rawText || '').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return 'Nova conversa';
+  if (cleaned.length <= 64) return cleaned;
+  const sliced = cleaned.slice(0, 64);
+  const lastSpace = sliced.lastIndexOf(' ');
+  const base = lastSpace >= 24 ? sliced.slice(0, lastSpace) : sliced;
+  return `${base.trim()}...`;
+}
+
+function buildMessagePreview(rawText: string): string {
+  const cleaned = String(rawText || '').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+  if (cleaned.length <= 110) return cleaned;
+  return `${cleaned.slice(0, 107).trim()}...`;
+}
+
+function decodeDocThread(docName: string, fields: FirestoreFieldMap): StoredChatThread | null {
+  const threadId = fields.threadId?.stringValue || docName.split('/').pop() || '';
+  if (!threadId || !VALID_THREAD_ID_RE.test(threadId)) return null;
+  const scopeRaw = fields.scope?.stringValue;
+  const scope: ChatScope = scopeRaw === 'corporate' ? 'corporate' : 'personal';
+  const createdAt = fields.createdAt?.stringValue || new Date().toISOString();
+  const updatedAt = fields.updatedAt?.stringValue || createdAt;
+  const updatedAtMs = Number(fields.updatedAtMs?.integerValue || Date.parse(updatedAt) || Date.now());
+  return {
+    threadId,
+    title: fields.title?.stringValue || '',
+    lastMessagePreview: fields.lastMessagePreview?.stringValue || '',
+    professionSignature: fields.professionSignature?.stringValue || '',
+    scope,
+    createdAt,
+    updatedAt,
+    updatedAtMs,
+  };
+}
+
 function decodeDocMessage(docName: string, fields: FirestoreFieldMap, fallbackThreadId: string): StoredChatMessage | null {
   const roleRaw = fields.role?.stringValue;
   const role: 'user' | 'assistant' | null = roleRaw === 'user' || roleRaw === 'assistant' ? roleRaw : null;
@@ -79,6 +127,7 @@ export class ChatMemoryService {
   // Bounded in-memory fallback (for local dev / tests without Firestore ADC)
   private readonly activeThreadMemory = new Map<string, { threadId: string; professionSignature: string }>();
   private readonly threadMessagesMemory = new Map<string, StoredChatMessage[]>();
+  private readonly threadMetadataMemory = new Map<string, StoredChatThread>();
   private readonly introCompletedMemory = new Map<string, boolean>();
 
   constructor(firestoreAuth: FirestoreAuthLike) {
@@ -118,6 +167,123 @@ export class ChatMemoryService {
       if (oldest !== undefined) this.threadMessagesMemory.delete(oldest);
     }
     this.threadMessagesMemory.set(key, messages.slice(-MAX_MEMORY_MESSAGES_PER_THREAD));
+  }
+
+  private setMemoryThreadMeta(uid: string, thread: StoredChatThread): void {
+    const key = this.getThreadCacheKey(uid, thread.threadId);
+    if (!this.threadMetadataMemory.has(key) && this.threadMetadataMemory.size >= MAX_MEMORY_CACHE_THREADS) {
+      const oldest = this.threadMetadataMemory.keys().next().value;
+      if (oldest !== undefined) this.threadMetadataMemory.delete(oldest);
+    }
+    this.threadMetadataMemory.set(key, thread);
+  }
+
+  public async getThreadMetadata(uid: string, threadId: string): Promise<StoredChatThread | null> {
+    const safeThreadId = sanitizeThreadId(threadId);
+    if (!uid || !safeThreadId) return null;
+
+    const cached = this.threadMetadataMemory.get(this.getThreadCacheKey(uid, safeThreadId));
+    const ctx = await this.getAccessContext();
+    if (ctx) {
+      try {
+        const threadUrl = `${ctx.baseUrl}/users/${encodeURIComponent(uid)}/chatThreads/${encodeURIComponent(safeThreadId)}`;
+        const res = await fetchWithTimeout(
+          threadUrl,
+          { headers: { Authorization: `Bearer ${ctx.token}` } },
+          4000
+        );
+        if (res.ok) {
+          const doc = (await res.json()) as { name?: string; fields?: FirestoreFieldMap };
+          if (doc?.fields) {
+            const parsed = decodeDocThread(doc.name || safeThreadId, doc.fields);
+            if (parsed) {
+              this.setMemoryThreadMeta(uid, parsed);
+              return parsed;
+            }
+          }
+        }
+      } catch (err: unknown) {
+        logNonFatalError('ChatMemoryService.getThreadMetadata.firestore', err);
+      }
+    }
+
+    return cached || null;
+  }
+
+  public async listThreads(
+    uid: string,
+    scope: ChatScope,
+    limit = 30
+  ): Promise<{ activeThreadId: string | null; threads: StoredChatThread[] }> {
+    const safeLimit = Math.min(Math.max(Number(limit || 30), 1), 50);
+    const scopeKey = this.getScopeKey(uid, scope);
+    let activeThreadId: string | null = this.activeThreadMemory.get(scopeKey)?.threadId || null;
+    const ctx = await this.getAccessContext();
+
+    if (ctx) {
+      try {
+        const stateUrl = `${ctx.baseUrl}/users/${encodeURIComponent(uid)}/chatState/${encodeURIComponent(scope)}`;
+        const userUrl = `${ctx.baseUrl}/users/${encodeURIComponent(uid)}:runQuery`;
+        const [stateRes, queryRes] = await Promise.all([
+          fetchWithTimeout(stateUrl, { headers: { Authorization: `Bearer ${ctx.token}` } }, 4000).catch(() => null),
+          fetchWithTimeout(
+            userUrl,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${ctx.token}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                structuredQuery: {
+                  from: [{ collectionId: 'chatThreads' }],
+                  orderBy: [{ field: { fieldPath: 'updatedAtMs' }, direction: 'DESCENDING' }],
+                  limit: 60,
+                },
+              }),
+            },
+            4500
+          ),
+        ]);
+
+        if (stateRes && stateRes.ok) {
+          const stateDoc = (await stateRes.json()) as { fields?: FirestoreFieldMap };
+          const storedId = sanitizeThreadId(stateDoc?.fields?.activeThreadId?.stringValue);
+          if (storedId) activeThreadId = storedId;
+        }
+
+        if (queryRes.ok) {
+          const rows = (await queryRes.json()) as FirestoreRunQueryRow[];
+          const parsed: StoredChatThread[] = [];
+          for (const row of Array.isArray(rows) ? rows : []) {
+            if (!row?.document?.fields) continue;
+            const thr = decodeDocThread(row.document.name || '', row.document.fields);
+            if (!thr) continue;
+            if (thr.scope !== scope) continue;
+            // Evita listar threads vazias criadas sem mensagens
+            if (!thr.title && !thr.lastMessagePreview) continue;
+            this.setMemoryThreadMeta(uid, thr);
+            parsed.push(thr);
+            if (parsed.length >= safeLimit) break;
+          }
+          parsed.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+          return { activeThreadId, threads: parsed };
+        }
+      } catch (err: unknown) {
+        logNonFatalError('ChatMemoryService.listThreads.firestore', err);
+      }
+    }
+
+    const prefix = `${uid}:`;
+    const localThreads: StoredChatThread[] = [];
+    for (const [key, thr] of this.threadMetadataMemory.entries()) {
+      if (!key.startsWith(prefix)) continue;
+      if (thr.scope !== scope) continue;
+      if (!thr.title && !thr.lastMessagePreview) continue;
+      localThreads.push(thr);
+    }
+    localThreads.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+    return { activeThreadId, threads: localThreads.slice(0, safeLimit) };
   }
 
   public async getAlyaIntroCompleted(uid: string): Promise<boolean> {
@@ -194,11 +360,19 @@ export class ChatMemoryService {
     professionSignature?: string
   ): Promise<string> {
     const validRequested = sanitizeThreadId(requestedThreadId);
+    const cleanSig = String(professionSignature || '').trim().slice(0, 200);
     if (validRequested) {
+      if (cleanSig) {
+        const meta = await this.getThreadMetadata(uid, validRequested);
+        if (meta && meta.professionSignature && meta.professionSignature !== cleanSig) {
+          // Isolamento estrito de profissão: evita contaminar nova profissão com thread de outra profissão
+          const rotated = await this.startNewThread(uid, scope, cleanSig);
+          return rotated.threadId;
+        }
+      }
       return validRequested;
     }
 
-    const cleanSig = String(professionSignature || '').trim().slice(0, 200);
     const scopeKey = this.getScopeKey(uid, scope);
     const ctx = await this.getAccessContext();
 
@@ -251,11 +425,22 @@ export class ChatMemoryService {
     professionSignature?: string
   ): Promise<{ threadId: string; createdAt: string }> {
     const threadId = generateThreadId();
-    const createdAt = new Date().toISOString();
+    const nowMs = Date.now();
+    const createdAt = new Date(nowMs).toISOString();
     const cleanSig = String(professionSignature || '').trim().slice(0, 200);
     const scopeKey = this.getScopeKey(uid, scope);
     this.activeThreadMemory.set(scopeKey, { threadId, professionSignature: cleanSig });
     this.setMemoryMessages(uid, threadId, []);
+    this.setMemoryThreadMeta(uid, {
+      threadId,
+      title: '',
+      lastMessagePreview: '',
+      professionSignature: cleanSig,
+      scope,
+      createdAt,
+      updatedAt: createdAt,
+      updatedAtMs: nowMs,
+    });
 
     const ctx = await this.getAccessContext();
     if (ctx) {
@@ -280,6 +465,7 @@ export class ChatMemoryService {
                 professionSignature: { stringValue: cleanSig },
                 createdAt: { stringValue: createdAt },
                 updatedAt: { stringValue: createdAt },
+                updatedAtMs: { integerValue: String(nowMs) },
               },
             }),
           },
@@ -396,10 +582,29 @@ export class ChatMemoryService {
     const existingCache = this.threadMessagesMemory.get(this.getThreadCacheKey(uid, safeThreadId)) || [];
     this.setMemoryMessages(uid, safeThreadId, [...existingCache, userMsg, assistantMsg]);
     const existingState = this.activeThreadMemory.get(this.getScopeKey(uid, scope));
+    const resolvedSig = cleanSig || existingState?.professionSignature || '';
     this.activeThreadMemory.set(this.getScopeKey(uid, scope), {
       threadId: safeThreadId,
-      professionSignature: cleanSig || existingState?.professionSignature || '',
+      professionSignature: resolvedSig,
     });
+
+    const existingMeta =
+      this.threadMetadataMemory.get(this.getThreadCacheKey(uid, safeThreadId)) ||
+      (await this.getThreadMetadata(uid, safeThreadId));
+    const threadTitle = existingMeta?.title || buildCleanThreadTitle(cleanUserText);
+    const threadCreatedAt = existingMeta?.createdAt || userMsg.createdAt;
+    const lastMessagePreview = buildMessagePreview(cleanAssistantText);
+    const updatedThreadMeta: StoredChatThread = {
+      threadId: safeThreadId,
+      title: threadTitle,
+      lastMessagePreview,
+      professionSignature: resolvedSig || existingMeta?.professionSignature || '',
+      scope,
+      createdAt: threadCreatedAt,
+      updatedAt: assistantMsg.createdAt,
+      updatedAtMs: assistantMsg.createdAtMs,
+    };
+    this.setMemoryThreadMeta(uid, updatedThreadMeta);
 
     const ctx = await this.getAccessContext();
     if (!ctx) return;
@@ -445,8 +650,14 @@ export class ChatMemoryService {
                 threadId: { stringValue: safeThreadId },
                 uid: { stringValue: uid },
                 scope: { stringValue: scope },
-                ...(cleanSig ? { professionSignature: { stringValue: cleanSig } } : {}),
+                title: { stringValue: threadTitle },
+                lastMessagePreview: { stringValue: lastMessagePreview },
+                createdAt: { stringValue: threadCreatedAt },
+                ...(updatedThreadMeta.professionSignature
+                  ? { professionSignature: { stringValue: updatedThreadMeta.professionSignature } }
+                  : {}),
                 updatedAt: { stringValue: assistantMsg.createdAt },
+                updatedAtMs: { integerValue: String(assistantMsg.createdAtMs) },
               },
             }),
           },

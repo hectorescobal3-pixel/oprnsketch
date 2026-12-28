@@ -43,6 +43,7 @@ import {
   generatePhrasesBodySchema,
   aiChatBodySchema,
   aiChatHistoryQuerySchema,
+  aiChatThreadsQuerySchema,
   aiChatNewBodySchema,
   prospectingSearchBodySchema,
   extractDocumentBodySchema,
@@ -1791,6 +1792,33 @@ Retorne APENAS um JSON válido com este formato:
     );
     const snapshot = await aiQuotaGuard.getQuotaSnapshot(ctx.userId, plan, false);
     return reply.send(snapshot);
+  });
+
+  app.get('/api/ai/chat/threads', { schema: { querystring: aiChatThreadsQuerySchema }, preHandler: [requireAuth] }, async (req, reply) => {
+    const authUser = (req as AuthenticatedFastifyRequest).userSession!;
+    const allowed = await enforceRateLimit('ai_chat_threads', `${authUser.userId}:${req.ip || 'anon'}`, 30, 60, reply);
+    if (!allowed) {
+      return reply.status(429).send({ error: 'RATE_LIMIT_EXCEEDED', message: 'Muitas consultas às conversas. Aguarde um instante.' });
+    }
+    const query = (req.query as { limit?: number; scope?: ChatScope }) || {};
+    const headerScope: ChatScope =
+      String(req.headers['x-workspace-context'] || '').toLowerCase() === 'corporate' ? 'corporate' : 'personal';
+    const scope: ChatScope = query.scope === 'corporate' || query.scope === 'personal' ? query.scope : headerScope;
+    const limit = typeof query.limit === 'number' ? query.limit : 30;
+
+    const result = await chatMemoryService.listThreads(authUser.userId, scope, limit);
+    return reply.send({
+      scope,
+      activeThreadId: result.activeThreadId,
+      threads: result.threads.map((t) => ({
+        threadId: t.threadId,
+        title: t.title || 'Conversa',
+        lastMessagePreview: t.lastMessagePreview,
+        professionSignature: t.professionSignature,
+        createdAt: t.createdAt,
+        updatedAt: t.updatedAt,
+      })),
+    });
   });
 
   app.get('/api/ai/chat/history', { schema: { querystring: aiChatHistoryQuerySchema }, preHandler: [requireAuth] }, async (req, reply) => {

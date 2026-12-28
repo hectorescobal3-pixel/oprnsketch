@@ -141,6 +141,15 @@ export const aiChatHistoryQuerySchema = {
   },
 } as const;
 
+export const aiChatThreadsQuerySchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    limit: { type: 'integer', minimum: 1, maximum: 50 },
+    scope: { type: 'string', enum: ['personal', 'corporate'] },
+  },
+} as const;
+
 export const aiChatNewBodySchema = {
   type: 'object',
   additionalProperties: false,

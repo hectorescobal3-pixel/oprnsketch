@@ -94,6 +94,24 @@ export interface ChatAttachment {
   previewText?: string;
 }
 
+export interface ChatThreadSummary {
+  threadId: string;
+  title: string;
+  lastMessagePreview: string;
+  professionSignature: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PersistedChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  agentBadge: string;
+  createdAt: string;
+  threadId: string;
+}
+
 export interface AgentUsedMetadata {
   id: string;
   name: string;
@@ -523,13 +541,92 @@ ${leadsSummary}
     };
   }
 
+  public static async listChatThreads(
+    scope: 'personal' | 'corporate',
+    limit = 30
+  ): Promise<{ activeThreadId: string | null; threads: ChatThreadSummary[] }> {
+    try {
+      const res = await fetchWithAuthRetry(
+        `${getApiBaseUrl()}/api/ai/chat/threads?scope=${encodeURIComponent(scope)}&limit=${encodeURIComponent(String(limit))}`,
+        {
+          method: 'GET',
+          headers: {
+            'X-Workspace-Context': scope,
+          },
+        }
+      );
+      if (!res.ok) {
+        return { activeThreadId: null, threads: [] };
+      }
+      const data = (await res.json()) as { activeThreadId?: string | null; threads?: ChatThreadSummary[] };
+      return {
+        activeThreadId: typeof data?.activeThreadId === 'string' ? data.activeThreadId : null,
+        threads: Array.isArray(data?.threads) ? data.threads : [],
+      };
+    } catch (err: unknown) {
+      logClientWarning('aiConversational.listChatThreads', err);
+      return { activeThreadId: null, threads: [] };
+    }
+  }
+
+  public static async getChatThreadHistory(
+    scope: 'personal' | 'corporate',
+    threadId?: string,
+    limit = 30
+  ): Promise<{ threadId: string | null; messages: PersistedChatMessage[] }> {
+    try {
+      const params = new URLSearchParams({ scope, limit: String(limit) });
+      if (threadId) params.set('threadId', threadId);
+      const res = await fetchWithAuthRetry(`${getApiBaseUrl()}/api/ai/chat/history?${params.toString()}`, {
+        method: 'GET',
+        headers: {
+          'X-Workspace-Context': scope,
+        },
+      });
+      if (!res.ok) {
+        return { threadId: threadId || null, messages: [] };
+      }
+      const data = (await res.json()) as { threadId?: string | null; messages?: PersistedChatMessage[] };
+      return {
+        threadId: typeof data?.threadId === 'string' ? data.threadId : threadId || null,
+        messages: Array.isArray(data?.messages) ? data.messages : [],
+      };
+    } catch (err: unknown) {
+      logClientWarning('aiConversational.getChatThreadHistory', err);
+      return { threadId: threadId || null, messages: [] };
+    }
+  }
+
+  public static async createNewChatThread(
+    scope: 'personal' | 'corporate'
+  ): Promise<{ threadId: string; createdAt: string } | null> {
+    try {
+      const res = await fetchWithAuthRetry(`${getApiBaseUrl()}/api/ai/chat/new`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Workspace-Context': scope,
+        },
+        body: JSON.stringify({ scope }),
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as { threadId?: string; createdAt?: string };
+      if (!data?.threadId) return null;
+      return { threadId: data.threadId, createdAt: data.createdAt || new Date().toISOString() };
+    } catch (err: unknown) {
+      logClientWarning('aiConversational.createNewChatThread', err);
+      return null;
+    }
+  }
+
   public static async callBackendAiProxy(
     query: string,
     snapshot: WorkspaceContextSnapshot,
     _history: ChatHistoryMessage[] = [],
     customFetch?: typeof fetch,
-    attachment?: ChatAttachment
-  ): Promise<AiChatResponse | null> {
+    attachment?: ChatAttachment,
+    threadId?: string
+  ): Promise<(AiChatResponse & { threadId?: string }) | null> {
     if (!customFetch && typeof window === 'undefined' && !getApiBaseUrl()) {
       return null;
     }
@@ -558,6 +655,7 @@ ${leadsSummary}
         : [];
       const chatBody = JSON.stringify({
         prompt: query.slice(0, 1500),
+        ...(threadId ? { threadId } : {}),
         ...(sanitizedHistoryPayload.length > 0 ? { history: sanitizedHistoryPayload } : {}),
         workspaceSnapshot: snapshot,
         attachment: attachment
@@ -620,7 +718,7 @@ ${leadsSummary}
         return null;
       }
 
-      const data = (await response.json()) as { text?: string; reply?: string; message?: string; fallback?: boolean; agentUsed?: AgentUsedMetadata | null; agentName?: string; agentRole?: string; agentEmoji?: string; isOwner?: boolean; role?: string; quota?: { dailyUsed?: number; dailyLimit?: number; remaining?: number; isOwner?: boolean } };
+      const data = (await response.json()) as { text?: string; threadId?: string; reply?: string; message?: string; fallback?: boolean; agentUsed?: AgentUsedMetadata | null; agentName?: string; agentRole?: string; agentEmoji?: string; isOwner?: boolean; role?: string; quota?: { dailyUsed?: number; dailyLimit?: number; remaining?: number; isOwner?: boolean } };
       if (data?.isOwner === true || data?.role === 'owner' || data?.quota?.isOwner === true) {
         applyAuthenticatedPlanState({
           plan: 'pro_lifetime',
@@ -649,11 +747,12 @@ ${leadsSummary}
 
         return {
           text: data.text,
+          threadId: typeof data.threadId === 'string' ? data.threadId : threadId,
           agentUsed: data.agentUsed || {
             id: 'alya-parceira',
             name: 'Alya',
             displayName: 'Alya',
-            badge: 'Alya • Parceira IA',
+            badge: 'Alya',
             category: 'general',
             categoryLabel: 'Parceira IA',
             emoji: '✨',
