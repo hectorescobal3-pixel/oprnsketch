@@ -604,19 +604,69 @@ export const ProspeccaoView: React.FC = () => {
     }
   };
 
-  // URL gratuita do Google Maps sempre sincronizada com o filtro ativo (independente do Overpass)
-  const googleMapsExploreUrl = (() => {
-    const targetNiche =
-      selectedProfession && selectedProfession !== 'Todas as Profissões'
-        ? selectedProfession
-        : userSpecialty || userProfession || 'Empresas';
+  // Converte profissão/subnicho em termo curto e limpo para o Google Maps abrir LISTA de empresas
+  const getCleanSearchTerm = (profession: string, subniche?: string): string => {
+    const cleanRaw = (raw: string): string => {
+      const noEmoji = raw
+        .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, '')
+        .trim();
+      const firstPart = noEmoji
+        .split(/[,&/|]/)[0]
+        ?.replace(/\s+/g, ' ')
+        .trim();
+      return firstPart || '';
+    };
+
+    const trimmedSub = (subniche || '').trim();
+    if (trimmedSub) {
+      const cleanedSub = cleanRaw(trimmedSub);
+      if (cleanedSub) return cleanedSub;
+    }
+
+    const norm = (profession || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .trim();
+
+    if (!norm || norm.includes('todas as profiss')) return 'empresas';
+    if (norm.includes('varejo') || norm.includes('mercadinho')) return 'mercadinho';
+    if (norm.includes('saude') || norm.includes('clinica')) return 'clinica';
+    if (norm.includes('consultoria') || norm.includes('gestao')) return 'consultoria empresarial';
+    if (norm.includes('recursos humanos') || norm.includes('departamento pessoal') || /\bdp\b/.test(norm)) return 'recursos humanos';
+    if (norm.includes('tecnologia') || norm.includes('software')) return 'empresa de tecnologia';
+    if (norm.includes('alimentacao') || norm.includes('gastronomia')) return 'restaurante';
+    if (norm.includes('estetica') || norm.includes('beleza')) return 'salao de beleza';
+    if (norm.includes('advocacia') || norm.includes('juridic') || norm.includes('direito')) return 'advogado';
+    if (norm.includes('contabil') || norm.includes('finan')) return 'contabilidade';
+    if (norm.includes('arquitetura') || norm.includes('engenharia')) return 'arquitetura';
+
+    return cleanRaw(profession) || 'empresas';
+  };
+
+  // URLs gratuitas (Google Maps + Google Search) sempre sincronizadas com o filtro ativo
+  const { googleMapsExploreUrl, googleListSearchUrl } = (() => {
+    const useProfileSubniche =
+      selectedProfession === 'Todas as Profissões' ||
+      (userProfession && selectedProfession.toLowerCase() === userProfession.toLowerCase());
+    const cleanTerm = getCleanSearchTerm(
+      selectedProfession,
+      useProfileSubniche ? userSpecialty : undefined
+    );
     const cityClean = cityOrSearchInput.trim();
     const ufLabel = selectedState !== 'TODOS' ? selectedState : 'Brasil';
-    const locationPart = cityClean ? `${cityClean}, ${ufLabel}` : ufLabel;
-    const query = `${targetNiche} em ${locationPart}`;
-    return toSafeExternalHttpUrl(
-      `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`
-    );
+    const locationPart = cityClean ? `${cityClean} ${ufLabel}` : ufLabel;
+    const cleanMapsQuery = `${cleanTerm} ${locationPart}`.trim();
+    const cleanGoogleQuery = `${cleanTerm} em ${locationPart}`.trim();
+
+    return {
+      googleMapsExploreUrl: toSafeExternalHttpUrl(
+        `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(cleanMapsQuery)}`
+      ),
+      googleListSearchUrl: toSafeExternalHttpUrl(
+        `https://www.google.com/search?q=${encodeURIComponent(cleanGoogleQuery)}`
+      ),
+    };
   })();
 
   // Copiar frase para o clipboard
@@ -1131,6 +1181,34 @@ export const ProspeccaoView: React.FC = () => {
                 >
                   <span>🗺️</span>
                   <span>Explorar no Google Maps</span>
+                </a>
+              )}
+
+              {/* Botão Complementar: Ver lista no Google */}
+              {googleListSearchUrl && (
+                <a
+                  href={googleListSearchUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{
+                    height: '34px',
+                    padding: '6px 12px',
+                    backgroundColor: '#16191E',
+                    border: '1px solid #2C4257',
+                    borderRadius: '7px',
+                    color: '#CBD5E1',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    textDecoration: 'none',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    whiteSpace: 'nowrap',
+                    boxSizing: 'border-box',
+                  }}
+                >
+                  <span>🌐</span>
+                  <span>Ver lista no Google</span>
                 </a>
               )}
             </div>
@@ -1848,6 +1926,30 @@ export const ProspeccaoView: React.FC = () => {
                 <span>Explorar no Google Maps</span>
               </a>
             )}
+            {googleListSearchUrl && (
+              <a
+                href={googleListSearchUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{
+                  height: '32px',
+                  padding: '4px 12px',
+                  backgroundColor: '#16191E',
+                  border: '1px solid #2C4257',
+                  borderRadius: '6px',
+                  color: '#CBD5E1',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                  textDecoration: 'none',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                }}
+              >
+                <span>🌐</span>
+                <span>Ver lista no Google</span>
+              </a>
+            )}
             {hasActiveSearch && (
               <button
                 type="button"
@@ -1987,6 +2089,25 @@ export const ProspeccaoView: React.FC = () => {
                   🗺️ Explorar no Google Maps
                 </a>
               )}
+              {googleListSearchUrl && (
+                <a
+                  href={googleListSearchUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{
+                    padding: '8px 16px',
+                    borderRadius: '7px',
+                    border: '1px solid #2C4257',
+                    backgroundColor: '#16191E',
+                    color: '#CBD5E1',
+                    fontSize: '12.5px',
+                    fontWeight: 600,
+                    textDecoration: 'none',
+                  }}
+                >
+                  🌐 Ver lista no Google
+                </a>
+              )}
             </div>
           </div>
         ) : displayedLeads.length === 0 ? (
@@ -1994,25 +2115,46 @@ export const ProspeccaoView: React.FC = () => {
             <div>
               Nenhum estabelecimento mapeado no OpenStreetMap em um raio de {radiusKm} km para este filtro. Tente aumentar o raio ou explorar diretamente no Google Maps.
             </div>
-            {googleMapsExploreUrl && (
-              <a
-                href={googleMapsExploreUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                style={{
-                  padding: '8px 16px',
-                  borderRadius: '7px',
-                  border: '1px solid #3D5A73',
-                  backgroundColor: '#1B2430',
-                  color: '#93C5FD',
-                  fontSize: '13px',
-                  fontWeight: 600,
-                  textDecoration: 'none',
-                }}
-              >
-                🗺️ Explorar no Google Maps
-              </a>
-            )}
+            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', justifyContent: 'center' }}>
+              {googleMapsExploreUrl && (
+                <a
+                  href={googleMapsExploreUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{
+                    padding: '8px 16px',
+                    borderRadius: '7px',
+                    border: '1px solid #3D5A73',
+                    backgroundColor: '#1B2430',
+                    color: '#93C5FD',
+                    fontSize: '13px',
+                    fontWeight: 600,
+                    textDecoration: 'none',
+                  }}
+                >
+                  🗺️ Explorar no Google Maps
+                </a>
+              )}
+              {googleListSearchUrl && (
+                <a
+                  href={googleListSearchUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{
+                    padding: '8px 16px',
+                    borderRadius: '7px',
+                    border: '1px solid #2C4257',
+                    backgroundColor: '#16191E',
+                    color: '#CBD5E1',
+                    fontSize: '13px',
+                    fontWeight: 600,
+                    textDecoration: 'none',
+                  }}
+                >
+                  🌐 Ver lista no Google
+                </a>
+              )}
+            </div>
           </div>
         ) : (
           <div style={{ overflowX: 'auto' }}>
