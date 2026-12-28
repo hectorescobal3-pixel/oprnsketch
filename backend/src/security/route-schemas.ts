@@ -100,6 +100,7 @@ export const aiChatBodySchema = {
   properties: {
     prompt: { type: 'string', minLength: 1, maxLength: MAX_AI_INPUT_CHARS },
     agentId: { type: 'string', maxLength: 80 },
+    threadId: { type: 'string', minLength: 4, maxLength: 64, pattern: '^[a-zA-Z0-9_-]+$' },
     history: {
       type: 'array',
       maxItems: 12,
@@ -127,6 +128,24 @@ export const aiChatBodySchema = {
         base64Data: { type: 'string', minLength: 1, maxLength: 7500000 },
       },
     },
+  },
+} as const;
+
+export const aiChatHistoryQuerySchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    threadId: { type: 'string', minLength: 4, maxLength: 64, pattern: '^[a-zA-Z0-9_-]+$' },
+    limit: { type: 'integer', minimum: 1, maximum: 30 },
+    scope: { type: 'string', enum: ['personal', 'corporate'] },
+  },
+} as const;
+
+export const aiChatNewBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    scope: { type: 'string', enum: ['personal', 'corporate'] },
   },
 } as const;
 

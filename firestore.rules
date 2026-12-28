@@ -47,6 +47,10 @@ service cloud.firestore {
     //   - leads: list (optional, <= 5000 items)
     //   - financeSim: map (optional)
     //
+    // Subcollection: users/{uid}/chatState/{scope} - backend-only (Alya chat memory state)
+    // Subcollection: users/{uid}/chatThreads/{threadId} - backend-only (Alya chat threads)
+    // Subcollection: users/{uid}/chatThreads/{threadId}/messages/{messageId} - backend-only (Alya chat messages)
+    //
     // Collection: usage/{uid} - read-only for owner; backend-only writes
     // Collection: cpf_registry/{cpfHash} - backend-only
     // Collection: paid_activations/{token} - backend-only
@@ -220,6 +224,19 @@ service cloud.firestore {
                       'perfil', 'clientes', 'anuncios', 'metas', 'biblioteca', 'equipe', 'leads', 'financeSim'
                     ])
                     && isValidWorkspaceDoc(uid, workspaceId);
+    }
+
+    // Memória de chat da Alya: acesso exclusivo do backend via Admin/ADC.
+    match /users/{uid}/chatState/{scope} {
+      allow read, write: if false;
+    }
+
+    match /users/{uid}/chatThreads/{threadId} {
+      allow read, write: if false;
+    }
+
+    match /users/{uid}/chatThreads/{threadId}/messages/{messageId} {
+      allow read, write: if false;
     }
 
     // Franquia mensal de IA: somente leitura pelo próprio usuário autenticado.
