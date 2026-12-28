@@ -23,6 +23,7 @@ function formatCnpjMask(raw: string): string {
 import { LegalModal, LegalTab } from '../components/LegalModal';
 import { AiConversationalService } from '../services/ai-conversational-service';
 import { fetchWithAuthRetry, getFirebaseAuthClient } from '../services/firebase-client';
+import { updateProfile } from 'firebase/auth';
 import {
   clearByokGeminiKey,
   getByokGeminiKey,
@@ -446,6 +447,17 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
         profileUpdatedAt: Date.now(),
       };
       AppStorage.saveProfile(context.type, sanitizedProfile);
+      // Sincroniza displayName no Firebase Auth quando o usuário edita o nome pessoal em Configurações
+      if (!isCorporate && sanitizedProfile.fullName && !/^(meu trabalho|usu[aá]rio)$/i.test(sanitizedProfile.fullName.trim())) {
+        try {
+          const authUser = getFirebaseAuthClient()?.currentUser;
+          if (authUser && authUser.displayName !== sanitizedProfile.fullName) {
+            await updateProfile(authUser, { displayName: sanitizedProfile.fullName });
+          }
+        } catch {
+          // Melhor esforço — não bloqueia o salvamento do perfil no Firestore
+        }
+      }
       const synced = await CloudSyncService.pushCurrentWorkspaceNow(context.type);
       const confirmedProfile = AppStorage.getProfile(context.type);
       setProfile(confirmedProfile);

@@ -251,7 +251,9 @@ export const UpgradeCheckoutModal: React.FC<UpgradeCheckoutModalProps> = ({
               Desbloquear Recursos • Pagamento Seguro PagBank
             </div>
             <h2 id="upgrade-modal-title" style={{ margin: '0 0 6px 0', fontSize: '22px', fontWeight: 800, color: '#F8FAFC' }}>
-              {lockedFeatureName
+              {lockedFeatureName === 'Mais consultas no Copiloto IA'
+                ? 'Libere mais consultas no Copiloto IA'
+                : lockedFeatureName
                 ? `Libere "${lockedFeatureName}" agora`
                 : 'Escolha seu plano no opensketch'}
             </h2>

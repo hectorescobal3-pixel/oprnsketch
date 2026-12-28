@@ -15,7 +15,7 @@ import {
 } from './app-storage';
 import { CloudSyncService } from './cloud-sync-service';
 import { applyAuthenticatedPlanState, getActiveRuntimePlan, getApiBaseUrl, isActiveOwner } from './user-plan-service';
-import { fetchWithAuthRetry, getCurrentFirebaseIdToken } from './firebase-client';
+import { fetchWithAuthRetry, getCurrentFirebaseIdToken, getFirebaseAuthClient } from './firebase-client';
 import { getByokGeminiKey, hasByokGeminiKey } from './byok-key-store';
 import {
   ClientRegistrationMode,
@@ -51,6 +51,8 @@ export interface WorkspaceContextSnapshot {
   };
   profile: {
     fullName: string;
+    userName?: string;
+    ownerName?: string;
     profession: string;
     areaAtuacao: string;
     email: string;
@@ -499,14 +501,47 @@ export class AiConversationalService {
           preview: pb.text.slice(0, 140),
         })),
       },
-      profile: {
-        fullName: rawProfile.fullName || 'Usuário',
-        profession: rawProfile.profession || (isCorporate ? 'Gestor Empresarial' : 'Profissional Autônomo'),
-        areaAtuacao: rawProfile.segment || resolvedProf.areaTitle || 'Geral',
-        email: rawProfile.email || '',
-        clientRegistrationMode: resolvedProf.clientRegistrationMode,
-        aiProfile: resolvedProf.aiProfile,
-      },
+      profile: (() => {
+        const isGenericPlaceholder = (raw?: string | null): boolean => {
+          const clean = String(raw || '').trim();
+          return (
+            !clean ||
+            /^(usu[aá]rio|minha empresa(\s+ltda)?|meu trabalho|profissional aut[oô]nomo|gestor empresarial)$/i.test(
+              clean
+            )
+          );
+        };
+        const firebaseUser = getFirebaseAuthClient()?.currentUser;
+        const firebaseDisplayName = String(firebaseUser?.displayName || '').trim();
+        const emailSource = String(firebaseUser?.email || rawProfile.email || '').trim();
+        const emailPrefix = emailSource.includes('@')
+          ? emailSource
+              .split('@')[0]
+              .replace(/[._-]+/g, ' ')
+              .replace(/\d+/g, ' ')
+              .trim()
+          : '';
+        const personalProfileName = isCorporate
+          ? String(AppStorage.getProfile('PERSONAL').fullName || '').trim()
+          : String(rawProfile.fullName || '').trim();
+        // Prioridade estrita: 1) Nome editado em Configurações/Perfil -> 2) displayName do Firebase Auth -> 3) Prefixo do e-mail
+        const resolvedUserName =
+          (!isGenericPlaceholder(personalProfileName) ? personalProfileName : '') ||
+          (!isGenericPlaceholder(firebaseDisplayName) ? firebaseDisplayName : '') ||
+          (isCorporate && !isGenericPlaceholder(rawProfile.fullName) ? rawProfile.fullName.trim() : '') ||
+          emailPrefix ||
+          'Usuário';
+        return {
+          fullName: rawProfile.fullName || resolvedUserName || 'Usuário',
+          userName: resolvedUserName,
+          ownerName: resolvedUserName,
+          profession: rawProfile.profession || (isCorporate ? 'Gestor Empresarial' : 'Profissional Autônomo'),
+          areaAtuacao: rawProfile.segment || resolvedProf.areaTitle || 'Geral',
+          email: rawProfile.email || '',
+          clientRegistrationMode: resolvedProf.clientRegistrationMode,
+          aiProfile: resolvedProf.aiProfile,
+        };
+      })(),
       clients: clients.map((c) => ({
         id: c.id,
         name: c.name,

@@ -3508,6 +3508,8 @@ Retorne APENAS um JSON válido com este formato:
         environmentName?: string;
         profile?: {
           fullName?: string;
+          userName?: string;
+          ownerName?: string;
           profession?: string;
           areaAtuacao?: string;
           segment?: string;
@@ -3778,11 +3780,21 @@ Retorne APENAS um JSON válido com este formato:
         String(req.headers['x-workspace-context'] || '').toLowerCase() === 'corporate' ? 'corporate' : 'personal';
 
       // Extrai o primeiro nome real do usuário autenticado + nome da empresa/workspace separadamente
+      // Prioridade estrita: 1) Nome editado nas Configurações/Perfil -> 2) displayName do Firebase Auth -> 3) Prefixo do e-mail
+      const isGenericPlaceholderName = (raw?: string | null): boolean => {
+        const clean = String(raw || '')
+          .replace(/[\u0000-\u001F\u007F]/g, ' ')
+          .trim();
+        return (
+          !clean ||
+          /^(usu[aá]rio|minha empresa(\s+ltda)?|meu trabalho|profissional aut[oô]nomo|gestor empresarial)$/i.test(clean)
+        );
+      };
       const extractFirstName = (raw?: string | null): string => {
         const clean = String(raw || '')
           .replace(/[\u0000-\u001F\u007F]/g, ' ')
           .trim();
-        if (!clean || /^usu[aá]rio$/i.test(clean)) return '';
+        if (isGenericPlaceholderName(clean)) return '';
         const token = clean.split(/\s+/)[0].replace(/[^a-zA-ZÀ-ÿ'-]/g, '');
         if (!token || token.length < 2) return '';
         return token.charAt(0).toUpperCase() + token.slice(1);
@@ -3791,13 +3803,21 @@ Retorne APENAS um JSON válido com este formato:
         ? extractFirstName(authUser.email.split('@')[0].replace(/[._-]+/g, ' ').replace(/\d+/g, ' '))
         : '';
       const rawProfileFullName = String(workspaceSnapshot?.profile?.fullName || '').trim();
+      const rawProfileOwnerName = String(
+        workspaceSnapshot?.profile?.ownerName || workspaceSnapshot?.profile?.userName || ''
+      ).trim();
+      const profileConfiguredName =
+        rawProfileOwnerName || (chatScope === 'personal' ? rawProfileFullName : '');
       const userFirstName =
+        extractFirstName(profileConfiguredName) ||
         extractFirstName(authUser.name) ||
-        extractFirstName(rawProfileFullName) ||
+        (chatScope === 'corporate' ? extractFirstName(rawProfileFullName) : '') ||
         emailPrefixName ||
         'Usuário';
       const workspaceDisplayName = String(
-        (chatScope === 'corporate' && rawProfileFullName && rawProfileFullName.toLowerCase() !== String(authUser.name || '').trim().toLowerCase()
+        (chatScope === 'corporate' &&
+        !isGenericPlaceholderName(rawProfileFullName) &&
+        rawProfileFullName.toLowerCase() !== String(profileConfiguredName || authUser.name || '').trim().toLowerCase()
           ? rawProfileFullName
           : workspaceSnapshot?.environmentName) ||
           (chatScope === 'corporate' ? 'Minha Empresa' : 'Meu Trabalho')

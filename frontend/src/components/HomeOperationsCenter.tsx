@@ -250,7 +250,7 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
     if (!rawQuery.trim() && !attachmentToSend) return;
 
     if (isFreeLimitReached) {
-      onRequestUpgrade?.('essential_monthly', 'Copiloto IA Ilimitado');
+      onRequestUpgrade?.('essential_monthly', 'Mais consultas no Copiloto IA');
       return;
     }
 
@@ -889,7 +889,7 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
             </span>
             <button
               type="button"
-              onClick={() => onRequestUpgrade?.('essential_monthly', 'Copiloto IA Ilimitado')}
+              onClick={() => onRequestUpgrade?.('essential_monthly', 'Mais consultas no Copiloto IA')}
               style={{
                 padding: isFreeLimitReached ? '7px 14px' : '4px 10px',
                 borderRadius: '8px',
@@ -901,7 +901,7 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
                 cursor: 'pointer',
               }}
             >
-              {isFreeLimitReached ? 'Desbloquear Uso Ilimitado' : 'Ter uso ilimitado'}
+              {isFreeLimitReached ? 'Expandir Consultas de IA' : 'Expandir consultas de IA'}
             </button>
           </div>
         )}
