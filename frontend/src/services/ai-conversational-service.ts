@@ -853,6 +853,7 @@ Para começar sua base de contatos, acesse a aba **Clientes** no menu lateral e 
           'PLAN_ENVIRONMENT_FORBIDDEN',
           'FORBIDDEN_BYOK_ACCESS',
           'AI_QUOTA_EXCEEDED',
+          'MONTHLY_QUOTA_EXCEEDED',
           'DAILY_RATE_LIMIT_EXCEEDED',
           'RATE_LIMIT_EXCEEDED',
         ]);

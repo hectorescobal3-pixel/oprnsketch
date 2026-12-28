@@ -586,6 +586,49 @@ export class AiQuotaGuard {
     return { allowed: true, used: nextCount, limit, dayKey };
   }
 
+  /**
+   * Estorna 1 unidade da cota mensal quando todas as tentativas de chamada à API de IA falham
+   * (fallback técnico, HTTP 5xx/429/400 ou timeout), garantindo que o usuário não perca cota por erro do servidor.
+   */
+  public async refundMonthlyQuota(uid: string, plan: PlanTier, byokActive = false): Promise<void> {
+    if (!uid || byokActive) return;
+    const currentMonth = getCurrentMonthKey();
+    const redisKey = `ai_usage:${uid}:${currentMonth}`;
+    const redisClient = this.redis as unknown as RedisQuotaClient;
+    let nextCount: number | null = null;
+
+    if (this.isRedisReady() && typeof redisClient.decr === 'function') {
+      try {
+        const decremented = Number(await redisClient.decr(redisKey));
+        if (decremented < 0 && typeof redisClient.set === 'function') {
+          await redisClient.set(redisKey, '0', 'EX', 35 * 24 * 60 * 60);
+          nextCount = 0;
+        } else {
+          nextCount = Math.max(0, decremented);
+        }
+      } catch (err: unknown) {
+        logNonFatalError('AiQuotaGuard.refundMonthlyQuota.redis', err);
+      }
+    }
+
+    if (nextCount === null) {
+      const mem = this.memoryUsage.get(uid);
+      if (mem && mem.resetMonth === currentMonth) {
+        nextCount = Math.max(0, mem.count - 1);
+      } else if (getFirestoreProjectId()) {
+        const firestoreDoc = await this.getFirestoreUsage(uid);
+        if (firestoreDoc && firestoreDoc.resetMonth === currentMonth) {
+          nextCount = Math.max(0, firestoreDoc.count - 1);
+        }
+      }
+    }
+
+    if (nextCount !== null) {
+      this.setBoundedMemoryUsage(uid, { count: nextCount, resetMonth: currentMonth, plan });
+      void this.persistFirestoreUsage(uid, nextCount, currentMonth, plan);
+    }
+  }
+
   public async deleteUserUsage(uid: string): Promise<void> {
     this.memoryUsage.delete(uid);
     const redisKey = `ai_usage:${uid}:${getCurrentMonthKey()}`;

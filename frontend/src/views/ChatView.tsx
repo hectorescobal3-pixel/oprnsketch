@@ -199,6 +199,11 @@ export const ChatView: React.FC<ChatViewProps> = ({ context }) => {
         activeThreadId || undefined
       );
 
+      if (result && (result as { errorCode?: string }).errorCode) {
+        setErrorMsg(result.text || 'Limite ou restrição atingida ao consultar a IA.');
+        return;
+      }
+
       if (result && result.text) {
         const resolvedThreadId = result.threadId || activeThreadId || 'active';
         const assistantMsg: PersistedChatMessage = {

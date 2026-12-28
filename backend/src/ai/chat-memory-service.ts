@@ -687,4 +687,69 @@ export class ChatMemoryService {
       logNonFatalError('ChatMemoryService.appendTurn.firestore', err);
     }
   }
+
+  /**
+   * LGPD: Remove todas as threads, mensagens e estados de chat do usuário no Firestore e na memória local.
+   */
+  public async deleteUserChatData(uid: string): Promise<void> {
+    if (!uid) return;
+    this.activeThreadMemory.delete(this.getScopeKey(uid, 'personal'));
+    this.activeThreadMemory.delete(this.getScopeKey(uid, 'corporate'));
+    this.introCompletedMemory.delete(uid);
+
+    const prefix = `${uid}:`;
+    for (const key of Array.from(this.threadMessagesMemory.keys())) {
+      if (key.startsWith(prefix)) this.threadMessagesMemory.delete(key);
+    }
+    for (const key of Array.from(this.threadMetadataMemory.keys())) {
+      if (key.startsWith(prefix)) this.threadMetadataMemory.delete(key);
+    }
+
+    const ctx = await this.getAccessContext();
+    if (!ctx) return;
+
+    const headers = { Authorization: `Bearer ${ctx.token}` };
+    const encodedUid = encodeURIComponent(uid);
+
+    try {
+      // 1. Deleta chatState (personal & corporate)
+      await Promise.all([
+        fetchWithTimeout(`${ctx.baseUrl}/users/${encodedUid}/chatState/personal`, { method: 'DELETE', headers }, 4500).catch(() => undefined),
+        fetchWithTimeout(`${ctx.baseUrl}/users/${encodedUid}/chatState/corporate`, { method: 'DELETE', headers }, 4500).catch(() => undefined),
+      ]);
+
+      // 2. Lista todas as chatThreads do usuário e deleta suas subcoleções messages/* + documento da thread
+      const threadsRes = await fetchWithTimeout(
+        `${ctx.baseUrl}/users/${encodedUid}/chatThreads?pageSize=100`,
+        { method: 'GET', headers },
+        5000
+      );
+      if (!threadsRes.ok) return;
+      const body = (await threadsRes.json()) as FirestoreListDocumentsResponse;
+      const threadDocs = Array.isArray(body?.documents) ? body.documents : [];
+
+      for (const tDoc of threadDocs) {
+        const threadId = tDoc.name?.split('/').pop();
+        if (!threadId || !VALID_THREAD_ID_RE.test(threadId)) continue;
+        const threadBase = `${ctx.baseUrl}/users/${encodedUid}/chatThreads/${encodeURIComponent(threadId)}`;
+
+        const msgsRes = await fetchWithTimeout(`${threadBase}/messages?pageSize=100`, { method: 'GET', headers }, 5000).catch(() => null);
+        if (msgsRes && msgsRes.ok) {
+          const msgsBody = (await msgsRes.json()) as FirestoreListDocumentsResponse;
+          const msgDocs = Array.isArray(msgsBody?.documents) ? msgsBody.documents : [];
+          await Promise.all(
+            msgDocs.map((mDoc) => {
+              const msgId = mDoc.name?.split('/').pop();
+              if (!msgId) return Promise.resolve();
+              return fetchWithTimeout(`${threadBase}/messages/${encodeURIComponent(msgId)}`, { method: 'DELETE', headers }, 4500).catch(() => undefined);
+            })
+          );
+        }
+
+        await fetchWithTimeout(threadBase, { method: 'DELETE', headers }, 4500).catch(() => undefined);
+      }
+    } catch (err: unknown) {
+      logNonFatalError('ChatMemoryService.deleteUserChatData.firestore', err);
+    }
+  }
 }

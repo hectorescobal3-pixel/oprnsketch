@@ -13,7 +13,7 @@ import { Pool } from 'pg';
 import { AuthGuard, AuthenticatedFastifyRequest, AuthenticatedUserSession, isMasterOwnerSession } from './security/auth-guard';
 import { logNonFatalError } from './security/safe-log';
 import { getFirestoreDocumentsBaseUrl, getFirestoreProjectId } from './security/firestore-rest-client';
-import { createFirestoreGoogleAuth } from './security/google-auth-helper';
+import { createFirestoreGoogleAuth, isFirestoreCredentialsConfigured } from './security/google-auth-helper';
 import { fetchWithTimeout } from './security/fetch-with-timeout';
 import { CookieSecurityManager, SESSION_COOKIE_NAME } from './security/cookie-manager';
 import { DistributedRateLimiter, normalizeIpToSubnet } from './security/rate-limiter';
@@ -361,15 +361,33 @@ async function callGeminiWithModelFallback(
       }
 
       if (response.status === 429 || response.status === 503) {
+        let errDetail = '';
+        try {
+          const cloneJson = (await response.clone().json()) as { error?: { status?: string; message?: string } };
+          errDetail = `${cloneJson?.error?.status || ''} ${cloneJson?.error?.message || ''}`.trim().slice(0, 160);
+        } catch {
+          // ignore
+        }
         console.warn(
-          `[OPENsketch Gemini Retry] HTTP ${response.status} em ${model} (tentativa ${attempt + 1}/${maxAttempts}).`
+          `[OPENsketch Gemini Error] model=${model} attempt=${attempt + 1}/${maxAttempts} status=${response.status}${errDetail ? ` detail="${errDetail}"` : ''}`
         );
         continue;
       }
 
       if (response.status !== 404) {
+        let errDetail = '';
+        try {
+          const cloneJson = (await response.clone().json()) as { error?: { status?: string; message?: string } };
+          errDetail = `${cloneJson?.error?.status || ''} ${cloneJson?.error?.message || ''}`.trim().slice(0, 160);
+        } catch {
+          // ignore
+        }
+        console.warn(
+          `[OPENsketch Gemini Error] model=${model} attempt=${attempt + 1}/${maxAttempts} status=${response.status}${errDetail ? ` detail="${errDetail}"` : ''}`
+        );
         return { response, model };
       }
+      console.warn(`[OPENsketch Gemini Error] model=${model} attempt=${attempt + 1}/${maxAttempts} status=404 (model not found); avançando fallback.`);
       break;
     }
   }
@@ -890,6 +908,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
       service: 'opensketch-backend',
       timestamp: new Date().toISOString(),
       geminiConfigured: Boolean(SecretsVault.get('GEMINI_API_KEY') || process.env.GEMINI_API_KEY),
+      firestoreConfigured: isFirestoreCredentialsConfigured(),
     });
   });
 
@@ -2400,15 +2419,20 @@ DIRETRIZ DE LIBERDADE DE CENÁRIO, ADEQUAÇÃO UNIVERSAL E PRECISÃO:
 
       if (!response.ok) {
         let geminiErrCode = '';
+        let geminiErrMsg = '';
         try {
           const errJson = (await response.json()) as { error?: { status?: string; code?: number; message?: string } };
           geminiErrCode = String(errJson?.error?.status || errJson?.error?.code || '').slice(0, 60);
+          geminiErrMsg = String(errJson?.error?.message || '').replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED]').slice(0, 180);
         } catch {
           // ignore parse error
         }
         console.warn(
-          `[OPENsketch Backend Gemini] Erro HTTP ${response.status}${geminiErrCode ? ` (${geminiErrCode})` : ''} ao consultar API externa (${model}).`
+          `[OPENsketch Backend Gemini] Falha final HTTP ${response.status}${geminiErrCode ? ` (${geminiErrCode})` : ''} model=${model}${geminiErrMsg ? ` msg="${geminiErrMsg}"` : ''}`
         );
+        await aiQuotaGuard
+          .refundMonthlyQuota(guardResult.uid, guardResult.plan, guardResult.byokActive)
+          .catch((e: unknown) => logNonFatalError('Server.aiChat.refundQuota', e));
         return reply.send({
           text: null,
           fallback: true,
@@ -2434,6 +2458,9 @@ DIRETRIZ DE LIBERDADE DE CENÁRIO, ADEQUAÇÃO UNIVERSAL E PRECISÃO:
 
       if (!text) {
         console.warn(`[OPENsketch Backend Gemini] Resposta vazia do modelo (${model}) — finishReason=${finishReason || 'UNKNOWN'}`);
+        await aiQuotaGuard
+          .refundMonthlyQuota(guardResult.uid, guardResult.plan, guardResult.byokActive)
+          .catch((e: unknown) => logNonFatalError('Server.aiChat.refundQuota', e));
         return reply.send({
           text: null,
           fallback: true,
@@ -2516,6 +2543,9 @@ DIRETRIZ DE LIBERDADE DE CENÁRIO, ADEQUAÇÃO UNIVERSAL E PRECISÃO:
     } catch (err: unknown) {
       clearTimeout(timeout);
       logNonFatalError('Server.aiChat.gemini', err);
+      await aiQuotaGuard
+        .refundMonthlyQuota(guardResult.uid, guardResult.plan, guardResult.byokActive)
+        .catch((e: unknown) => logNonFatalError('Server.aiChat.refundQuota', e));
       return reply.send({
         text: null,
         fallback: true,
@@ -3953,6 +3983,7 @@ REGRAS OBRIGATÓRIAS:
       logNonFatalError('Server.deleteUserMe.postgres', err);
     }
     await pagBankService.deleteUserData(user.userId);
+    await chatMemoryService.deleteUserChatData(user.userId);
     await aiQuotaGuard.deleteUserUsage(user.userId);
     if (user.sessionId) {
       await authGuard.revokeSession(user.sessionId);
