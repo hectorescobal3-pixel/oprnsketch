@@ -216,7 +216,12 @@ interface GlobalProspectCache {
   __osmInFlight?: Map<string, Promise<{ elements: OsmElement[]; usedSource: string; finalUf: string }>>;
 }
 
-const GEMINI_MODEL_CANDIDATES = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'] as const;
+const GEMINI_MODEL_CANDIDATES = [
+  'gemini-3.8-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-flash-latest',
+  'gemini-flash-lite-latest',
+] as const;
 const GEMINI_PER_ATTEMPT_TIMEOUT_MS = 12_000;
 
 function waitMs(ms: number, signal?: AbortSignal): Promise<void> {
@@ -281,25 +286,28 @@ async function callGeminiWithModelFallback(
     lastModel = model;
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 
-    // Nos modelos de fallback (modelIdx > 0), força thinkingBudget: 0 (ou omite no 2.0-flash) para resposta rápida
-    const effectiveBody: GeminiRequestBody =
-      modelIdx > 0 && requestBody.generationConfig
-        ? model.startsWith('gemini-2.0')
-          ? {
-              ...requestBody,
-              generationConfig: (() => {
-                const { thinkingConfig: _ignored, ...restGen } = requestBody.generationConfig!;
-                return restGen;
-              })(),
-            }
-          : {
-              ...requestBody,
-              generationConfig: {
-                ...requestBody.generationConfig,
-                thinkingConfig: { thinkingBudget: 0 },
-              },
-            }
-        : requestBody;
+    // Adapta thinkingConfig para modelos Gemini 3.x / aliases (thinkingLevel: low|medium|high)
+    // e força 'low' nos modelos de fallback (modelIdx > 0) para resposta rápida.
+    const resolvedThinkingLevel: 'low' | 'medium' | 'high' =
+      modelIdx > 0
+        ? 'low'
+        : meta?.thinkingLevel === 'high'
+        ? 'high'
+        : meta?.thinkingLevel === 'medium'
+        ? 'medium'
+        : 'low';
+
+    const effectiveBody: GeminiRequestBody = requestBody.generationConfig
+      ? {
+          ...requestBody,
+          generationConfig: {
+            ...requestBody.generationConfig,
+            ...(requestBody.generationConfig.thinkingConfig
+              ? { thinkingConfig: { thinkingLevel: resolvedThinkingLevel } }
+              : {}),
+          },
+        }
+      : requestBody;
 
     // Modelo primário: até 2 tentativas rápidas; fallbacks: 1 tentativa direta para evitar travar 35s
     const maxAttempts = modelIdx === 0 ? 2 : 1;
