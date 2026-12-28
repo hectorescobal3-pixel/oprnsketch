@@ -124,6 +124,7 @@ export interface AgentUsedMetadata {
 
 export interface AiChatResponse {
   text: string;
+  consumedAiQuota?: boolean;
   agentUsed?: AgentUsedMetadata | null;
   toolAction?: {
     label: string;
@@ -411,10 +412,8 @@ ${leadsSummary}
     return {
       text: `Verifiquei seus registros e, no momento, **não há nenhum cliente cadastrado** no **${environmentName}**.
 
-Para começar sua base de contatos:
-1. Abra a aba **"Clientes"** no menu ao lado.
-2. Clique no botão **"+ Cadastrar Novo Cliente"**.
-3. Preencha o **Nome** e o **Telefone** e salve.`,
+Para começar sua base de contatos, acesse a aba **Clientes** no menu lateral e clique em **"+ Cadastrar Novo Cliente"**.`,
+      consumedAiQuota: false,
       agentUsed: {
         id: 'alya-parceira',
         name: 'Alya',
@@ -425,10 +424,105 @@ Para começar sua base de contatos:
         emoji: '✨',
       },
       toolAction: {
-        label: '👥 Cadastrar Primeiro Cliente',
+        label: '👥 Abrir aba Clientes',
         actionType: 'NAVIGATE_CLIENTES',
       },
     };
+  }
+
+  /**
+   * MODO DE PESQUISA NA PLATAFORMA (determinístico, sem consumir cota de IA):
+   * Ativado APENAS quando o usuário consulta explicitamente dados cadastrados no sistema
+   * (clientes cadastrados, metas/progresso atual, anúncios salvos).
+   * Toda pergunta consultiva, estratégica ou de atendimento vai direto para POST /api/ai/chat.
+   */
+  public static tryHandlePlatformDataLookup(
+    rawQuery: string,
+    snapshot: WorkspaceContextSnapshot
+  ): AiChatResponse | null {
+    const q = String(rawQuery || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!q) return null;
+
+    const alyaMeta: AgentUsedMetadata = {
+      id: 'alya-parceira',
+      name: 'Alya',
+      displayName: 'Alya',
+      badge: 'Alya',
+      category: 'general',
+      categoryLabel: 'Parceira IA',
+      emoji: '✨',
+    };
+
+    if (this.isExplicitRegisteredClientsLookup(q)) {
+      if (snapshot.clients.length === 0) {
+        return this.buildZeroClientsLookupResponse(snapshot.environmentName);
+      }
+      const list = snapshot.clients
+        .slice(0, 10)
+        .map((c) => `• **${c.name}** — ${c.phone || 'Sem telefone'} | Status: ${c.status}`)
+        .join('\n');
+      return {
+        text: `Você tem **${snapshot.clients.length} cliente(s) cadastrado(s)** em **${snapshot.environmentName}**:\n\n${list}\n\nPara editar, filtrar ou adicionar novos contatos, acesse a aba **Clientes**.`,
+        consumedAiQuota: false,
+        agentUsed: alyaMeta,
+        toolAction: {
+          label: '👥 Abrir aba Clientes',
+          actionType: 'NAVIGATE_CLIENTES',
+        },
+      };
+    }
+
+    const isExplicitMetasLookup =
+      /\b(qual (e )?(a )?minha meta|quais (sao )?(as )?minhas metas|quanto(s)? eu fiz hoje|meu progresso( hoje| atual)?|como esta (a )?minha meta|quantos por cento da meta|progresso da minha meta)\b/i.test(
+        q
+      );
+    if (isExplicitMetasLookup) {
+      return {
+        text: `Resumo atual das suas metas em **${snapshot.environmentName}**:\n\n• **Meta:** ${snapshot.metas.goalTitle}\n• **Progresso:** ${snapshot.metas.percentage}% (${snapshot.metas.realizadoTotal} de ${snapshot.metas.metaTotal})\n• **Ciclo / Prazo:** ${snapshot.metas.cycleName} (${snapshot.metas.deadline})\n\nVocê pode atualizar ou criar novas metas diretamente na aba **Metas e Objetivos**.`,
+        consumedAiQuota: false,
+        agentUsed: alyaMeta,
+        toolAction: {
+          label: '🎯 Abrir Metas e Objetivos',
+          actionType: 'NAVIGATE_METAS',
+        },
+      };
+    }
+
+    const isExplicitAdsLookup =
+      /\b(quais anuncios (eu )?tenho|meus anuncios salvos|listar anuncios|ver meus anuncios)\b/i.test(q);
+    if (isExplicitAdsLookup) {
+      if (snapshot.ads.length === 0) {
+        return {
+          text: `Você ainda não possui anúncios salvos em **${snapshot.environmentName}**. Você pode criar e salvar suas campanhas na aba **Anúncios**.`,
+          consumedAiQuota: false,
+          agentUsed: alyaMeta,
+          toolAction: {
+            label: '📢 Abrir aba Anúncios',
+            actionType: 'NAVIGATE_ANUNCIOS',
+          },
+        };
+      }
+      const adsList = snapshot.ads
+        .slice(0, 8)
+        .map((a) => `• **${a.title}** (${a.format})`)
+        .join('\n');
+      return {
+        text: `Você tem **${snapshot.ads.length} anúncio(s) salvo(s)** em **${snapshot.environmentName}**:\n\n${adsList}\n\nVocê pode editar ou criar novos materiais na aba **Anúncios**.`,
+        consumedAiQuota: false,
+        agentUsed: alyaMeta,
+        toolAction: {
+          label: '📢 Abrir aba Anúncios',
+          actionType: 'NAVIGATE_ANUNCIOS',
+        },
+      };
+    }
+
+    return null;
   }
 
   /**
@@ -446,45 +540,35 @@ Para começar sua base de contatos:
     const validation = this.sanitizeAndValidateInput(effectiveQuery);
     if (!validation.isValid) {
       return {
-        text: `Compreendo a sua mensagem, mas por questões de segurança e integridade do seu espaço, não posso processar comandos que tentem alterar as regras do sistema. Como posso te ajudar com seus clientes, metas ou anúncios hoje?`,
+        text: `Compreendo a sua mensagem, mas por questões de segurança e integridade do seu espaço, não posso processar comandos que tentem alterar as regras do sistema. Como posso te ajudar hoje?`,
+        consumedAiQuota: false,
       };
     }
 
     const cleanQuery = validation.sanitized;
     const snapshot = this.collectActiveWorkspaceSnapshot(scope);
 
-    // 1.5. Consulta explícita ao CRM/lista de clientes com base vazia:
-    // responde deterministicamente SEM chamar /api/ai/chat e SEM consumir cota de IA.
-    if (
-      !attachment &&
-      snapshot.clients.length === 0 &&
-      this.isExplicitRegisteredClientsLookup(cleanQuery)
-    ) {
-      return this.buildZeroClientsLookupResponse(snapshot.environmentName);
+    // 1.5. MODO DE PESQUISA NA PLATAFORMA (somente consultas explícitas aos dados cadastrados):
+    // responde objetivamente SEM chamar /api/ai/chat e SEM consumir cota de IA.
+    if (!attachment) {
+      const platformLookup = this.tryHandlePlatformDataLookup(cleanQuery, snapshot);
+      if (platformLookup) {
+        return platformLookup;
+      }
     }
 
-    // 2. Roteamento Seguro via Backend (Proxy Autenticado com SecretsVault no Servidor)
+    // 2. MODO CONSULTIVO / ESTRATÉGIA (PADRÃO): envia diretamente ao backend real (POST /api/ai/chat)
     try {
       const backendAiResult = await this.callBackendAiProxy(cleanQuery, snapshot, history, undefined, attachment);
       if (backendAiResult) {
         return backendAiResult;
       }
     } catch {
-      console.warn('[OPENsketch AI] Backend proxy indisponível, acionando motor cognitivo local.');
+      console.warn('[OPENsketch AI] Backend proxy indisponível, acionando aviso técnico de contingência.');
     }
 
-    // 3. Motor Cognitivo Dinâmico Inteligente (Gerente de Vendas Sênior)
-    if (attachment) {
-      const prof = snapshot.profile.profession || 'sua área de atuação';
-      const attachInfo = attachment.previewText
-        ? `\n\n📄 **Trecho lido do documento (${attachment.fileName}):**\n"${attachment.previewText.slice(0, 350)}${attachment.previewText.length > 350 ? '...' : ''}"`
-        : '';
-      const baseLocal = this.generateDynamicContextualResponse(cleanQuery, snapshot, history);
-      return {
-        ...baseLocal,
-        text: `Recebi o anexo **${attachment.fileName}** para análise dentro do seu contexto de **${prof}**.${attachInfo}\n\n${baseLocal.text}`,
-      };
-    }
+    // 3. Fallback estritamente técnico quando o backend estiver offline/indisponível
+    // (NUNCA exibe templates fixos, NUNCA vaza texto de prompt e NUNCA desconta cota).
     return this.generateDynamicContextualResponse(cleanQuery, snapshot, history);
   }
 
@@ -684,7 +768,7 @@ Para começar sua base de contatos:
     }
 
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 24000);
+    const timeout = setTimeout(() => controller.abort(), 38000);
 
     try {
       const chatUrl = `${getApiBaseUrl()}/api/ai/chat`;
@@ -799,6 +883,7 @@ Para começar sua base de contatos:
 
         return {
           text: data.text,
+          consumedAiQuota: true,
           threadId: typeof data.threadId === 'string' ? data.threadId : threadId,
           agentUsed: data.agentUsed || {
             id: 'alya-parceira',
@@ -923,621 +1008,27 @@ Para começar sua base de contatos:
   }
 
   /**
-   * MOTOR COGNITIVO DINÂMICO CONVERSACIONAL (Gerente de Vendas Sênior)
-   * Responde com profundidade a perguntas abertas, estratégias comerciais e consultas às ferramentas.
+   * Fallback estritamente técnico quando o backend (/api/ai/chat) está temporariamente indisponível.
+   * NUNCA intercepta perguntas consultivas com templates fixos, NUNCA vaza instruções de prompt
+   * e NUNCA consome cota de IA.
    */
-  private static resolveOfflinePersona(q: string): AgentUsedMetadata {
-    if (
-      q.includes('margem') ||
-      q.includes('lucro') ||
-      q.includes('preco minimo') ||
-      q.includes('custo') ||
-      q.includes('imposto') ||
-      q.includes('fatur') ||
-      q.includes('financeir') ||
-      q.includes('meta') ||
-      q.includes('mike')
-    ) {
-      return {
-        id: 'mike-financas',
-        name: 'Mike',
-        displayName: 'Mike • Finanças',
-        badge: 'Mike • Finanças',
-        category: 'finance',
-        categoryLabel: 'Finanças',
-        emoji: '📊',
-      };
-    }
-
-    if (
-      q.includes('anuncio') ||
-      q.includes('trafego') ||
-      q.includes('campanha') ||
-      q.includes('meta ads') ||
-      q.includes('google ads') ||
-      q.includes('lois')
-    ) {
-      return {
-        id: 'lois-anuncios',
-        name: 'Lois',
-        displayName: 'Lois • Anúncios',
-        badge: 'Lois • Anúncios',
-        category: 'paid-media',
-        categoryLabel: 'Anúncios',
-        emoji: '📣',
-      };
-    }
-
-    if (
-      q.includes('atrai') ||
-      q.includes('divulg') ||
-      q.includes('conteudo') ||
-      q.includes('organico') ||
-      q.includes('posicionamento') ||
-      q.includes('clowe') ||
-      q.includes('chloe')
-    ) {
-      return {
-        id: 'clowe-marketing',
-        name: 'Clowe',
-        displayName: 'Clowe • Marketing',
-        badge: 'Clowe • Marketing',
-        category: 'marketing',
-        categoryLabel: 'Marketing',
-        emoji: '✨',
-      };
-    }
-
-    if (
-      q.includes('estrateg') ||
-      q.includes('expans') ||
-      q.includes('medio prazo') ||
-      q.includes('planej') ||
-      q.includes('lex')
-    ) {
-      return {
-        id: 'lex-estrategia',
-        name: 'Lex',
-        displayName: 'Lex • Estratégia',
-        badge: 'Lex • Estratégia',
-        category: 'strategy',
-        categoryLabel: 'Estratégia',
-        emoji: '🧭',
-      };
-    }
-
-    if (
-      q.includes('venda') ||
-      q.includes('vender') ||
-      q.includes('desconto') ||
-      q.includes('negocia') ||
-      q.includes('proposta') ||
-      q.includes('cliente') ||
-      q.includes('prospectar') ||
-      q.includes('abordagem') ||
-      q.includes('objecao') ||
-      q.includes('follow') ||
-      q.includes('lana')
-    ) {
-      return {
-        id: 'lana-vendas',
-        name: 'Lana',
-        displayName: 'Lana • Vendas',
-        badge: 'Lana • Vendas',
-        category: 'sales',
-        categoryLabel: 'Vendas',
-        emoji: '🎯',
-      };
-    }
-
-    return {
-      id: 'alya-parceira',
-      name: 'Alya',
-      displayName: 'Alya',
-      badge: 'Alya • Parceira IA',
-      category: 'general',
-      categoryLabel: 'Parceira IA',
-      emoji: '✨',
-    };
-  }
-
   private static generateDynamicContextualResponse(
-    query: string,
-    snapshot: WorkspaceContextSnapshot,
-    history: ChatHistoryMessage[]
-  ): AiChatResponse {
-    const q = query.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-    const response = this.buildDynamicContextualResponse(query, snapshot, history);
-    if (!response.agentUsed) {
-      response.agentUsed = this.resolveOfflinePersona(q);
-    }
-    return response;
-  }
-
-  private static buildDynamicContextualResponse(
-    query: string,
-    snapshot: WorkspaceContextSnapshot,
+    _query: string,
+    _snapshot: WorkspaceContextSnapshot,
     _history: ChatHistoryMessage[]
   ): AiChatResponse {
-    const q = query.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-
-    const resolvedDomain = resolveProfessionConfig(
-      snapshot.profile.profession,
-      snapshot.profile.areaAtuacao
-    );
-    const domainSpec = {
-      role: `Especialista em ${resolvedDomain.professionTitle}`,
-      nicheAction: `${snapshot.profile.aiProfile.instruction} (Foco: ${snapshot.profile.aiProfile.objective})`,
-      adIdea: `${resolvedDomain.adTemplate.title} — ${resolvedDomain.adTemplate.caption}`,
-      priorityAdvice:
-        snapshot.profile.clientRegistrationMode === 'full'
-          ? 'Dê atenção imediata aos contatos com maior potencial de fechamento e mantenha a ficha cadastral completa atualizada.'
-          : 'Dê atenção imediata aos contatos com maior potencial de fechamento via cadastro rápido (Nome + WhatsApp).',
-      approachMethod: `Apresente soluções sob medida para as necessidades do seu público em ${snapshot.profile.areaAtuacao}.`,
-    };
-
-    // =========================================================================
-    // 1. PERGUNTAS ABERTAS ESTRATÉGICAS (GERENTE DE VENDAS SÊNIOR)
-    // =========================================================================
-
-    // A. "Como posso melhorar minhas metas?" / "Como bater minha meta?" / "Acelerar vendas"
-    const isImproveMetasQuery =
-      q.includes('melhorar') && (q.includes('meta') || q.includes('venda') || q.includes('faturamento') || q.includes('resultado')) ||
-      q.includes('bater meta') ||
-      q.includes('alcancar meta') ||
-      q.includes('aumentar vendas') ||
-      q.includes('como vender mais') ||
-      q.includes('atingir objetivo') ||
-      q.includes('estrategia para meta');
-
-    if (isImproveMetasQuery) {
-      const remainingPercent = Math.max(0, 100 - snapshot.metas.percentage);
-      const activeClients = snapshot.clients.filter((c) => c.status === 'ATIVO');
-      const topClient = activeClients.sort((a, b) => b.totalInvoiced - a.totalInvoiced)[0];
-
-      return {
-        text: `Como seu **${domainSpec.role}**, analisei seus números atuais e elaborei um plano de ação prático focado na sua atuação como **${snapshot.profile.profession}**:
-
-• **Diagnóstico Atual:** Você já conquistou **${snapshot.metas.percentage}%** da meta "${snapshot.metas.goalTitle}". Restam apenas **${remainingPercent}%** para atingir 100% até o prazo de ${snapshot.metas.deadline}.
-
-• **Ação 1 — Direcionamento Específico de Nicho:**
-  ${domainSpec.nicheAction}
-
-• **Ação 2 — Reativação e Pós-Venda:**
-  ${
-    topClient
-      ? `Entre em contato prioritariamente com clientes como **${topClient.name}** (que já investiu R$ ${topClient.totalInvoiced.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}). Proponha um acompanhamento focado na área de ${snapshot.profile.areaAtuacao}.`
-      : `Você ainda não tem clientes com histórico forte. O passo mais rápido para atingir sua meta é cadastrar seus primeiros clientes na aba **Clientes** e agendar uma conversa inicial com eles.`
-  }
-
-• **Ação 3 — Divulgação Direta:**
-  ${
-    snapshot.ads.length > 0
-      ? `Aproveite as ideias já salvas em **Anúncios** (como "${snapshot.ads[0].title}") e publique hoje no formato Stories do WhatsApp e Instagram para manter seu público engajado.`
-      : domainSpec.adIdea
-  }
-
-Deseja que eu te ajude a redigir uma mensagem de abordagem para algum cliente específico?`,
-        toolAction: {
-          label: '🎯 Ver Painel de Metas',
-          actionType: 'NAVIGATE_METAS',
-        },
-      };
-    }
-
-    // B. "O que devo priorizar hoje?" / "Minhas prioridades" / "Por onde começar"
-    const isPriorityQuery =
-      q.includes('priorizar') ||
-      q.includes('prioridade') ||
-      q.includes('o que fazer hoje') ||
-      q.includes('por onde comecar') ||
-      q.includes('foco de hoje') ||
-      q.includes('planejamento de hoje');
-
-    if (isPriorityQuery) {
-      const potentialClients = snapshot.clients.filter((c) => c.status === 'POTENCIAL');
-      const corporateLeads = snapshot.leads?.filter((l) => l.status === 'NOVO' || l.status === 'CONTATADO') || [];
-
-      return {
-        text: `Aqui está a sua **matriz de prioridades comerciais para hoje**, desenvolvida especialmente para o seu segmento de **${snapshot.profile.profession}**:
-
-• **Prioridade 1 — Ação Direta de Nicho:**
-  ${domainSpec.priorityAdvice}
-
-• **Prioridade 2 — Contatos Quentes e Prospecção:**
-  ${
-    snapshot.isCorporate && corporateLeads.length > 0
-      ? `Você tem **${corporateLeads.length} lead(s) corporativo(s)** no pipeline (ex: **${corporateLeads[0].companyName}** com Fit Score ${corporateLeads[0].fitScore}%). Fazer esse contato logo pela manhã é sua maior chance de avanço.`
-      : potentialClients.length > 0
-      ? `Dê atenção imediata ao contato **${potentialClients[0].name}** (Status: Potencial). Envie uma mensagem breve perguntando se ele tem dúvidas sobre a proposta.`
-      : `Seus contatos ativos estão em dia. Aproveite o início do dia para buscar 1 ou 2 novas conexões no setor de ${snapshot.profile.areaAtuacao}.`
-  }
-
-• **Prioridade 3 — Avanço das Metas do Ciclo:**
-  Dedique um bloco de tempo sem distrações para avançar as tarefas ligadas à sua meta (**${snapshot.metas.percentage}%** concluída). Cada entrega finalizada aproxima você da meta de 100%.
-
-Qual dessas frentes você prefere atacar primeiro agora?`,
-      };
-    }
-
-    // C. "Como abordar esse cliente?" / "Como prospectar?" / "Script de vendas"
-    const isApproachQuery =
-      q.includes('como abordar') ||
-      q.includes('como conversar') ||
-      q.includes('como vender') ||
-      q.includes('script de venda') ||
-      q.includes('como negociar') ||
-      q.includes('como prospectar') ||
-      q.includes('reativar cliente') ||
-      q.includes('mensagem para cliente');
-
-    if (isApproachQuery) {
-      // Verifica se o usuário citou o nome de um cliente real cadastrado
-      const matchedClient = snapshot.clients.find((c) =>
-        q.includes(c.name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''))
-      );
-
-      if (matchedClient) {
-        return {
-          text: `Excelente iniciativa! Como seu **${domainSpec.role}**, aqui está um **roteiro de abordagem consultiva** feito sob medida para você falar com **${matchedClient.name}** (Telefone: ${matchedClient.phone}):
-
-• **Objetivo da Conversa:** Fortalecer a relação e identificar novas necessidades no segmento de ${snapshot.profile.profession}.
-• **Sugestão de Mensagem (WhatsApp ou Ligação):**
-  *"Olá, tudo bem? Aqui é ${snapshot.profile.fullName}. Estou entrando em contato para saber como estão as coisas e se você precisa de algum apoio em ${snapshot.profile.profession}. ${domainSpec.approachMethod} Que tal trocarmos uma ideia rápida esta semana?"*
-
-• **Dica de Ouro:** Não tente vender de imediato. Primeiro ouça com atenção se ele tem alguma demanda urgente e só então posicione sua solução.
-
-Deseja ajustar o texto para um tom mais formal ou mais descontraído?`,
-        };
-      }
-
-      // Orientação geral de vendas para a profissão
-      return {
-        text: `Aqui está o **método consultivo de 3 passos** para abordar clientes com alta taxa de conversão em **${snapshot.profile.profession}**:
-
-• **Passo 1 — Quebra de Gelo com Foco no Nicho:**
-  ${domainSpec.approachMethod} Inicie com uma saudação calorosa e cite uma dúvida frequente que você costuma resolver em ${snapshot.profile.areaAtuacao}.
-
-• **Passo 2 — Perguntas Abertas de Sondagem:**
-  Em vez de falar sobre preços, pergunte: *"Qual tem sido o seu maior desafio hoje nessa área?"* Deixe o cliente falar e preste atenção nas dores dele.
-
-• **Passo 3 — Proposta de Solução Simples e Chamada Clara:**
-  Apresente sua solução de forma objetiva e sugira um próximo passo de baixo esforço: *"Posso te enviar um exemplo prático de 2 minutos ou fazer uma ligação rápida amanhã?"*
-
-Se quiser, você pode me dizer o nome de um dos seus clientes cadastrados e eu monto uma mensagem personalizada para você!`,
-      };
-    }
-
-    // =========================================================================
-    // 2. CONSULTAS A FERRAMENTAS ESPECÍFICAS (ZERO ALUCINAÇÃO GARANTIDA)
-    // =========================================================================
-
-    // D. Prospecção / Leads B2B (Minha Empresa)
-    const isProspeccaoQuery =
-      q.includes('prospeccao') ||
-      q.includes('lead') ||
-      q.includes('leads') ||
-      q.includes('mercado b2b') ||
-      q.includes('empresas para prospectar');
-
-    if (isProspeccaoQuery) {
-      if (!snapshot.isCorporate) {
-        return {
-          text: `O módulo de **Prospecção de Mercado** é um recurso do ambiente **Minha Empresa**, focado em busca corporativa de novas oportunidades.
-
-No seu ambiente atual (**Meu Trabalho**), seu foco comercial está centralizado na gestão direta dos seus **Clientes**, **Anúncios** e **Metas**. Caso deseje gerenciar prospecção empresarial em lote, você pode alternar para o ambiente Minha Empresa no menu superior.`,
-        };
-      }
-
-      if (!snapshot.leads || snapshot.leads.length === 0) {
-        return {
-          text: `No momento, você não possui leads registrados na sua base de **Prospecção**.
-
-Você pode acessar o módulo **Prospecção** no menu lateral e acionar a busca automática de mercado para encontrar empresas alinhadas ao seu segmento!`,
-          toolAction: {
-            label: '🔍 Abrir Prospecção',
-            actionType: 'NAVIGATE_PROSPECCAO',
-          },
-        };
-      }
-
-      const topLeads = snapshot.leads.slice(0, 4);
-      const leadsLines = topLeads
-        .map(
-          (l, _idx) =>
-            `• **${l.companyName}** (${l.segment})\n  Fit Score: **${l.fitScore}%** | Status: ${l.status} | Região: ${l.region}`
-        )
-        .join('\n\n');
-
-      return {
-        text: `Como seu Gerente de Vendas, selecionei os **principais leads no seu pipeline corporativo**:
-
-${leadsLines}
-
-• **Recomendação Comercial:** Priorize as empresas com Fit Score acima de 80% que estejam com status "NOVO" para fazer a primeira abordagem esta semana!`,
-        toolAction: {
-          label: '🎯 Gerenciar Leads na Prospecção',
-          actionType: 'NAVIGATE_PROSPECCAO',
-        },
-      };
-    }
-
-    // E. Clientes Cadastrados (ESTRITAMENTE consulta explícita ao CRM/banco de clientes)
-    const isClientQuery = this.isExplicitRegisteredClientsLookup(query);
-
-    if (isClientQuery) {
-      if (snapshot.clients.length === 0) {
-        return this.buildZeroClientsLookupResponse(snapshot.environmentName);
-      }
-
-      // Busca cliente específico
-      const matchedClient = snapshot.clients.find((c) =>
-        q.includes(c.name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''))
-      );
-
-      if (matchedClient) {
-        return {
-          text: `Encontrei a ficha comercial de **${matchedClient.name}**:
-
-• **Status da Conta:** ${matchedClient.status}
-• **Telefone:** ${matchedClient.phone}
-• **E-mail:** ${matchedClient.email || 'Não informado'}
-• **Segmento:** ${matchedClient.segment}
-• **Faturamento Acumulado:** R$ ${matchedClient.totalInvoiced.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} (${matchedClient.invoicesCount} atendimento(s)/venda(s))
-• **Último Registro:** ${matchedClient.lastInvoiceDate}
-
-Deseja que eu te sugira uma abordagem comercial para este cliente?`,
-          toolAction: {
-            label: '👤 Abrir em Clientes',
-            actionType: 'NAVIGATE_CLIENTES',
-          },
-        };
-      }
-
-      // Lista geral
-      const clientLines = snapshot.clients
-        .map(
-          (c, _idx) =>
-            `• **${c.name}**\n  Telefone: ${c.phone} | Status: ${c.status} | Total faturado: R$ ${c.totalInvoiced.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
-        )
-        .join('\n\n');
-
-      return {
-        text: `Aqui está a listagem dos seus **${snapshot.clients.length} cliente(s) cadastrado(s)** no ambiente ativo:
-
-${clientLines}
-
-Você pode abrir qualquer um deles na aba **Clientes** para ver o histórico detalhado ou registrar novos atendimentos.`,
-        toolAction: {
-          label: '👥 Ver Lista de Clientes',
-          actionType: 'NAVIGATE_CLIENTES',
-        },
-      };
-    }
-
-    // F. Metas e Objetivos
-    const isMetasQuery =
-      q.includes('meta') ||
-      q.includes('objetivo') ||
-      q.includes('progresso') ||
-      q.includes('porcentagem') ||
-      q.includes('quanto falta') ||
-      q.includes('realizado') ||
-      q.includes('concluido');
-
-    if (isMetasQuery) {
-      const m = snapshot.metas;
-      const distributionLines = m.distribution
-        .map((d) => `• **${d.label}:** ${d.percentage}% concluído ${d.description ? `(${d.description})` : ''}`)
-        .join('\n');
-
-      return {
-        text: `Aqui está o acompanhamento do seu **Progresso Comercial e Metas** no **${snapshot.environmentName}**:
-
-• **Meta Vigente:** **${m.goalTitle}**
-• **Progresso Atual:** **${m.percentage}%** concluído
-• **Ciclo de Trabalho:** ${m.cycleName} (Prazo Final: ${m.deadline})
-
-**Distribuição das Atividades:**
-${distributionLines}
-
-• **Dica do Gerente de Vendas:** Mantenha a atenção nas tarefas com maior porcentagem pendente para manter o ciclo em ritmo forte até o prazo final!`,
-        toolAction: {
-          label: '🎯 Abrir Metas e Objetivos',
-          actionType: 'NAVIGATE_METAS',
-        },
-      };
-    }
-
-    // G. Anúncios e Divulgações (Lois • Anúncios)
-    const isAdsQuery =
-      q.includes('anuncio') ||
-      q.includes('campanha') ||
-      q.includes('trafego') ||
-      q.includes('divulg') ||
-      q.includes('criativo') ||
-      q.includes('propaganda') ||
-      q.includes('meta ads') ||
-      q.includes('google ads') ||
-      q.includes('lois');
-
-    if (isAdsQuery) {
-      if (snapshot.ads.length === 0) {
-        return {
-          text: `Aqui é **Lois • Anúncios**, especialista em Anúncios, Tráfego Pago e Aquisição do opensketch. Ainda não há anúncios salvos na aba **Anúncios** do **${snapshot.environmentName}**, então já estruturei uma campanha completa para **${snapshot.profile.profession}**:
-
-• **Canais recomendados:** Google Ads (Rede de Pesquisa para intenção direta) + Meta Ads / LinkedIn Ads (alcance de decisores).
-• **Segmentação de público:** Decisores, sócios e gestores interessados em **${snapshot.profile.profession}** na sua região de atuação, excluindo curiosos por cargo/renda.
-• **Copy principal:** *"Resolva [principal dor do seu cliente] com atendimento especializado em ${snapshot.profile.profession}. Solicite um diagnóstico rápido agora."*
-• **Etapas de funil:**
-  1. **Topo (Descoberta):** Anúncio curto com dor clara e prova de autoridade.
-  2. **Meio (Qualificação):** Página direta ou WhatsApp com triagem em 2 perguntas.
-  3. **Fundo (Conversão):** Remarketing para quem clicou e não concluiu o contato.
-
-Salve esta estrutura na aba **Anúncios** para acompanhar seus criativos!`,
-          agentUsed: this.resolveOfflinePersona('lois'),
-          toolAction: {
-            label: '📢 Criar Nova Ideia de Anúncio',
-            actionType: 'NAVIGATE_ANUNCIOS',
-          },
-        };
-      }
-
-      const adsLines = snapshot.ads
-        .map(
-          (a) =>
-            `• **${a.title}** (${a.format})\n  Ideia/Texto: ${a.caption || 'Sem legenda cadastrada'}\n  Atualizado em: ${a.lastUpdated}`
-        )
-        .join('\n\n');
-
-      return {
-        text: `Aqui é **Lois • Anúncios**, especialista em Anúncios, Tráfego Pago e Aquisição do opensketch. Estas são as ideias registradas no seu espaço:
-
-${adsLines}
-
-Todas elas estão salvas na aba **Anúncios** prontas para você estruturar e otimizar suas campanhas!`,
-        agentUsed: this.resolveOfflinePersona('lois'),
-        toolAction: {
-          label: '📢 Abrir Anúncios',
-          actionType: 'NAVIGATE_ANUNCIOS',
-        },
-      };
-    }
-
-    // G2. Marketing, Posicionamento & Aquisição Orgânica (Clowe • Marketing)
-    const isMarketingQuery =
-      q.includes('clowe') ||
-      q.includes('chloe') ||
-      q.includes('marketing') ||
-      q.includes('posicionamento') ||
-      q.includes('marca') ||
-      q.includes('organico') ||
-      q.includes('atrair') ||
-      q.includes('conteudo');
-
-    if (isMarketingQuery) {
-      return {
-        text: `Aqui é **Clowe • Marketing**, especialista em Posicionamento, Marca e Aquisição Orgânica do opensketch. Plano prático para **${snapshot.profile.profession}** no **${snapshot.environmentName}**:
-
-• **Posicionamento de Autoridade:** Defina uma promessa clara de resultado em 1 frase conectando **${snapshot.profile.profession}** ao ganho mensurável do seu cliente.
-• **Pilares de Conteúdo Orgânico:** Alterne 3 formatos por semana — (1) Diagnóstico de erro comum do setor, (2) Caso prático resolvido e (3) Bastidor de método/processo.
-• **Aquisição Orgânica Direta:** Use chamadas curtas no LinkedIn/Instagram convidando decisores interessados para uma conversa diagnóstica sem compromisso.`,
-        agentUsed: this.resolveOfflinePersona('clowe'),
-      };
-    }
-
-    // H. Biblioteca de Documentos
-    const isLibraryQuery =
-      q.includes('biblioteca') ||
-      q.includes('arquivo') ||
-      q.includes('documento') ||
-      q.includes('pdf') ||
-      q.includes('foto salva') ||
-      q.includes('comprovante');
-
-    if (isLibraryQuery) {
-      if (snapshot.documents.length === 0) {
-        return {
-          text: `Sua **Biblioteca** no **${snapshot.environmentName}** ainda não possui arquivos ou documentos catalogados.
-
-Você pode guardar imagens, fotos de trabalhos, vídeos ou contratos em PDF para manter tudo em um local seguro e fácil de consultar.`,
-          toolAction: {
-            label: '📁 Acessar Biblioteca',
-            actionType: 'NAVIGATE_BIBLIOTECA',
-          },
-        };
-      }
-
-      const docLines = snapshot.documents
-        .map((d, _idx) => `• **${d.fileName}** (${d.category}) — ${d.description || 'Salvo em ' + d.uploadedAt}`)
-        .join('\n');
-
-      return {
-        text: `Você tem **${snapshot.documents.length} arquivo(s)** registrados na sua Biblioteca:
-
-${docLines}
-
-Você pode abrir ou baixar qualquer um deles diretamente na aba **Biblioteca**.`,
-        toolAction: {
-          label: '📁 Ver Biblioteca Completa',
-          actionType: 'NAVIGATE_BIBLIOTECA',
-        },
-      };
-    }
-
-    // I. Notas Fiscais e Recibos
-    const isInvoiceIntakeQuery =
-      q.includes('nota fiscal') ||
-      q.includes('recibo') ||
-      q.includes('cupom') ||
-      q.includes('ler nota') ||
-      q.includes('foto da nota');
-
-    if (isInvoiceIntakeQuery) {
-      return {
-        text: `Para registrar comprovantes ou notas fiscais de forma prática e rápida:
-• Você pode copiar a foto do documento e apertar **Ctrl+V** aqui mesmo no chat.
-• Ou clicar no ícone de clipe 📎 abaixo para anexar a foto ou PDF.
-
-A leitura inteligente extrai os produtos e valores automaticamente para você só conferir e aprovar!`,
-        toolAction: {
-          label: '🧾 Testar Leitura de Nota de Exemplo',
-          actionType: 'OPEN_DEMO_INVOICE',
-        },
-      };
-    }
-
-    // J. Panorama Geral / Resumo Comercial
-    const isSummaryOrCrossing =
-      q.includes('resum') ||
-      q.includes('panorama') ||
-      q.includes('visao geral') ||
-      q.includes('como estao as coisas') ||
-      q.includes('relatorio');
-
-    if (isSummaryOrCrossing) {
-      const activeClients = snapshot.clients.filter((c) => c.status === 'ATIVO').length;
-      const totalInvoiced = snapshot.clients.reduce((acc, c) => acc + c.totalInvoiced, 0);
-
-      return {
-        text: `Aqui está o **panorama comercial completo** do seu espaço no **${snapshot.environmentName}**:
-
-• **Perfil do Profissional:** Atuando como **${snapshot.profile.profession}** (${snapshot.profile.areaAtuacao}).
-• **Carteira de Clientes:** **${snapshot.clients.length} cliente(s)** cadastrado(s) (${activeClients} ativos), acumulando R$ ${totalInvoiced.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} em vendas registradas.
-• **Status das Metas:** **${snapshot.metas.percentage}%** concluído da meta "${snapshot.metas.goalTitle}" para o ${snapshot.metas.cycleName} (Prazo: ${snapshot.metas.deadline}).
-• **Ideias de Divulgação:** **${snapshot.ads.length} anúncio(s)** catalogado(s).
-• **Biblioteca Digital:** **${snapshot.documents.length} documento(s)** salvo(s).
-${snapshot.isCorporate ? `• **Prospecção de Mercado:** **${snapshot.leads?.length || 0} lead(s)** na base corporativa.\n` : ''}
-• **Avaliação do Copiloto Comercial:** Seu ambiente está bem estruturado. Como próximo passo, recomendo entrar em contato com os clientes ativos e estruturar uma nova campanha na aba Anúncios para atrair oportunidades!`,
-      };
-    }
-
-    // =========================================================================
-    // 3. CONVERSAÇÃO NATURAL E BOAS-VINDAS (ALYA — IA MESTRA)
-    // =========================================================================
-    const asksTeam =
-      q.includes('equipe') ||
-      q.includes('especialistas') ||
-      q.includes('time') ||
-      q.includes('agentes');
-
-    if (asksTeam) {
-      return {
-        text: `Olá, ${snapshot.profile.fullName}! Eu sou a **Alya**, sua IA parceira no **${snapshot.environmentName}**. Quando você precisa de apoio específico em **${snapshot.profile.profession}**, aciono automaticamente os especialistas certos:
-• **Lana • Vendas:** negociação, objeções e fechamento;
-• **Clowe • Marketing:** conteúdo e atração orgânica;
-• **Lois • Anúncios:** tráfego pago e criativos;
-• **Mike • Finanças:** margem, preço mínimo e metas;
-• **Lex • Estratégia:** planejamento e expansão.
-
-Sobre o que você quer avançar agora?`,
-      };
-    }
-
     return {
-      text: `Olá, ${snapshot.profile.fullName}! Eu sou a **Alya**, sua parceira de inteligência comercial e gestão no **${snapshot.environmentName}**.
-
-Estou aqui para ajudar você na sua rotina em **${snapshot.profile.profession}** — desde organizar clientes e metas até montar abordagens, anúncios e contas de margem. Como posso te ajudar agora?`,
+      text: 'A Alya está temporariamente sem conexão com o servidor de IA neste instante. Sua cota não foi descontada — aguarde alguns segundos e envie sua mensagem novamente.',
+      consumedAiQuota: false,
+      agentUsed: {
+        id: 'alya-parceira',
+        name: 'Alya',
+        displayName: 'Alya',
+        badge: 'Alya',
+        category: 'general',
+        categoryLabel: 'Parceira IA',
+        emoji: '✨',
+      },
     };
   }
 

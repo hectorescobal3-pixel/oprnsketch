@@ -173,19 +173,16 @@ export const ChatView: React.FC<ChatViewProps> = ({ context }) => {
     try {
       const snapshot = AiConversationalService.collectActiveWorkspaceSnapshot(context.type);
 
-      // Consulta explícita ao CRM de clientes com 0 registros: resposta determinística sem consumir cota de IA
-      if (
-        snapshot.clients.length === 0 &&
-        AiConversationalService.isExplicitRegisteredClientsLookup(trimmed)
-      ) {
-        const localRes = AiConversationalService.buildZeroClientsLookupResponse(snapshot.environmentName);
+      // MODO DE PESQUISA NA PLATAFORMA (somente consultas explícitas aos dados cadastrados, sem consumir cota)
+      const localLookup = AiConversationalService.tryHandlePlatformDataLookup(trimmed, snapshot);
+      if (localLookup) {
         setMessages((prev) => [
           ...prev,
           {
             id: `local-a-${Date.now()}`,
             role: 'assistant',
-            text: localRes.text,
-            agentBadge: localRes.agentUsed?.badge || 'Alya',
+            text: localLookup.text,
+            agentBadge: localLookup.agentUsed?.badge || 'Alya',
             createdAt: new Date().toISOString(),
             threadId: activeThreadId || 'local',
           },

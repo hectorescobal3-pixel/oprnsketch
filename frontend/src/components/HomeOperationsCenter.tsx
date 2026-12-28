@@ -255,16 +255,6 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
       return;
     }
 
-    if (isFreePlan) {
-      const nextCount = freeDailyUsed + 1;
-      setFreeDailyUsed(nextCount);
-      try {
-        localStorage.setItem(getFreeAiDailyStorageKey(), String(nextCount));
-      } catch (err: unknown) {
-        logClientWarning('HomeOperationsCenter.dailyQuotaStorage', err);
-      }
-    }
-
     const query = rawQuery.trim() || (attachmentToSend ? `Analise o anexo: ${attachmentToSend.fileName}` : '');
     const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
@@ -296,6 +286,17 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
         })),
         attachmentToSend || undefined
       );
+
+      // Só contabiliza na cota diária gratuita quando a IA real do backend realmente respondeu
+      if (isFreePlan && aiResponse.consumedAiQuota === true) {
+        const nextCount = freeDailyUsed + 1;
+        setFreeDailyUsed(nextCount);
+        try {
+          localStorage.setItem(getFreeAiDailyStorageKey(), String(nextCount));
+        } catch (err: unknown) {
+          logClientWarning('HomeOperationsCenter.dailyQuotaStorage', err);
+        }
+      }
 
       let toolAction: { label: string; action: () => void } | undefined = undefined;
 
