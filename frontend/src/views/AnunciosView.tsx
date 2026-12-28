@@ -7,6 +7,7 @@ import { useToast } from '../hooks/useToast';
 import { resolveProfessionConfig } from '../config/professionsConfig';
 import { fetchWithAuthRetry } from '../services/firebase-client';
 import { getApiBaseUrl } from '../services/user-plan-service';
+import { composeAdArtVariants, ComposedAdArtResult } from '../utils/ad-art-compositor';
 
 interface AnunciosViewProps {
   context?: WorkspaceContext;
@@ -53,6 +54,8 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
   const [videoErrorText, setVideoErrorText] = useState<string | null>(null);
   const videoPollingCancelledRef = useRef(false);
   const [formImagePreview, setFormImagePreview] = useState<string | null>(null);
+  const [composedArtVariants, setComposedArtVariants] = useState<ComposedAdArtResult | null>(null);
+  const [artOverlayMode, setArtOverlayMode] = useState<'with_text' | 'bg_only'>('with_text');
   const [formVideoPreview, setFormVideoPreview] = useState<string | null>(null);
   const [useReferenceImage, setUseReferenceImage] = useState<boolean>(true);
   const [isCompressingImage, setIsCompressingImage] = useState(false);
@@ -156,6 +159,8 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
     setMediaStudioStage('choose');
     setResultMediaType('image');
     setFormImagePreview(null);
+    setComposedArtVariants(null);
+    setArtOverlayMode('with_text');
     setEphemeralVideoPreview(null);
     setUseReferenceImage(true);
     setIsCompressingImage(false);
@@ -172,6 +177,8 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
     setVideoProgressText('');
     setVideoErrorText(null);
     setFormImagePreview(null);
+    setComposedArtVariants(null);
+    setArtOverlayMode('with_text');
     setEphemeralVideoPreview(null);
     setMediaStudioStage('choose');
     setMediaStudioAd(null);
@@ -185,9 +192,10 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
   const buildReferenceImagePayload = (): {
     referenceImageBase64?: string;
   } => {
-    if (!useReferenceImage || !formImagePreview) return {};
-    if (formImagePreview.startsWith('data:image/')) {
-      return { referenceImageBase64: formImagePreview };
+    const refSource = composedArtVariants?.bgOnlyDataUrl || formImagePreview;
+    if (!useReferenceImage || !refSource) return {};
+    if (refSource.startsWith('data:image/')) {
+      return { referenceImageBase64: refSource };
     }
     return {};
   };
@@ -311,6 +319,8 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
     setIsCompressingImage(true);
     try {
       const compressedDataUrl = await sanitizeAndCompressImage(file, 1080, 0.82);
+      setComposedArtVariants(null);
+      setArtOverlayMode('bg_only');
       setFormImagePreview(compressedDataUrl);
       setUseReferenceImage(true);
       if (modalMediaMode === 'image') {
@@ -377,11 +387,32 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
         );
       }
 
-      setFormImagePreview(data.imageDataUrl);
+      let finalWithText = data.imageDataUrl;
+      let finalBgOnly = data.imageDataUrl;
+      try {
+        const composed = await composeAdArtVariants({
+          baseImageDataUrl: data.imageDataUrl,
+          format: mediaStudioAd.format,
+          title: mediaStudioAd.title,
+          caption: adCaption,
+          cta: adCta,
+        });
+        finalWithText = composed.withTextDataUrl;
+        finalBgOnly = composed.bgOnlyDataUrl;
+      } catch {
+        // fallback seguro caso o navegador falhe ao montar o canvas
+      }
+
+      setComposedArtVariants({
+        withTextDataUrl: finalWithText,
+        bgOnlyDataUrl: finalBgOnly,
+      });
+      setArtOverlayMode('with_text');
+      setFormImagePreview(finalWithText);
       setUseReferenceImage(true);
       setResultMediaType('image');
       setMediaStudioStage('result');
-      notifySuccess('🎨 Arte gerada com IA! Clique em "Download" para salvar no seu dispositivo.');
+      notifySuccess('🎨 Arte montada com sucesso! Alterne "Com texto" / "Só fundo" ou clique em Download.');
     } catch (err: unknown) {
       const msg =
         err instanceof Error && err.message
@@ -1700,6 +1731,61 @@ export const AnunciosView: React.FC<AnunciosViewProps> = ({ context }) => {
                       gap: '10px',
                     }}
                   >
+                    {resultMediaType === 'image' && composedArtVariants && (
+                      <div
+                        role="group"
+                        aria-label="Modo da arte"
+                        style={{
+                          display: 'inline-grid',
+                          gridTemplateColumns: '1fr 1fr',
+                          gap: '6px',
+                          padding: '4px',
+                          backgroundColor: '#121417',
+                          border: '1px solid #272C34',
+                          borderRadius: '9px',
+                          width: 'min(100%, 260px)',
+                        }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setArtOverlayMode('with_text');
+                            setFormImagePreview(composedArtVariants.withTextDataUrl);
+                          }}
+                          style={{
+                            padding: '7px 12px',
+                            borderRadius: '6px',
+                            border: artOverlayMode === 'with_text' ? '1px solid #60A5FA' : '1px solid transparent',
+                            backgroundColor: artOverlayMode === 'with_text' ? '#2563EB' : 'transparent',
+                            color: artOverlayMode === 'with_text' ? '#FFFFFF' : '#9AA6B2',
+                            fontSize: '12.5px',
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Com texto
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setArtOverlayMode('bg_only');
+                            setFormImagePreview(composedArtVariants.bgOnlyDataUrl);
+                          }}
+                          style={{
+                            padding: '7px 12px',
+                            borderRadius: '6px',
+                            border: artOverlayMode === 'bg_only' ? '1px solid #60A5FA' : '1px solid transparent',
+                            backgroundColor: artOverlayMode === 'bg_only' ? '#2563EB' : 'transparent',
+                            color: artOverlayMode === 'bg_only' ? '#FFFFFF' : '#9AA6B2',
+                            fontSize: '12.5px',
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Só fundo
+                        </button>
+                      </div>
+                    )}
                     {resultMediaType === 'video' && formVideoPreview ? (
                       <video
                         src={formVideoPreview}
