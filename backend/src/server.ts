@@ -225,7 +225,7 @@ interface NominatimItem {
 interface GlobalProspectCache {
   __osmGeocodeCache?: Map<string, { lat: number; lng: number; detectedUf?: string }>;
   __osmCityCache?: Map<string, { ts: number; elements: OsmElement[]; usedSource: string; detectedUf?: string }>;
-  __osmProspectCache?: Map<string, { ts: number; data: Record<string, unknown>[] }>;
+  __osmProspectCache?: Map<string, { ts: number; data: Record<string, unknown>[]; source?: string }>;
   __osmInFlight?: Map<string, Promise<{ elements: OsmElement[]; usedSource: string; finalUf: string; providerError?: string }>>;
 }
 
@@ -4757,8 +4757,8 @@ REGRAS OBRIGATÓRIAS:
     if (cached && Date.now() - cached.ts < 20 * 60 * 1000) {
       return reply.send({
         opportunities: cached.data,
-        fallback: false,
-        source: 'prospection-cache',
+        fallback: cached.source === 'google_search',
+        source: cached.source || 'prospection-cache',
       });
     }
 
@@ -4933,14 +4933,183 @@ REGRAS OBRIGATÓRIAS:
       opportunities.sort((a, b) => Number(hasRealPhone(b.phoneNumber)) - Number(hasRealPhone(a.phoneNumber)));
 
       if (opportunities.length > 0) {
-        setBoundedOsmCache(osmCache, prospectKey, { ts: Date.now(), data: opportunities });
+        setBoundedOsmCache(osmCache, prospectKey, { ts: Date.now(), data: opportunities, source: usedSource });
+        return reply.send({
+          opportunities,
+          fallback: false,
+          source: usedSource,
+        });
       }
 
+      // Fallback automático via Gemini com Google Search Grounding quando Overpass + Nominatim falham ou retornam 0
+      const geminiApiKey = (SecretsVault.get('GEMINI_API_KEY') || process.env.GEMINI_API_KEY || '').trim();
+      let googleSearchError: string | undefined;
+
+      if (geminiApiKey) {
+        const gsController = new AbortController();
+        const gsTimeout = setTimeout(() => gsController.abort(), 25_000);
+        try {
+          const nicheLabel =
+            safeProf.toLowerCase().includes('todas')
+              ? 'empresas e estabelecimentos comerciais'
+              : safeProf;
+          const regionLabel =
+            safeState === 'TODOS'
+              ? `${targetCity} - Brasil`
+              : `${targetCity} - ${finalUf}, Brasil`;
+
+          const gsPrompt = [
+            `Use a busca do Google para encontrar de 8 a 15 empresas ou estabelecimentos REAIS e PÚBLICOS do segmento "${nicheLabel}" localizados em ${regionLabel} (considere um raio aproximado de ${safeRadiusKm} km).`,
+            `REGRAS ESTRITAS:`,
+            `1. Liste SOMENTE empresas reais encontradas nos resultados da busca na web. Nunca invente nomes, endereços, telefones ou sites.`,
+            `2. Preencha "phone" e "website" APENAS se aparecerem explicitamente nos resultados da busca; caso contrário deixe "".`,
+            `3. Responda EXCLUSIVAMENTE com um array JSON válido (sem texto antes ou depois, sem blocos markdown), no formato:`,
+            `[{"name":"Nome da Empresa","address":"Endereço ou bairro","city":"${targetCity}","state":"${finalUf}","phone":"","website":"","category":"${nicheLabel}"}]`,
+          ].join('\n');
+
+          const { response: gsRes, model: gsModel } = await callGeminiWithModelFallback(
+            geminiApiKey,
+            {
+              contents: [{ role: 'user', parts: [{ text: gsPrompt }] }],
+              tools: [{ googleSearch: {} }],
+              generationConfig: {
+                temperature: 0.15,
+                maxOutputTokens: 2048,
+              },
+            },
+            gsController.signal,
+            { route: 'ai.prospection.google_search', thinkingLevel: 'low' }
+          );
+          clearTimeout(gsTimeout);
+
+          if (gsRes.ok) {
+            const gsPayload = (await gsRes.json()) as GeminiGenerateResponse;
+            const rawText = (gsPayload?.candidates?.[0]?.content?.parts || [])
+              .filter((p) => !p.thought && typeof p.text === 'string')
+              .map((p) => p.text || '')
+              .join('\n')
+              .trim();
+
+            const cleanedText = rawText
+              .replace(/^```(?:json)?\s*/i, '')
+              .replace(/\s*```$/i, '')
+              .trim();
+            const firstBracket = cleanedText.indexOf('[');
+            const lastBracket = cleanedText.lastIndexOf(']');
+            const jsonSlice =
+              firstBracket !== -1 && lastBracket > firstBracket
+                ? cleanedText.slice(firstBracket, lastBracket + 1)
+                : cleanedText;
+
+            let parsedItems: Array<Record<string, unknown>> = [];
+            try {
+              const parsed = JSON.parse(jsonSlice);
+              if (Array.isArray(parsed)) {
+                parsedItems = parsed.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'));
+              }
+            } catch {
+              googleSearchError = 'Resposta do Google Search Grounding fora do formato JSON esperado.';
+            }
+
+            const gsSeen = new Set<string>();
+            const gsOpportunities = parsedItems
+              .map((item, idx) => {
+                const name = String(item.name || '').trim().slice(0, 120);
+                if (!name) return null;
+                const normName = name.toLowerCase();
+                if (gsSeen.has(normName)) return null;
+                gsSeen.add(normName);
+
+                const itemCity = String(item.city || targetCity).trim().slice(0, 80) || targetCity;
+                const itemStateRaw = String(item.state || finalUf).trim().toUpperCase().slice(0, 2);
+                const itemUf = /^[A-Z]{2}$/.test(itemStateRaw) ? itemStateRaw : finalUf;
+                const rawAddr = String(item.address || '').trim().slice(0, 180);
+                const fullAddress = rawAddr || `${itemCity} - ${itemUf}`;
+                const rawPhone = String(item.phone || item.phoneNumber || '').trim().slice(0, 40);
+                const rawSite = String(item.website || '').trim().slice(0, 160);
+                const safeSite = /^https?:\/\//i.test(rawSite)
+                  ? rawSite
+                  : /^[a-z0-9.-]+\.[a-z]{2,}/i.test(rawSite)
+                  ? `https://${rawSite}`
+                  : '';
+                const itemCategory = String(item.category || safeProf).trim().slice(0, 80) || safeProf;
+
+                // Pequeno deslocamento determinístico em torno do centro para os pinos não sobreporem no mapa
+                const angle = (idx * 137.5 * Math.PI) / 180;
+                const offset = 0.008 + (idx % 5) * 0.004;
+                const lat = Number((ufMeta.lat + Math.cos(angle) * offset).toFixed(5));
+                const lng = Number((ufMeta.lng + Math.sin(angle) * offset).toFixed(5));
+
+                return {
+                  id: `GS-${idx}-${Date.now()}`,
+                  name,
+                  category: itemCategory,
+                  rating: 4.7,
+                  userRatingsTotal: 1,
+                  address: fullAddress,
+                  phone: rawPhone,
+                  phoneNumber: rawPhone || 'Sem telefone público',
+                  website: safeSite,
+                  email: '',
+                  cnpj: 'Não informado',
+                  estimatedRevenue: 'Estimativa indisponível',
+                  state: itemUf,
+                  city: itemCity,
+                  area: itemCategory,
+                  profession: itemCategory,
+                  fitScore: 90 - Math.min(idx, 12),
+                  estimatedVolume: 'Estimativa indisponível',
+                  contactPerson: 'Contato Comercial',
+                  notes: [
+                    `Empresa real encontrada via busca na web (Google Search Grounding) em ${itemCity} - ${itemUf}.`,
+                    safeSite ? `Site: ${safeSite}` : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' '),
+                  latitude: lat,
+                  longitude: lng,
+                };
+              })
+              .filter((x): x is NonNullable<typeof x> => Boolean(x))
+              .slice(0, 15);
+
+            if (gsOpportunities.length > 0) {
+              gsOpportunities.sort((a, b) => Number(hasRealPhone(b.phoneNumber)) - Number(hasRealPhone(a.phoneNumber)));
+              setBoundedOsmCache(osmCache, prospectKey, { ts: Date.now(), data: gsOpportunities, source: 'google_search' });
+              return reply.send({
+                opportunities: gsOpportunities,
+                fallback: true,
+                source: 'google_search',
+              });
+            }
+          } else {
+            const errTxt = (await gsRes.text().catch(() => '')).slice(0, 220).replace(/\s+/g, ' ');
+            googleSearchError = `Google Search Grounding indisponível (${gsModel}: HTTP ${gsRes.status})`;
+            console.error('[OPENsketch Prospection GoogleSearch Error]', {
+              model: gsModel,
+              status: gsRes.status,
+              detail: errTxt,
+            });
+          }
+        } catch (gsErr: unknown) {
+          clearTimeout(gsTimeout);
+          const msg = gsErr instanceof Error ? gsErr.message : 'erro desconhecido';
+          googleSearchError =
+            gsErr instanceof Error && gsErr.name === 'AbortError'
+              ? 'Google Search Grounding excedeu o tempo limite (25s)'
+              : `Google Search Grounding falhou (${msg.slice(0, 100)})`;
+          console.error('[OPENsketch Prospection GoogleSearch Error]', { error: msg.slice(0, 140) });
+        }
+      } else {
+        googleSearchError = 'GEMINI_API_KEY não configurada para fallback Google Search';
+      }
+
+      const combinedError = [providerError, googleSearchError].filter(Boolean).join(' | ');
       return reply.send({
-        opportunities,
-        fallback: false,
+        opportunities: [],
+        fallback: true,
         source: usedSource,
-        ...(opportunities.length === 0 && providerError ? { providerError } : {}),
+        ...(combinedError ? { providerError: combinedError } : {}),
       });
     } catch (err: unknown) {
       logNonFatalError('Server.aiProspection', err);
@@ -4948,6 +5117,7 @@ REGRAS OBRIGATÓRIAS:
         opportunities: [],
         fallback: true,
         source: 'openstreetmap-overpass-error',
+        providerError: 'Falha interna ao consultar provedores de prospecção.',
       });
     }
   });

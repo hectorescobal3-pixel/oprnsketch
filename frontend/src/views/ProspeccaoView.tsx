@@ -97,6 +97,7 @@ export const ProspeccaoView: React.FC = () => {
   const [isCityDropdownOpen, setIsCityDropdownOpen] = useState(false);
   const [isSearchingB2B, setIsSearchingB2B] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchSource, setSearchSource] = useState<string | null>(null);
 
   // 2. Resultados da Busca (Mapa + Base Dinâmica)
   const [opportunities, setOpportunities] = useState<PlaceOpportunity[]>([]);
@@ -187,7 +188,7 @@ export const ProspeccaoView: React.FC = () => {
   }, [selectedState]);
 
   // Cache em memória/localStorage por profissao_uf_cidade (0ms em consultas repetidas)
-  const b2bMemCacheRef = useRef<Map<string, { ts: number; opps: PlaceOpportunity[]; leads: B2BLead[] }>>(new Map());
+  const b2bMemCacheRef = useRef<Map<string, { ts: number; opps: PlaceOpportunity[]; leads: B2BLead[]; source?: string | null }>>(new Map());
 
   // Executa busca ativa no backend protegido (/api/ai/prospection) e atualiza mapa + tabela (sem disparar IA automaticamente)
   const handleExecuteSearch = async (overrideCity?: string, overrideState?: string, overrideRadiusKm?: number) => {
@@ -199,12 +200,14 @@ export const ProspeccaoView: React.FC = () => {
 
     setIsCityDropdownOpen(false);
     setSearchError(null);
+    setSearchSource(null);
 
     // 1. Retorno instantâneo (0ms) se já estiver em cache recente (10 min) — isolado por uid e raio
     const memHit = b2bMemCacheRef.current.get(cacheKey);
     if (memHit && Date.now() - memHit.ts < 10 * 60 * 1000) {
       setOpportunities(memHit.opps);
       setSearchedLeads(memHit.leads);
+      setSearchSource(memHit.source ?? null);
       return;
     }
     try {
@@ -215,6 +218,7 @@ export const ProspeccaoView: React.FC = () => {
           b2bMemCacheRef.current.set(cacheKey, parsed);
           setOpportunities(parsed.opps);
           setSearchedLeads(parsed.leads || []);
+          setSearchSource(typeof parsed.source === 'string' ? parsed.source : null);
           return;
         }
       }
@@ -224,7 +228,7 @@ export const ProspeccaoView: React.FC = () => {
 
     setIsSearchingB2B(true);
     const controller = new AbortController();
-    const abortTimer = setTimeout(() => controller.abort(), 28000);
+    const abortTimer = setTimeout(() => controller.abort(), 45000);
     let backendFailureReason: string | null = null;
 
     try {
@@ -293,9 +297,11 @@ export const ProspeccaoView: React.FC = () => {
               notes: [opp.notes],
               lastInteraction: new Date().toLocaleDateString('pt-BR'),
             }));
+            const resolvedSource = typeof data?.source === 'string' ? data.source : null;
             setOpportunities(opps);
             setSearchedLeads(mappedLeads);
-            const cachePayload = { ts: Date.now(), opps, leads: mappedLeads };
+            setSearchSource(resolvedSource);
+            const cachePayload = { ts: Date.now(), opps, leads: mappedLeads, source: resolvedSource };
             b2bMemCacheRef.current.set(cacheKey, cachePayload);
             try {
               localStorage.setItem(cacheKey, JSON.stringify(cachePayload));
@@ -305,7 +311,7 @@ export const ProspeccaoView: React.FC = () => {
             return;
           }
           if (data?.providerError) {
-            backendFailureReason = `Serviço de mapa temporariamente instável (${data.providerError}).`;
+            backendFailureReason = `Serviço de busca temporariamente instável (${data.providerError}).`;
           }
         } else {
           const errPayload = (await res.json().catch(() => ({}))) as { message?: string };
@@ -320,7 +326,7 @@ export const ProspeccaoView: React.FC = () => {
       } catch (err: unknown) {
         clearTimeout(abortTimer);
         if (err instanceof Error && err.name === 'AbortError') {
-          backendFailureReason = 'A busca excedeu o tempo limite do servidor (28s).';
+          backendFailureReason = 'A busca excedeu o tempo limite do servidor (45s).';
         } else {
           backendFailureReason = 'Falha de conexão com o servidor de prospecção.';
         }
@@ -1746,6 +1752,7 @@ export const ProspeccaoView: React.FC = () => {
                   setGeneratedPhrases([]);
                   setSelectedOpp(null);
                   setSearchError(null);
+                  setSearchSource(null);
                 }}
                 style={{
                   height: '32px',
@@ -1767,6 +1774,28 @@ export const ProspeccaoView: React.FC = () => {
             </span>
           </div>
         </div>
+
+        {searchSource === 'google_search' && displayedLeads.length > 0 && !isSearchingB2B && (
+          <div
+            style={{
+              marginBottom: '14px',
+              padding: '10px 14px',
+              borderRadius: '8px',
+              backgroundColor: 'rgba(59, 130, 246, 0.1)',
+              border: '1px solid rgba(96, 165, 250, 0.35)',
+              color: '#BFDBFE',
+              fontSize: '12.5px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+            }}
+          >
+            <span>🌐</span>
+            <span>
+              Exibindo empresas reais encontradas via busca na web (fallback automático enquanto o OpenStreetMap está instável).
+            </span>
+          </div>
+        )}
 
         {isSearchingB2B ? (
           <div style={{ padding: '36px 24px', textAlign: 'center', color: '#94A3B8', fontSize: '14px' }}>
