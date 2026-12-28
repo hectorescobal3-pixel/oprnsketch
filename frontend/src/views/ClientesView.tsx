@@ -81,7 +81,6 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
     existingClient: ClientRecord;
   } | null>(null);
   const importFileRef = useRef<HTMLInputElement | null>(null);
-  const cameraFileRef = useRef<HTMLInputElement | null>(null);
 
   const findDuplicateClient = (docValue: string, phoneValue: string, emailValue: string, ignoreId?: string) => {
     const cleanDoc = sanitizeCpfCnpj(docValue);
@@ -953,14 +952,6 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
             style={{ display: 'none' }}
             onChange={handleImportDocument}
           />
-          <input
-            ref={cameraFileRef}
-            type="file"
-            accept="image/*"
-            capture="environment"
-            style={{ display: 'none' }}
-            onChange={handleImportDocument}
-          />
           <div
             className="responsive-modal-card"
             role="dialog"
@@ -1005,54 +996,30 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
               </button>
             </div>
 
-            {/* Botões Separados de Importação Inteligente: Câmera Mobile + Arquivo */}
+            {/* Botão Único de Importação Inteligente (Foto ou Arquivo) */}
             <div style={{ marginBottom: '18px' }}>
-              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  disabled={isExtracting}
-                  onClick={() => cameraFileRef.current?.click()}
-                  style={{
-                    height: '36px',
-                    padding: '6px 14px',
-                    backgroundColor: '#1B2430',
-                    border: '1px solid #3D5A73',
-                    borderRadius: '8px',
-                    color: '#93C5FD',
-                    fontSize: '12.5px',
-                    fontWeight: 600,
-                    cursor: isExtracting ? 'wait' : 'pointer',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                  }}
-                >
-                  <span>📷</span>
-                  <span>{isExtracting ? 'Lendo foto...' : 'Tirar Foto'}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={isExtracting}
-                  onClick={() => importFileRef.current?.click()}
-                  style={{
-                    height: '36px',
-                    padding: '6px 14px',
-                    backgroundColor: '#16191E',
-                    border: '1px solid #3D5A73',
-                    borderRadius: '8px',
-                    color: '#CBD5E1',
-                    fontSize: '12.5px',
-                    fontWeight: 600,
-                    cursor: isExtracting ? 'wait' : 'pointer',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                  }}
-                >
-                  <span>📎</span>
-                  <span>{isExtracting ? 'Extraindo dados...' : 'Enviar Arquivo'}</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                disabled={isExtracting}
+                onClick={() => importFileRef.current?.click()}
+                style={{
+                  height: '36px',
+                  padding: '6px 14px',
+                  backgroundColor: '#16191E',
+                  border: '1px solid #3D5A73',
+                  borderRadius: '8px',
+                  color: '#93C5FD',
+                  fontSize: '12.5px',
+                  fontWeight: 600,
+                  cursor: isExtracting ? 'wait' : 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                }}
+              >
+                <span>📎</span>
+                <span>{isExtracting ? 'Extraindo dados...' : 'Importar de foto ou arquivo (IA)'}</span>
+              </button>
 
               {extractMessage && (
                 <div
