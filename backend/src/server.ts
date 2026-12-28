@@ -4447,13 +4447,11 @@ DIRETRIZ DE LIBERDADE DE CENÁRIO, ADEQUAÇÃO UNIVERSAL E PRECISÃO:
       const totalMatch = rawText.match(/(?:valor\s+total|total\s+a\s+pagar|total|valor)\s*[:\-]?\s*(?:r\$\s*)?([\d.]+,\d{2}|\d+(?:\.\d{2})?)/i);
       const totalAmount = totalMatch ? parseMonetaryAmount(totalMatch[1]) : 0;
       const taxId = cnpjMatch ? cnpjMatch[0].trim() : cpfMatch ? cpfMatch[0].trim() : '';
-      const rgMatch = rawText.match(/(?:rg|identidade|registro\s+geral)\s*[:\-]?\s*([0-9A-Za-z.\-\/]{5,18})/i);
       const addrMatch = rawText.match(/(?:endere[cç]o|rua|av\.?|avenida|logradouro)\s*[:\-]?\s*([^\r\n]{6,180})/i);
 
       return {
         nome,
         cpf: taxId,
-        rg: rgMatch ? rgMatch[1].trim().slice(0, 14) : '',
         endereco: addrMatch ? addrMatch[1].trim().slice(0, 200) : '',
         telefone: phoneMatch ? phoneMatch[0].trim() : '',
         email: emailMatch ? emailMatch[0].trim() : '',
@@ -4557,7 +4555,6 @@ Analise o documento ou imagem fornecida e extraia ESTRITAMENTE as informações 
 {
   "nome": "",
   "cpf": "",
-  "rg": "",
   "endereco": "",
   "telefone": "",
   "email": "",
@@ -4579,7 +4576,7 @@ Analise o documento ou imagem fornecida e extraia ESTRITAMENTE as informações 
 }
 REGRAS OBRIGATÓRIAS:
 1. NUNCA invente, deduza ou complete dados que não estejam claramente visíveis no arquivo. Se um campo textual não existir, retorne "".
-2. Preencha "rg" (se houver RG/identidade legível), "endereco" (rua, número, bairro, cidade/UF se visíveis), "issuer_name" (nome do emitente/empresa/cliente), "issuer_tax_id" (CNPJ ou CPF), "invoice_number" (número da nota/fatura/recibo/pedido), "issued_at" (YYYY-MM-DD se legível) e "total_amount" como número decimal (ex.: 1250.5).
+2. Extraia o número principal de identificação de 11 dígitos (CPF — inclusive na CIN / novo RG) ou 14 dígitos (CNPJ) exclusivamente no campo "cpf". Preencha "endereco" (rua, número, bairro, cidade/UF se visíveis), "issuer_name" (nome do emitente/empresa/cliente), "issuer_tax_id" (CNPJ ou CPF), "invoice_number" (número da nota/fatura/recibo/pedido), "issued_at" (YYYY-MM-DD se legível) e "total_amount" como número decimal (ex.: 1250.5).
 3. Se houver itens/serviços discriminados, liste-os em "items" com "description", "quantity", "unit_price", "total_price" e "sku_code" (opcional). Caso contrário, retorne "items": [].
 4. No campo "contexto", resuma de forma objetiva e útil observações comerciais, interesses, histórico ou detalhes extras presentes no documento (máximo 400 caracteres).
 5. Responda apenas com JSON válido, sem markdown.
@@ -4706,24 +4703,33 @@ REGRAS OBRIGATÓRIAS:
       const itemsSum = Number(safeItems.reduce((acc: number, it: { total_price: number }) => acc + it.total_price, 0).toFixed(2));
       const safeTotalAmount = rawAmount > 0 ? rawAmount : itemsSum;
 
+      const normalizeExtractedTaxId = (rawVal: unknown): string => {
+        const s = typeof rawVal === 'string' ? rawVal.trim() : '';
+        if (!s) return '';
+        const digits = s.replace(/\D/g, '');
+        if (digits.length === 11 && !/^(\d)\1{10}$/.test(digits)) {
+          return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6, 9)}-${digits.slice(9, 11)}`;
+        }
+        if (digits.length === 14 && !/^(\d)\1{13}$/.test(digits)) {
+          return `${digits.slice(0, 2)}.${digits.slice(2, 5)}.${digits.slice(5, 8)}/${digits.slice(8, 12)}-${digits.slice(12, 14)}`;
+        }
+        return s.slice(0, 25);
+      };
+
       const safeNome = typeof parsed.nome === 'string' ? parsed.nome.trim().slice(0, 120) : '';
-      const safeCpf = typeof parsed.cpf === 'string' ? parsed.cpf.trim().slice(0, 25) : '';
-      const safeRg = typeof parsed.rg === 'string' ? parsed.rg.trim().slice(0, 14) : '';
+      const safeCpf = normalizeExtractedTaxId(parsed.cpf || parsed.issuer_tax_id);
       const safeEndereco = typeof parsed.endereco === 'string' ? parsed.endereco.trim().slice(0, 200) : '';
       const safeIssuerName =
         typeof parsed.issuer_name === 'string' && parsed.issuer_name.trim()
           ? parsed.issuer_name.trim().slice(0, 140)
           : safeNome;
       const safeIssuerTaxId =
-        typeof parsed.issuer_tax_id === 'string' && parsed.issuer_tax_id.trim()
-          ? parsed.issuer_tax_id.trim().slice(0, 30)
-          : safeCpf;
+        normalizeExtractedTaxId(parsed.issuer_tax_id) || safeCpf;
 
       return reply.send({
         extracted: {
           nome: safeNome,
           cpf: safeCpf,
-          rg: safeRg,
           endereco: safeEndereco,
           telefone: typeof parsed.telefone === 'string' ? parsed.telefone.trim().slice(0, 30) : '',
           email: typeof parsed.email === 'string' ? parsed.email.trim().slice(0, 120) : '',

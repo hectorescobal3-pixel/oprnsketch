@@ -9,7 +9,6 @@ import {
   sanitizeCpfCnpj,
   validateBrazilianPhone,
   validateCpfCnpj,
-  validateRgDocument,
 } from '../security/cpf-cnpj-validator';
 import { fetchWithAuthRetry } from '../services/firebase-client';
 import { getApiBaseUrl } from '../services/user-plan-service';
@@ -48,7 +47,6 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
   const [isRetryingSync, setIsRetryingSync] = useState(false);
   const [cpfValidationError, setCpfValidationError] = useState<string | null>(null);
   const [phoneValidationError, setPhoneValidationError] = useState<string | null>(null);
-  const [rgValidationError, setRgValidationError] = useState<string | null>(null);
   const [editingHasMaskedSensitive, setEditingHasMaskedSensitive] = useState(false);
   const [formStatus, setFormStatus] = useState<ClientRecord['status']>('ATIVO');
 
@@ -64,7 +62,6 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
   // Campos de cadastro (adaptados para modo rápido vs ficha completa)
   const [formName, setFormName] = useState('');
   const [formCpf, setFormCpf] = useState('');
-  const [formRg, setFormRg] = useState('');
   const [formAddress, setFormAddress] = useState('');
   const [formPhone, setFormPhone] = useState('');
   const [formEmail, setFormEmail] = useState('');
@@ -189,7 +186,6 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
     setEditingClient(null);
     setFormName('');
     setFormCpf('');
-    setFormRg('');
     setFormAddress('');
     setFormPhone('');
     setFormEmail('');
@@ -201,7 +197,6 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
     setDuplicateAlert(null);
     setCpfValidationError(null);
     setPhoneValidationError(null);
-    setRgValidationError(null);
     setEditingHasMaskedSensitive(false);
     setIsModalOpen(true);
   };
@@ -216,19 +211,17 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
     const hasEmail = Boolean(client.email && !client.email.includes('@cliente.com.br'));
     // Nunca pré-preenche CPF mascarado (ex: ***.***.***-00) no input para evitar sobrescrita acidental
     setFormCpf(hasUnmaskedCpf ? formatCpfCnpj(client.documentTaxId) : '');
-    setFormRg(AppStorage.isMaskedSensitiveValue(client.rg) ? '' : (client.rg || ''));
     setFormAddress(client.address || '');
     setFormPhone(client.phone ? formatBrazilianPhone(client.phone) : '');
     setFormEmail(hasEmail ? client.email : '');
     setFormContext(client.notes || '');
     setFormStatus(client.status || 'ATIVO');
     setFormOrigin(client.origin || (client.id.startsWith('CLI-CONV-') ? 'PROSPECCAO_B2B' : 'MANUAL'));
-    setShowMoreFields(isFullRegistrationMode || hasUnmaskedCpf || isDocMasked || hasEmail || Boolean(client.rg || client.address));
+    setShowMoreFields(isFullRegistrationMode || hasUnmaskedCpf || isDocMasked || hasEmail || Boolean(client.address));
     setExtractMessage(null);
     setDuplicateAlert(null);
     setCpfValidationError(null);
     setPhoneValidationError(null);
-    setRgValidationError(null);
     setEditingHasMaskedSensitive(isDocMasked || !CloudSyncService.hasSensitiveFieldsLoaded(context.type));
     setIsModalOpen(true);
   };
@@ -266,7 +259,7 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
         extracted?: {
           nome?: string;
           cpf?: string;
-          rg?: string;
+          issuer_tax_id?: string;
           endereco?: string;
           telefone?: string;
           email?: string;
@@ -307,8 +300,9 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
         if (!formName.trim()) setFormName(sanitizePlainText(ext.nome));
         else preservedFields.push('Nome');
       }
-      if (ext.cpf) {
-        const formattedDoc = formatCpfCnpj(sanitizePlainText(ext.cpf));
+      const extractedDocRaw = ext.cpf || ext.issuer_tax_id || '';
+      if (extractedDocRaw) {
+        const formattedDoc = formatCpfCnpj(sanitizePlainText(extractedDocRaw));
         if (!formCpf.trim()) {
           setFormCpf(formattedDoc);
           setCpfValidationError(null);
@@ -319,14 +313,6 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
           }
         } else {
           preservedFields.push('CPF/CNPJ');
-        }
-      }
-      if (ext.rg) {
-        if (!formRg.trim()) {
-          setFormRg(sanitizePlainText(ext.rg).slice(0, 14));
-          setRgValidationError(null);
-        } else {
-          preservedFields.push('RG');
         }
       }
       if (ext.endereco) {
@@ -362,7 +348,7 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
       }
 
       // Se estiver em Cadastro Rápido mas o documento trouxe campos extras, expande para evitar erro escondido
-      if (!showMoreFields && (ext.cpf || ext.rg || ext.endereco || ext.email)) {
+      if (!showMoreFields && (extractedDocRaw || ext.endereco || ext.email)) {
         setShowMoreFields(true);
       }
 
@@ -407,7 +393,6 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
 
     const rawCpfTrimmed = formCpf.trim();
     const rawPhoneTrimmed = formPhone.trim();
-    const rawRgTrimmed = formRg.trim();
 
     let hasFieldError = false;
 
@@ -439,19 +424,6 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
       setPhoneValidationError(null);
     }
 
-    // 3. Validação de RG / Identidade (5–12 caracteres alfanuméricos, sem repetição)
-    if (rawRgTrimmed && !AppStorage.isMaskedSensitiveValue(rawRgTrimmed)) {
-      const rgCheck = validateRgDocument(rawRgTrimmed);
-      if (!rgCheck.valid) {
-        setRgValidationError(rgCheck.message);
-        hasFieldError = true;
-      } else {
-        setRgValidationError(null);
-      }
-    } else {
-      setRgValidationError(null);
-    }
-
     if (hasFieldError) {
       return;
     }
@@ -464,25 +436,19 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
     setDuplicateAlert(null);
 
     const cleanContext = sanitizePlainText(formContext.trim());
-    // Preserva CPF/RG originais se estiver editando enquanto dados sensíveis ainda estavam mascarados/offline
+    // Preserva CPF original se estiver editando enquanto dados sensíveis ainda estavam mascarados/offline
     const resolvedDoc =
       rawCpfTrimmed && !AppStorage.isMaskedSensitiveValue(rawCpfTrimmed)
         ? sanitizePlainText(rawCpfTrimmed)
         : editingClient && editingHasMaskedSensitive && editingClient.documentTaxId
         ? editingClient.documentTaxId
         : 'Não informado';
-    const resolvedRg =
-      formRg.trim() && !AppStorage.isMaskedSensitiveValue(formRg.trim())
-        ? sanitizePlainText(formRg.trim())
-        : editingClient && editingHasMaskedSensitive
-        ? editingClient.rg
-        : undefined;
 
     const clientToSave: ClientRecord = {
       id: editingClient ? editingClient.id : AppStorage.generateSafeClientId('CLI'),
       name: cleanName,
       documentTaxId: resolvedDoc,
-      rg: resolvedRg,
+      rg: editingClient?.rg,
       address: sanitizePlainText(formAddress.trim()) || undefined,
       phone: sanitizePhone(formPhone.trim()) || undefined,
       email: sanitizeEmail(formEmail.trim()) || '',
@@ -1136,7 +1102,7 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
                           cursor: 'pointer',
                         }}
                       >
-                        + Mostrar mais campos (E-mail, CPF/CNPJ, RG, Endereço)
+                        + Mostrar mais campos (E-mail, CPF/CNPJ, Endereço)
                       </button>
                     </div>
                   </>
@@ -1212,38 +1178,12 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
                           )}
                           {editingClient && editingHasMaskedSensitive && !formCpf && (
                             <div style={{ marginTop: '6px', fontSize: '11.5px', color: '#FDE68A', lineHeight: 1.4 }}>
-                              ⚠️ Os dados criptografados (CPF/CNPJ e RG) ainda não carregaram da nuvem. Se deixar em branco, o valor salvo no servidor será preservado.
+                              ⚠️ O CPF/CNPJ criptografado ainda não carregou da nuvem. Se deixar em branco, o valor salvo no servidor será preservado.
                             </div>
                           )}
                         </div>
                       );
                     })()}
-
-                    {/* RG / Identidade */}
-                    <div>
-                      <label style={simpleLabelStyle}>
-                        RG / Identidade <span style={{ color: '#8A96A3', fontWeight: 400 }}>(Opcional)</span>
-                      </label>
-                      <input
-                        type="text"
-                        value={formRg}
-                        onChange={(e) => {
-                          setFormRg(e.target.value);
-                          setRgValidationError(null);
-                        }}
-                        placeholder="Ex: 12.345.678-9"
-                        maxLength={14}
-                        style={{
-                          ...simpleInputStyle,
-                          borderColor: rgValidationError ? '#EF4444' : '#272C34',
-                        }}
-                      />
-                      {rgValidationError && (
-                        <div role="alert" style={{ marginTop: '6px', fontSize: '12px', color: '#FCA5A5', fontWeight: 600 }}>
-                          ⚠️ {rgValidationError}
-                        </div>
-                      )}
-                    </div>
 
                     {/* Endereço */}
                     <div>
@@ -1518,15 +1458,6 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
                     : '✍️ Cadastro Manual'}
                 </div>
               </div>
-
-              {viewingClient.rg && (
-                <div style={{ backgroundColor: '#16191E', border: '1px solid #272C34', borderRadius: '10px', padding: '12px 14px' }}>
-                  <div style={{ fontSize: '11px', color: '#8A96A3', fontWeight: 600, marginBottom: '4px' }}>RG / Identidade</div>
-                  <div style={{ fontSize: '14px', color: '#D9DEE4', fontWeight: 600 }}>
-                    {viewingClient.rg}
-                  </div>
-                </div>
-              )}
 
               {viewingClient.address && (
                 <div style={{ backgroundColor: '#16191E', border: '1px solid #272C34', borderRadius: '10px', padding: '12px 14px', gridColumn: '1 / -1' }}>

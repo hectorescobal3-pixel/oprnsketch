@@ -1040,7 +1040,7 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                               Modo de cadastro de clientes:{' '}
                               <strong style={{ color: resolvedProf.clientRegistrationMode === 'full' ? '#93C5FD' : '#6EE7B7' }}>
                                 {resolvedProf.clientRegistrationMode === 'full'
-                                  ? 'Ficha Completa (Nome, Tel, E-mail, CPF/CNPJ, RG, Endereço)'
+                                  ? 'Ficha Completa (Nome, Tel, E-mail, CPF/CNPJ, Endereço)'
                                   : 'Ficha Rápida (Nome e Telefone / WhatsApp)'}
                               </strong>{' '}
                               <span style={{ opacity: 0.8 }}>
