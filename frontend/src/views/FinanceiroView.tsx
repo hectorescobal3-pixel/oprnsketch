@@ -107,76 +107,55 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
     return String(resolveEffectiveProfileTaxRate(profile));
   };
 
-  const initialSim = AppStorage.getFinancialSim(context.type);
-  const initialTaxManual = initialSim.taxManuallyEdited === 'true';
-  const initialHasSimulated = initialSim.hasSimulated === 'true';
-
-  // === Estado: Minha Empresa (CORPORATE - 5 campos essenciais) ===
-  const [hasSimulated, setHasSimulated] = useState<boolean>(() => initialHasSimulated);
-  const [currentPrice, setCurrentPrice] = useState<string>(() => initialSim.currentPrice || '119.99');
-  const [unitCost, setUnitCost] = useState<string>(() => initialSim.unitCost || '0');
-  const [commissionPercent, setCommissionPercent] = useState<string>(() => initialSim.commissionPercent || '20');
-  const [taxManuallyEdited, setTaxManuallyEdited] = useState<boolean>(() => initialTaxManual);
-  const [taxPercent, setTaxPercent] = useState<string>(() =>
-    initialTaxManual && initialSim.taxPercent !== undefined ? initialSim.taxPercent : loadDefaultTaxFromProfile()
-  );
-  const [monthlyProfitGoal, setMonthlyProfitGoal] = useState<string>(() => initialSim.monthlyProfitGoal || '1000');
+  // === Estado: Minha Empresa (CORPORATE - inicia zerado ao recarregar F5, mantendo apenas Imposto sincronizado do perfil) ===
+  const [hasSimulated, setHasSimulated] = useState<boolean>(false);
+  const [currentPrice, setCurrentPrice] = useState<string>('');
+  const [unitCost, setUnitCost] = useState<string>('');
+  const [commissionPercent, setCommissionPercent] = useState<string>('');
+  const [taxManuallyEdited, setTaxManuallyEdited] = useState<boolean>(false);
+  const [taxPercent, setTaxPercent] = useState<string>(() => loadDefaultTaxFromProfile());
+  const [monthlyProfitGoal, setMonthlyProfitGoal] = useState<string>('');
   const [profileRefreshTick, setProfileRefreshTick] = useState(0);
   void profileRefreshTick;
 
   const [simSnapshot, setSimSnapshot] = useState(() => ({
-    price: Math.max(0, parseLocalizedNumber(initialSim.currentPrice || '119.99')),
-    cost: Math.max(0, parseLocalizedNumber(initialSim.unitCost || '0')),
-    commissionPct: Math.max(0, Math.min(80, parseLocalizedNumber(initialSim.commissionPercent || '20'))),
-    taxPct: Math.max(
-      0,
-      Math.min(
-        80,
-        parseLocalizedNumber(
-          initialTaxManual && initialSim.taxPercent !== undefined ? initialSim.taxPercent : loadDefaultTaxFromProfile()
-        )
-      )
-    ),
-    profitGoal: Math.max(0, parseLocalizedNumber(initialSim.monthlyProfitGoal || '1000')),
+    price: 0,
+    cost: 0,
+    commissionPct: 0,
+    taxPct: Math.max(0, Math.min(80, parseLocalizedNumber(loadDefaultTaxFromProfile()))),
+    profitGoal: 0,
   }));
 
-  // === Estado: Meu Trabalho (PERSONAL) ===
-  const [saleTablePrice, setSaleTablePrice] = useState<string>(() => initialSim.saleTablePrice || '0');
-  const [personalCommissionPct, setPersonalCommissionPct] = useState<string>(() => initialSim.personalCommissionPct || '0');
-  const [maxAuthorizedDiscountPct, setMaxAuthorizedDiscountPct] = useState<string>(() => initialSim.maxAuthorizedDiscountPct || '0');
-  const [clientRequestedDiscount, setClientRequestedDiscount] = useState<string>(() => initialSim.clientRequestedDiscount || '0');
-  const [monthlyCommissionGoal, setMonthlyCommissionGoal] = useState<string>(() => initialSim.monthlyCommissionGoal || '0');
+  // === Estado: Meu Trabalho (PERSONAL - inicia zerado ao recarregar F5) ===
+  const [saleTablePrice, setSaleTablePrice] = useState<string>('');
+  const [personalCommissionPct, setPersonalCommissionPct] = useState<string>('');
+  const [maxAuthorizedDiscountPct, setMaxAuthorizedDiscountPct] = useState<string>('');
+  const [clientRequestedDiscount, setClientRequestedDiscount] = useState<string>('');
+  const [monthlyCommissionGoal, setMonthlyCommissionGoal] = useState<string>('');
 
   useEffect(() => {
-    const saved = AppStorage.getFinancialSim(context.type);
-    const isManualTax = saved.taxManuallyEdited === 'true';
-    const nextHasSimulated = saved.hasSimulated === 'true';
-    const nextTax = isManualTax && saved.taxPercent !== undefined ? saved.taxPercent : loadDefaultTaxFromProfile();
-    const nextPrice = saved.currentPrice || '119.99';
-    const nextCost = saved.unitCost || '0';
-    const nextComm = saved.commissionPercent || '20';
-    const nextGoal = saved.monthlyProfitGoal || '1000';
-
-    setHasSimulated(nextHasSimulated);
-    setCurrentPrice(nextPrice);
-    setUnitCost(nextCost);
-    setCommissionPercent(nextComm);
-    setTaxManuallyEdited(isManualTax);
+    const nextTax = loadDefaultTaxFromProfile();
+    setHasSimulated(false);
+    setCurrentPrice('');
+    setUnitCost('');
+    setCommissionPercent('');
+    setTaxManuallyEdited(false);
     setTaxPercent(nextTax);
-    setMonthlyProfitGoal(nextGoal);
+    setMonthlyProfitGoal('');
     setSimSnapshot({
-      price: Math.max(0, parseLocalizedNumber(nextPrice)),
-      cost: Math.max(0, parseLocalizedNumber(nextCost)),
-      commissionPct: Math.max(0, Math.min(80, parseLocalizedNumber(nextComm))),
+      price: 0,
+      cost: 0,
+      commissionPct: 0,
       taxPct: Math.max(0, Math.min(80, parseLocalizedNumber(nextTax))),
-      profitGoal: Math.max(0, parseLocalizedNumber(nextGoal)),
+      profitGoal: 0,
     });
 
-    setSaleTablePrice(saved.saleTablePrice || '0');
-    setPersonalCommissionPct(saved.personalCommissionPct || '0');
-    setMaxAuthorizedDiscountPct(saved.maxAuthorizedDiscountPct || '0');
-    setClientRequestedDiscount(saved.clientRequestedDiscount || '0');
-    setMonthlyCommissionGoal(saved.monthlyCommissionGoal || '0');
+    setSaleTablePrice('');
+    setPersonalCommissionPct('');
+    setMaxAuthorizedDiscountPct('');
+    setClientRequestedDiscount('');
+    setMonthlyCommissionGoal('');
+    setStrategicSuggestion(null);
   }, [context.type]);
 
   // Sincroniza alíquota padrão do perfil quando o Regime Tributário mudar em Configurações
@@ -403,6 +382,60 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
       commissionPct: commPct,
       taxPct,
       profitGoal,
+    });
+    AppStorage.saveFinancialSim(context.type, {
+      hasSimulated: 'true',
+      currentPrice,
+      unitCost,
+      commissionPercent,
+      taxPercent,
+      taxManuallyEdited: taxManuallyEdited ? 'true' : 'false',
+      monthlyProfitGoal,
+      saleTablePrice,
+      personalCommissionPct,
+      maxAuthorizedDiscountPct,
+      clientRequestedDiscount,
+      monthlyCommissionGoal,
+    });
+  };
+
+  const handleClearSimulation = () => {
+    const defaultTax = loadDefaultTaxFromProfile();
+    setHasSimulated(false);
+    setCurrentPrice('');
+    setUnitCost('');
+    setCommissionPercent('');
+    setTaxManuallyEdited(false);
+    setTaxPercent(defaultTax);
+    setMonthlyProfitGoal('');
+    setSimSnapshot({
+      price: 0,
+      cost: 0,
+      commissionPct: 0,
+      taxPct: Math.max(0, Math.min(80, parseLocalizedNumber(defaultTax))),
+      profitGoal: 0,
+    });
+    setSaleTablePrice('');
+    setPersonalCommissionPct('');
+    setMaxAuthorizedDiscountPct('');
+    setClientRequestedDiscount('');
+    setMonthlyCommissionGoal('');
+    setStrategicSuggestion(null);
+    setPendingImportedValue(null);
+    setImportFeedback(null);
+    AppStorage.saveFinancialSim(context.type, {
+      hasSimulated: 'false',
+      currentPrice: '',
+      unitCost: '',
+      commissionPercent: '',
+      taxPercent: defaultTax,
+      taxManuallyEdited: 'false',
+      monthlyProfitGoal: '',
+      saleTablePrice: '',
+      personalCommissionPct: '',
+      maxAuthorizedDiscountPct: '',
+      clientRequestedDiscount: '',
+      monthlyCommissionGoal: '',
     });
   };
 
@@ -1003,11 +1036,28 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
                   fontWeight: 700,
                   fontSize: '13px',
                   cursor: 'pointer',
-                  marginBottom: '12px',
+                  marginBottom: '8px',
                 }}
               >
                 Calcular Desconto Estratégico de Fechamento
               </button>
+              <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '12px' }}>
+                <button
+                  type="button"
+                  onClick={handleClearSimulation}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    padding: '4px 8px',
+                    color: '#94A3B8',
+                    fontSize: '12px',
+                    cursor: 'pointer',
+                    textDecoration: 'underline',
+                  }}
+                >
+                  Limpar simulação
+                </button>
+              </div>
 
               {strategicSuggestion && (
                 <div
@@ -1244,6 +1294,23 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
               >
                 Calcular e Simular
               </button>
+              <div style={{ display: 'flex', justifyContent: 'center', marginTop: '8px' }}>
+                <button
+                  type="button"
+                  onClick={handleClearSimulation}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    padding: '4px 8px',
+                    color: '#94A3B8',
+                    fontSize: '12px',
+                    cursor: 'pointer',
+                    textDecoration: 'underline',
+                  }}
+                >
+                  Limpar simulação
+                </button>
+              </div>
             </div>
 
             {/* Cards de Resultado: Minha Empresa */}
