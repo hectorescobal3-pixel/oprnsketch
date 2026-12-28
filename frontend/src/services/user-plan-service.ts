@@ -902,26 +902,83 @@ export async function bindCurrentUserCpf(cpf: string): Promise<UserPlanDocument>
   }
 }
 
+export interface AccountTerminationResult {
+  ok: boolean;
+  errorCode?: string;
+  message?: string;
+}
+
+/**
+ * Encerra apenas um ambiente ('personal' ou 'corporate') no backend (limpando sensitive_clients,
+ * chatState, chatThreads do escopo e revogando códigos de equipe quando corporativo).
+ */
+export async function closeWorkspaceOnServer(
+  scope: 'personal' | 'corporate'
+): Promise<{ ok: boolean; message?: string }> {
+  try {
+    const idToken = await getCurrentFirebaseIdToken();
+    const res = await fetch(`${getApiBaseUrl()}/api/workspaces/close`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+      },
+      credentials: 'include',
+      body: JSON.stringify({ scope }),
+    });
+    if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as { message?: string };
+      return { ok: false, message: data.message || `Erro ao encerrar ambiente no servidor (HTTP ${res.status}).` };
+    }
+    return { ok: true };
+  } catch (err: unknown) {
+    logClientWarning('userPlan.closeWorkspaceOnServer', err);
+    return { ok: false, message: 'Sem conexão com o servidor para encerrar o ambiente.' };
+  }
+}
+
 /**
  * Encerra e exclui definitivamente a conta autenticada no backend (Postgres + Firestore + Firebase Auth)
- * e limpa o estado local/sessão Firebase.
+ * e limpa o estado local/sessão Firebase somente após confirmação HTTP 200 do servidor.
  */
-export async function terminateCurrentUserAccount(uid?: string | null): Promise<void> {
+export async function terminateCurrentUserAccount(
+  uid?: string | null,
+  confirmText = 'ENCERRAR'
+): Promise<AccountTerminationResult> {
   const resolvedUid = uid || getFirebaseAuthClient()?.currentUser?.uid || null;
   try {
     const idToken = await getCurrentFirebaseIdToken();
     const res = await fetch(`${getApiBaseUrl()}/api/users/me`, {
       method: 'DELETE',
-      headers: idToken ? { Authorization: `Bearer ${idToken}` } : {},
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Confirm-Delete': confirmText,
+        ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+      },
       credentials: 'include',
+      body: JSON.stringify({ confirmText }),
     });
-    if (!res.ok && res.status !== 401 && res.status !== 404) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string; deleted?: boolean };
+    if (!res.ok) {
       logClientWarning('userPlan.terminateAccountHttp', `HTTP ${res.status}`);
+      return {
+        ok: false,
+        errorCode: data.error || `HTTP_${res.status}`,
+        message:
+          data.message ||
+          'Não foi possível concluir a exclusão da conta no servidor. Tente novamente.',
+      };
     }
   } catch (err: unknown) {
     logClientWarning('userPlan.terminateCurrentUserAccount', err);
+    return {
+      ok: false,
+      errorCode: 'NETWORK_ERROR',
+      message: 'Falha de conexão ao tentar excluir a conta no servidor. Verifique sua internet e tente novamente.',
+    };
   }
   clearCachedOwnerState();
   clearCachedPlanForUid(resolvedUid);
   await signOutFirebase().catch((err: unknown) => logClientWarning('userPlan.terminateSignOut', err));
+  return { ok: true };
 }

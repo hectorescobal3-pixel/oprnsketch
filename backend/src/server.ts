@@ -40,7 +40,9 @@ import ExcelJS from 'exceljs';
 import mammoth from 'mammoth';
 import {
   decryptClientSensitiveFields,
+  decryptSensitiveField,
   encryptClientSensitiveFields,
+  encryptSensitiveField,
   hashTokenSha256,
 } from './security/crypto-utils';
 import {
@@ -70,6 +72,9 @@ import {
   teamLinkLookupBodySchema,
   teamLinkRedeemBodySchema,
   clientSensitiveFieldsBodySchema,
+  closeWorkspaceBodySchema,
+  claimHandleBodySchema,
+  byokSaveBodySchema,
 } from './security/route-schemas';
 import {
   AiQuotaGuard,
@@ -491,6 +496,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
       'X-Workspace-Context',
       'X-Workspace-Plan',
       'X-Gemini-User-Key',
+      'X-Confirm-Delete',
       'X-Requested-With',
     ],
   });
@@ -608,6 +614,111 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
     };
   };
 
+  // ================= BYOK CIFRADA EM REPOUSO (AES-256-GCM — EXCLUSIVO MASTER OWNER) =================
+  const byokMemoryStore = new Map<string, { encryptedKey: string; maskedKey: string; updatedAtMs: number }>();
+
+  const maskByokApiKey = (apiKey: string): string => {
+    const clean = apiKey.trim();
+    if (clean.length <= 8) return 'AIza••••';
+    return `${clean.slice(0, 4)}••••${clean.slice(-4)}`;
+  };
+
+  const getStoredByokRecord = async (
+    uid: string
+  ): Promise<{ encryptedKey: string; maskedKey: string; updatedAtMs: number } | null> => {
+    if (!uid) return null;
+    const cached = byokMemoryStore.get(uid);
+    if (cached) return cached;
+
+    const projectId = getFirestoreProjectId();
+    if (!projectId) return null;
+    try {
+      const client = await firestoreAuth.getClient();
+      const token = (await client.getAccessToken())?.token;
+      if (!token) return null;
+      const url = `${getFirestoreDocumentsBaseUrl(projectId)}/users/${encodeURIComponent(uid)}/secrets/byok`;
+      const res = await fetchWithTimeout(url, { headers: { Authorization: `Bearer ${token}` } }, 5000);
+      if (!res.ok) return null;
+      const doc = (await res.json()) as {
+        fields?: {
+          encryptedKey?: { stringValue?: string };
+          maskedKey?: { stringValue?: string };
+          updatedAtMs?: { integerValue?: string };
+        };
+      };
+      const encryptedKey = doc?.fields?.encryptedKey?.stringValue || '';
+      const maskedKey = doc?.fields?.maskedKey?.stringValue || '';
+      const updatedAtMs = Number(doc?.fields?.updatedAtMs?.integerValue || 0);
+      if (!encryptedKey) return null;
+      const rec = { encryptedKey, maskedKey: maskedKey || 'AIza••••', updatedAtMs };
+      byokMemoryStore.set(uid, rec);
+      return rec;
+    } catch (err: unknown) {
+      logNonFatalError('Server.getStoredByokRecord.firestore', err);
+      return null;
+    }
+  };
+
+  const getStoredByokPlaintext = async (uid: string): Promise<string | null> => {
+    const rec = await getStoredByokRecord(uid);
+    if (!rec?.encryptedKey) return null;
+    const plain = decryptSensitiveField(rec.encryptedKey);
+    return extractValidByokKey(plain);
+  };
+
+  const saveStoredByokKey = async (uid: string, apiKey: string): Promise<{ maskedKey: string }> => {
+    const encryptedKey = encryptSensitiveField(apiKey.trim());
+    const maskedKey = maskByokApiKey(apiKey);
+    const updatedAtMs = Date.now();
+    byokMemoryStore.set(uid, { encryptedKey, maskedKey, updatedAtMs });
+
+    const projectId = getFirestoreProjectId();
+    if (projectId) {
+      try {
+        const client = await firestoreAuth.getClient();
+        const token = (await client.getAccessToken())?.token;
+        if (token) {
+          const url = `${getFirestoreDocumentsBaseUrl(projectId)}/users/${encodeURIComponent(uid)}/secrets/byok`;
+          await fetchWithTimeout(
+            url,
+            {
+              method: 'PATCH',
+              headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                fields: {
+                  encryptedKey: { stringValue: encryptedKey },
+                  maskedKey: { stringValue: maskedKey },
+                  updatedAtMs: { integerValue: String(updatedAtMs) },
+                },
+              }),
+            },
+            5000
+          );
+        }
+      } catch (err: unknown) {
+        logNonFatalError('Server.saveStoredByokKey.firestore', err);
+      }
+    }
+    return { maskedKey };
+  };
+
+  const deleteStoredByokKey = async (uid: string): Promise<void> => {
+    byokMemoryStore.delete(uid);
+    const projectId = getFirestoreProjectId();
+    if (!projectId) return;
+    try {
+      const client = await firestoreAuth.getClient();
+      const token = (await client.getAccessToken())?.token;
+      if (!token) return;
+      const url = `${getFirestoreDocumentsBaseUrl(projectId)}/users/${encodeURIComponent(uid)}/secrets/byok`;
+      await fetchWithTimeout(url, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } }, 5000).catch(
+        () => undefined
+      );
+    } catch (err: unknown) {
+      logNonFatalError('Server.deleteStoredByokKey.firestore', err);
+    }
+  };
+
   /**
    * Controle unificado de plano, rate-limit (10/min, 30/dia), franquia mensal (usage/{uid})
    * e suporte BYOK (chave própria do usuário não desconta da cota do servidor).
@@ -625,7 +736,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
   } | null> => {
     const userSession = (req as AuthenticatedFastifyRequest).userSession;
     const ctx = extractContext(req);
-    const rawByokHeader = req.headers['x-gemini-user-key'];
+    const rawByokHeader = req.headers['x-gemini-user-key'] || req.headers['x-gemini-api-key'];
     const rawBodyByok = (req.body as Record<string, unknown> | undefined)?.userGeminiKey;
     const hasByokAttempt = Boolean(
       (typeof rawByokHeader === 'string' && rawByokHeader.trim()) ||
@@ -642,7 +753,9 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
       return null;
     }
 
-    const userByokKey = isMasterOwner ? extractValidByokKey(rawByokHeader) : null;
+    const userByokKey = isMasterOwner
+      ? extractValidByokKey(rawByokHeader) || (await getStoredByokPlaintext(ctx.userId))
+      : null;
     const byokActive = Boolean(userByokKey);
     const serverKey = SecretsVault.get('GEMINI_API_KEY') || process.env.GEMINI_API_KEY || null;
 
@@ -1165,6 +1278,37 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
     teamHandleOwnerMemory.set(normalizedUsername, ownerUid);
     return { ok: true };
   };
+
+  app.post('/api/team/handle/claim', { schema: { body: claimHandleBodySchema }, preHandler: [requireAuth] }, async (req, reply) => {
+    const user = (req as AuthenticatedFastifyRequest).userSession!;
+    const allowed = await enforceRateLimit('team_handle_claim', user.userId, 20, 60, reply);
+    if (!allowed) {
+      return reply.status(429).send({ error: 'RATE_LIMIT_EXCEEDED', message: 'Muitas solicitações. Aguarde um minuto.' });
+    }
+    const body = (req.body as { companyUsername?: string; companyName?: string }) || {};
+    const normalizedUsername = String(body.companyUsername || '')
+      .trim()
+      .toLowerCase()
+      .replace(/^@+/, '')
+      .replace(/[^a-z0-9._-]/g, '')
+      .slice(0, 50);
+    if (!normalizedUsername || normalizedUsername.length < 2) {
+      return reply.status(400).send({
+        error: 'INVALID_COMPANY_HANDLE',
+        message: 'Informe um nome de usuário (@) válido com pelo menos 2 caracteres (letras, números, ponto, hífen ou underline).',
+      });
+    }
+    const companyName = String(body.companyName || 'Minha Empresa').trim().slice(0, 120) || 'Minha Empresa';
+    const handleCheck = await verifyOrClaimCompanyHandle(normalizedUsername, user.userId, companyName);
+    if (!handleCheck.ok && handleCheck.conflict) {
+      return reply.status(409).send({
+        error: 'COMPANY_HANDLE_TAKEN',
+        message: `O @${normalizedUsername} já está em uso por outra empresa. Escolha outro @ exclusivo.`,
+      });
+    }
+    teamActiveHandleByUser.set(user.userId, normalizedUsername);
+    return reply.send({ claimed: true, companyUsername: `@${normalizedUsername}` });
+  });
 
   app.post('/api/team/link-code', { schema: { body: teamLinkGenerateBodySchema }, preHandler: [requireAuth, requirePaidPlan('pro_lifetime')] }, async (req, reply) => {
     const user = (req as AuthenticatedFastifyRequest).userSession!;
@@ -2576,7 +2720,21 @@ Retorne APENAS um JSON válido com este formato exato:
 
       let imagePrompt = '';
       let promptSource: 'gemini' | 'fallback' = 'fallback';
-      const byokKey = extractValidByokKey(req.headers['x-gemini-api-key']);
+      const rawAdImgByok = req.headers['x-gemini-user-key'] || req.headers['x-gemini-api-key'];
+      const hasAdImgByokAttempt = Boolean(
+        (typeof rawAdImgByok === 'string' && rawAdImgByok.trim()) ||
+          (Array.isArray(rawAdImgByok) && rawAdImgByok.length > 0 && rawAdImgByok[0]?.trim())
+      );
+      if (hasAdImgByokAttempt && !isOwner) {
+        await aiQuotaGuard.refundDailyAdImageQuota(context.userId, isOwner);
+        return reply.status(403).send({
+          error: 'FORBIDDEN_BYOK_ACCESS',
+          message: 'Acesso negado: o uso de chave própria (BYOK) é exclusivo do Proprietário Master.',
+        });
+      }
+      const byokKey = isOwner
+        ? extractValidByokKey(rawAdImgByok) || (await getStoredByokPlaintext(context.userId))
+        : null;
       const geminiTextKey = byokKey || process.env.GEMINI_API_KEY || '';
 
       if (geminiTextKey) {
@@ -2904,7 +3062,21 @@ Retorne APENAS um JSON válido com este formato exato:
         });
       }
 
-      const byokKey = extractValidByokKey(req.headers['x-gemini-api-key']);
+      const rawAdVidByok = req.headers['x-gemini-user-key'] || req.headers['x-gemini-api-key'];
+      const hasAdVidByokAttempt = Boolean(
+        (typeof rawAdVidByok === 'string' && rawAdVidByok.trim()) ||
+          (Array.isArray(rawAdVidByok) && rawAdVidByok.length > 0 && rawAdVidByok[0]?.trim())
+      );
+      if (hasAdVidByokAttempt && !isOwner) {
+        await aiQuotaGuard.refundDailyAdVideoQuota(context.userId, isOwner);
+        return reply.status(403).send({
+          error: 'FORBIDDEN_BYOK_ACCESS',
+          message: 'Acesso negado: o uso de chave própria (BYOK) é exclusivo do Proprietário Master.',
+        });
+      }
+      const byokKey = isOwner
+        ? extractValidByokKey(rawAdVidByok) || (await getStoredByokPlaintext(context.userId))
+        : null;
       const apiKey = byokKey || process.env.GEMINI_API_KEY || '';
       if (!apiKey) {
         await aiQuotaGuard.refundDailyAdVideoQuota(context.userId, isOwner);
@@ -3399,9 +3571,12 @@ Retorne APENAS um JSON válido com este formato:
     }
 
     if (isMasterOwner) {
-      const snapshot = await aiQuotaGuard.getQuotaSnapshot(ctx.userId, 'pro_lifetime', true);
+      const storedByok = await getStoredByokRecord(ctx.userId);
+      const snapshot = await aiQuotaGuard.getQuotaSnapshot(ctx.userId, 'pro_lifetime', Boolean(storedByok || hasByokAttempt));
       return reply.send({
         ...snapshot,
+        byokActive: Boolean(storedByok || hasByokAttempt),
+        maskedByokKey: storedByok?.maskedKey || null,
         limit: 999999,
         remaining: 999999,
         isOwner: true,
@@ -3419,6 +3594,85 @@ Retorne APENAS um JSON válido com este formato:
     );
     const snapshot = await aiQuotaGuard.getQuotaSnapshot(ctx.userId, plan, false);
     return reply.send(snapshot);
+  });
+
+  // BYOK cifrada em repouso (AES-256-GCM) — exclusivo Proprietário Master
+  app.get('/api/ai/byok', { preHandler: [requireAuth] }, async (req, reply) => {
+    const user = (req as AuthenticatedFastifyRequest).userSession!;
+    if (!isMasterOwnerSession(user)) {
+      return reply.status(403).send({
+        error: 'FORBIDDEN_BYOK_ACCESS',
+        message: 'Acesso negado: o uso de chave própria (BYOK) é exclusivo do Proprietário Master.',
+      });
+    }
+    const rec = await getStoredByokRecord(user.userId);
+    return reply.send({
+      configured: Boolean(rec?.encryptedKey),
+      maskedKey: rec?.maskedKey || null,
+    });
+  });
+
+  app.put('/api/ai/byok', { schema: { body: byokSaveBodySchema }, preHandler: [requireAuth] }, async (req, reply) => {
+    const user = (req as AuthenticatedFastifyRequest).userSession!;
+    if (!isMasterOwnerSession(user)) {
+      return reply.status(403).send({
+        error: 'FORBIDDEN_BYOK_ACCESS',
+        message: 'Acesso negado: o uso de chave própria (BYOK) é exclusivo do Proprietário Master.',
+      });
+    }
+    const allowed = await enforceRateLimit('ai_byok_save', user.userId, 10, 60, reply);
+    if (!allowed) {
+      return reply.status(429).send({ error: 'RATE_LIMIT_EXCEEDED', message: 'Muitas tentativas. Aguarde um minuto.' });
+    }
+    const { apiKey } = (req.body as { apiKey?: string }) || {};
+    const validKey = extractValidByokKey(apiKey);
+    if (!validKey) {
+      return reply.status(400).send({
+        error: 'INVALID_BYOK_KEY',
+        message: 'Informe uma chave Google Gemini válida (começando com AIza...).',
+      });
+    }
+
+    // Validação leve da chave no endpoint oficial do Gemini (header seguro, nunca em URL ou log)
+    try {
+      const checkRes = await fetchWithTimeout(
+        'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1',
+        {
+          method: 'GET',
+          headers: { 'x-goog-api-key': validKey },
+        },
+        8000
+      );
+      if (checkRes.status === 400 || checkRes.status === 401 || checkRes.status === 403) {
+        return reply.status(400).send({
+          error: 'INVALID_BYOK_KEY',
+          message: 'A chave Google Gemini informada foi recusada pelo provedor. Verifique se está ativa e sem restrições incorretas.',
+        });
+      }
+    } catch {
+      return reply.status(503).send({
+        error: 'BYOK_VALIDATION_UNAVAILABLE',
+        message: 'Não foi possível validar a chave no Google Gemini agora. Tente novamente em instantes.',
+      });
+    }
+
+    const saved = await saveStoredByokKey(user.userId, validKey);
+    return reply.send({
+      configured: true,
+      maskedKey: saved.maskedKey,
+    });
+  });
+
+  app.delete('/api/ai/byok', { preHandler: [requireAuth] }, async (req, reply) => {
+    const user = (req as AuthenticatedFastifyRequest).userSession!;
+    if (!isMasterOwnerSession(user)) {
+      return reply.status(403).send({
+        error: 'FORBIDDEN_BYOK_ACCESS',
+        message: 'Acesso negado: o uso de chave própria (BYOK) é exclusivo do Proprietário Master.',
+      });
+    }
+    await deleteStoredByokKey(user.userId);
+    return reply.send({ configured: false, maskedKey: null });
   });
 
   app.get('/api/ai/chat/threads', { schema: { querystring: aiChatThreadsQuerySchema }, preHandler: [requireAuth] }, async (req, reply) => {
@@ -6012,18 +6266,148 @@ REGRAS OBRIGATÓRIAS:
     });
   });
 
+  app.post('/api/workspaces/close', { schema: { body: closeWorkspaceBodySchema }, preHandler: [requireAuth] }, async (req, reply) => {
+    const user = (req as AuthenticatedFastifyRequest).userSession!;
+    const allowed = await enforceRateLimit('workspaces_close', user.userId, 10, 60, reply);
+    if (!allowed) {
+      return reply.status(429).send({ error: 'RATE_LIMIT_EXCEEDED', message: 'Muitas solicitações. Aguarde um minuto.' });
+    }
+    const { scope } = (req.body as { scope: 'personal' | 'corporate' });
+    const env = scope === 'corporate' ? 'empresa' : 'individual';
+
+    // 1. Limpa histórico e estado do chat apenas do escopo encerrado
+    await chatMemoryService.deleteUserChatDataByScope(user.userId, scope);
+
+    // 2. Remove sensitive_clients/{env} e workspaces/{env} no Firestore
+    const projectId = getFirestoreProjectId();
+    if (projectId) {
+      try {
+        const client = await firestoreAuth.getClient();
+        const token = (await client.getAccessToken())?.token;
+        if (token) {
+          const docsBase = getFirestoreDocumentsBaseUrl(projectId);
+          await Promise.all([
+            fetchWithTimeout(
+              `${docsBase}/users/${encodeURIComponent(user.userId)}/sensitive_clients/${env}`,
+              { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } },
+              6000
+            ).catch(() => undefined),
+            fetchWithTimeout(
+              `${docsBase}/users/${encodeURIComponent(user.userId)}/workspaces/${env}`,
+              { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } },
+              6000
+            ).catch(() => undefined),
+          ]);
+        }
+      } catch (err: unknown) {
+        logNonFatalError('Server.closeWorkspace.firestore', err);
+      }
+    }
+
+    // 3. No caso de Minha Empresa, revoga código de equipe ativo
+    if (scope === 'corporate') {
+      const activeHandle = teamActiveHandleByUser.get(user.userId);
+      if (activeHandle) {
+        await invalidateActiveTeamCodeForCompany(activeHandle);
+      }
+    }
+
+    return reply.send({ closed: true, scope });
+  });
+
   app.delete('/api/users/me', { preHandler: [requireAuth] }, async (req, reply) => {
     const user = (req as AuthenticatedFastifyRequest).userSession!;
     const allowed = await enforceRateLimit('users_delete', user.userId, 5, 60);
     if (!allowed) {
       return reply.status(429).send({ error: 'RATE_LIMIT_EXCEEDED', message: 'Muitas solicitações de exclusão. Aguarde um minuto.' });
     }
+
+    // Confirmação explícita obrigatória (evita exclusão acidental)
+    const confirmHeader = String(req.headers['x-confirm-delete'] || '').trim().toUpperCase();
+    const confirmBody = String((req.body as { confirmText?: string } | undefined)?.confirmText || '').trim().toUpperCase();
+    if (confirmHeader !== 'ENCERRAR' && confirmBody !== 'ENCERRAR') {
+      return reply.status(400).send({
+        error: 'CONFIRMATION_REQUIRED',
+        message: 'Confirmação obrigatória ausente. Digite ENCERRAR para confirmar a exclusão definitiva da conta.',
+      });
+    }
+
+    // Reautenticação recente obrigatória (auth_time <= 15 minutos) quando disponível no token Firebase
+    const MAX_REAUTH_AGE_SEC = 15 * 60;
+    if (typeof user.issuedAtSec === 'number' && user.issuedAtSec > 0) {
+      const nowSec = Math.floor(Date.now() / 1000);
+      if (nowSec - user.issuedAtSec > MAX_REAUTH_AGE_SEC) {
+        return reply.status(403).send({
+          error: 'REAUTH_REQUIRED',
+          message: 'Por segurança, confirme sua identidade novamente (reautenticação recente necessária) antes de encerrar a conta.',
+        });
+      }
+    }
+
     try {
       await pool.query('DELETE FROM clients WHERE user_id = $1', [user.userId]);
       await pool.query('DELETE FROM ads WHERE user_id = $1', [user.userId]);
     } catch (err: unknown) {
       logNonFatalError('Server.deleteUserMe.postgres', err);
     }
+
+    // Limpa handles corporativos, códigos de equipe ativos e chave BYOK cifrada
+    const handlesToRelease = new Set<string>();
+    const activeHandle = teamActiveHandleByUser.get(user.userId);
+    if (activeHandle) {
+      handlesToRelease.add(activeHandle);
+      teamActiveHandleByUser.delete(user.userId);
+    }
+    for (const [handle, ownerUid] of Array.from(teamHandleOwnerMemory.entries())) {
+      if (ownerUid === user.userId) {
+        handlesToRelease.add(handle);
+        teamHandleOwnerMemory.delete(handle);
+      }
+    }
+
+    const projectId = getFirestoreProjectId();
+    if (projectId) {
+      try {
+        const client = await firestoreAuth.getClient();
+        const token = (await client.getAccessToken())?.token;
+        if (token) {
+          const docsBase = getFirestoreDocumentsBaseUrl(projectId);
+          // Busca company_handles pertencentes a este uid no Firestore
+          const handlesRes = await fetchWithTimeout(
+            `${docsBase}/company_handles?pageSize=200`,
+            { headers: { Authorization: `Bearer ${token}` } },
+            6000
+          ).catch(() => null);
+          if (handlesRes && handlesRes.ok) {
+            const body = (await handlesRes.json()) as {
+              documents?: Array<{ name?: string; fields?: { ownerUid?: { stringValue?: string } } }>;
+            };
+            for (const docItem of body.documents || []) {
+              if (docItem?.fields?.ownerUid?.stringValue === user.userId && docItem.name) {
+                const handleId = docItem.name.split('/').pop();
+                if (handleId) handlesToRelease.add(handleId);
+              }
+            }
+          }
+          for (const handle of handlesToRelease) {
+            await invalidateActiveTeamCodeForCompany(handle);
+            await fetchWithTimeout(
+              `${docsBase}/company_handles/${encodeURIComponent(handle)}`,
+              { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } },
+              5000
+            ).catch(() => undefined);
+          }
+        }
+      } catch (err: unknown) {
+        logNonFatalError('Server.deleteUserMe.companyHandles', err);
+      }
+    } else {
+      for (const handle of handlesToRelease) {
+        await invalidateActiveTeamCodeForCompany(handle);
+      }
+    }
+
+    await deleteStoredByokKey(user.userId);
     await pagBankService.deleteUserData(user.userId);
     await chatMemoryService.deleteUserChatData(user.userId);
     await aiQuotaGuard.deleteUserUsage(user.userId);

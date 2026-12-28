@@ -39,6 +39,20 @@ export async function validateImageMagicBytes(file: File): Promise<FileSecurityV
   }
 
   // 2. Verificação do MIME type declarado
+  const lowerName = (file.name || '').toLowerCase();
+  const isHeic =
+    file.type === 'image/heic' ||
+    file.type === 'image/heif' ||
+    lowerName.endsWith('.heic') ||
+    lowerName.endsWith('.heif');
+  if (isHeic) {
+    return {
+      isValid: false,
+      error:
+        'Fotos em formato HEIC/HEIF (iPhone) não são suportadas diretamente por este navegador para capa/avatar. Converta ou selecione uma foto JPG, PNG ou WEBP.',
+    };
+  }
+
   if (!ALLOWED_IMAGE_MIME_TYPES.includes(file.type as AllowedMimeType)) {
     return {
       isValid: false,

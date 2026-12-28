@@ -1832,6 +1832,42 @@ export class PagBankBillingService {
         }
       }
 
+      // 1.5. Remover subcoleção companies/{uid}/members/*, documento companies/{uid} e users/{uid}/secrets/byok
+      try {
+        const membersUrl = `${docsBase}/companies/${encodeURIComponent(uid)}/members`;
+        const membersRes = await fetchWithTimeout(
+          membersUrl,
+          { headers: { Authorization: `Bearer ${token}` } },
+          6000
+        );
+        if (membersRes.ok) {
+          const listed = (await membersRes.json()) as { documents?: Array<{ name?: string }> };
+          for (const docItem of listed.documents || []) {
+            if (docItem?.name) {
+              await fetchWithTimeout(
+                `https://firestore.googleapis.com/v1/${docItem.name}`,
+                { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } },
+                6000
+              ).catch((err: unknown) => logNonFatalError('PagBankBillingService.deleteUserData.companyMember', err));
+            }
+          }
+        }
+      } catch (err: unknown) {
+        logNonFatalError('PagBankBillingService.deleteUserData.listCompanyMembers', err);
+      }
+
+      await fetchWithTimeout(
+        `${docsBase}/companies/${encodeURIComponent(uid)}`,
+        { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } },
+        6000
+      ).catch((err: unknown) => logNonFatalError('PagBankBillingService.deleteUserData.companyDoc', err));
+
+      await fetchWithTimeout(
+        `${docsBase}/users/${encodeURIComponent(uid)}/secrets/byok`,
+        { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } },
+        6000
+      ).catch((err: unknown) => logNonFatalError('PagBankBillingService.deleteUserData.byokSecret', err));
+
       // 2. Remover documentos raiz do usuário em users, user_plans, usage e workspaces
       for (const collection of ['users', 'user_plans', 'usage', 'workspaces']) {
         const url = `${docsBase}/${collection}/${encodeURIComponent(uid)}`;

@@ -26,11 +26,8 @@ import { fetchWithAuthRetry, getFirebaseAuthClient } from '../services/firebase-
 import { updateProfile } from 'firebase/auth';
 import {
   clearByokGeminiKey,
-  getByokGeminiKey,
-  hasByokGeminiKey,
-  setByokGeminiKey,
 } from '../services/byok-key-store';
-import { SubscriptionPlan, getApiBaseUrl } from '../services/user-plan-service';
+import { AccountTerminationResult, SubscriptionPlan, getApiBaseUrl } from '../services/user-plan-service';
 import {
   PROFESSIONS_CONFIG,
   FALLBACK_FREE_PROFESSION_AREAS,
@@ -49,8 +46,8 @@ interface ConfiguracoesViewProps {
   userPlan?: SubscriptionPlan;
   isOwner?: boolean;
   onRequestUpgrade?: (requiredPlan: 'essential_monthly' | 'pro_lifetime', featureName?: string | null) => void;
-  onDeactivateCurrentProfile?: () => void;
-  onTerminateFullAccount?: () => void;
+  onDeactivateCurrentProfile?: () => void | Promise<void>;
+  onTerminateFullAccount?: () => Promise<AccountTerminationResult> | void;
 }
 
 export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
@@ -75,13 +72,17 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
 
   // Modal de confirmação de encerramento (50+)
   const [confirmModalMode, setConfirmModalMode] = useState<'NONE' | 'PROFILE' | 'FULL_ACCOUNT'>('NONE');
+  const [confirmTypedText, setConfirmTypedText] = useState<string>('');
+  const [isTerminatingAction, setIsTerminatingAction] = useState<boolean>(false);
+  const [terminateErrorMsg, setTerminateErrorMsg] = useState<string | null>(null);
   const [legalModalTab, setLegalModalTab] = useState<LegalTab | null>(null);
+  const [supportEmailCopied, setSupportEmailCopied] = useState<boolean>(false);
 
   // Profile data state
   const [profile, setProfile] = useState<UserProfileData>({
-    fullName: isCorporate ? 'Minha Empresa Ltda' : 'Hector Julian',
-    username: isCorporate ? '@minhaempresa' : '@hectorjulian',
-    profession: isCorporate ? 'Soluções Corporativas' : 'Consultor de Negócios e Estratégia',
+    fullName: isCorporate ? 'Minha Empresa' : '',
+    username: isCorporate ? '@minhaempresa' : '@usuario',
+    profession: '',
     email: userEmail,
     coverImage: null,
     profilePhoto: null,
@@ -189,10 +190,11 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
     };
   }, [linkCodeInput, isCorporate]);
 
-  // BYOK Gemini API Key & Monthly AI Quota State
-  const [userGeminiKey, setUserGeminiKey] = useState<string>(() => getByokGeminiKey());
-  const [hasSavedByokKey, setHasSavedByokKey] = useState<boolean>(() => hasByokGeminiKey());
-  const [showGeminiKey, setShowGeminiKey] = useState(false);
+  // BYOK Gemini API Key (cifrada no backend AES-256-GCM) & Monthly AI Quota State
+  const [userGeminiKey, setUserGeminiKey] = useState<string>('');
+  const [hasSavedByokKey, setHasSavedByokKey] = useState<boolean>(false);
+  const [maskedByokKey, setMaskedByokKey] = useState<string | null>(null);
+  const [isSavingByok, setIsSavingByok] = useState<boolean>(false);
   const [aiQuota, setAiQuota] = useState<{
     plan: 'free' | 'essential_monthly' | 'pro_lifetime';
     used: number;
@@ -210,14 +212,26 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
   });
 
   useEffect(() => {
+    // Limpa qualquer chave legada em texto puro do navegador (agora cifrada apenas no backend)
+    clearByokGeminiKey();
     let mounted = true;
     AiConversationalService.fetchAiQuotaStatus().then((q) => {
       if (mounted) setAiQuota(q);
     });
+    if (isOwner) {
+      fetchWithAuthRetry(`${getApiBaseUrl()}/api/ai/byok`, { method: 'GET' })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: { configured?: boolean; maskedKey?: string | null } | null) => {
+          if (!mounted || !data) return;
+          setHasSavedByokKey(Boolean(data.configured));
+          setMaskedByokKey(data.maskedKey || null);
+        })
+        .catch(() => undefined);
+    }
     return () => {
       mounted = false;
     };
-  }, [hasSavedByokKey, context.type]);
+  }, [hasSavedByokKey, context.type, isOwner]);
 
   const coverInputRef = useRef<HTMLInputElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
@@ -440,12 +454,43 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
               companyCnpj: undefined,
             }),
         coverImage: normalizedCover,
-        coverUrl: normalizedCover,
+        coverUrl: null,
         profilePhoto: normalizedAvatar,
-        avatarUrl: normalizedAvatar,
+        avatarUrl: null,
         onboardingCompleted: Boolean(cleanProfession.trim()),
         profileUpdatedAt: Date.now(),
       };
+
+      // Valida unicidade/posse do @ corporativo no backend antes de salvar
+      if (isCorporate && getFirebaseAuthClient()?.currentUser && getApiBaseUrl()) {
+        try {
+          const claimRes = await fetchWithAuthRetry(`${getApiBaseUrl()}/api/team/handle/claim`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              companyUsername: sanitizedProfile.username,
+              companyName: sanitizedProfile.fullName,
+            }),
+          });
+          const claimData = (await claimRes.json().catch(() => ({}))) as {
+            companyUsername?: string;
+            message?: string;
+          };
+          if (!claimRes.ok) {
+            showToast(
+              claimData.message ||
+                'Este nome de usuário (@) já está em uso ou é inválido. Escolha outro @ exclusivo.',
+              5000
+            );
+            return;
+          }
+          if (claimData.companyUsername) {
+            sanitizedProfile.username = claimData.companyUsername;
+          }
+        } catch (err: unknown) {
+          logClientWarning('ConfiguracoesView.claimHandle', err);
+        }
+      }
       AppStorage.saveProfile(context.type, sanitizedProfile);
       // Sincroniza displayName no Firebase Auth quando o usuário edita o nome pessoal em Configurações
       if (!isCorporate && sanitizedProfile.fullName && !/^(meu trabalho|usu[aá]rio)$/i.test(sanitizedProfile.fullName.trim())) {
@@ -487,6 +532,9 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
     const documents = AppStorage.getDocuments(context.type);
     const metas = AppStorage.getMetas(context.type);
     const ads = AppStorage.getAds(context.type);
+    const financeSim = AppStorage.getFinancialSim(context.type);
+    const teamMembers = isCorporate ? AppStorage.getTeamMembers() : [];
+    const leads = isCorporate ? AppStorage.getLeads() : [];
     const dateStr = new Date().toLocaleString('pt-BR');
 
     const htmlContent = `<!DOCTYPE html>
@@ -630,6 +678,94 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
             </tbody>
           </table>`
     }
+
+    <h2>5. Simulação Financeira (${financeSim.hasSimulated === 'true' ? 'Salva' : 'Sem simulação ativa'})</h2>
+    ${
+      financeSim.hasSimulated === 'true'
+        ? `<table>
+            <thead>
+              <tr>
+                <th>Campo</th>
+                <th>Valor</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${Object.entries(financeSim)
+                .filter(([, val]) => val !== undefined && val !== '')
+                .map(
+                  ([k, val]) => `
+                <tr>
+                  <td><strong>${escapeHtml(k)}</strong></td>
+                  <td>${escapeHtml(String(val))}</td>
+                </tr>`
+                )
+                .join('')}
+            </tbody>
+          </table>`
+        : '<p>Nenhuma simulação financeira ativa registrada neste ambiente.</p>'
+    }
+    ${
+      isCorporate
+        ? `
+    <h2>6. Equipe Corporativa (${teamMembers.length})</h2>
+    ${
+      teamMembers.length === 0
+        ? '<p>Nenhum colaborador cadastrado.</p>'
+        : `<table>
+            <thead>
+              <tr>
+                <th>Nome</th>
+                <th>Função</th>
+                <th>Status</th>
+                <th>Comissão (%)</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${teamMembers
+                .map(
+                  (m) => `
+                <tr>
+                  <td><strong>${escapeHtml(m.name)}</strong></td>
+                  <td>${escapeHtml(m.profession || m.handleOrEmail || '-')}</td>
+                  <td>${escapeHtml(m.status || '-')}</td>
+                  <td>${escapeHtml(String(m.commissionPct ?? 0))}%</td>
+                </tr>`
+                )
+                .join('')}
+            </tbody>
+          </table>`
+    }
+
+    <h2>7. Leads B2B Prospectados (${leads.length})</h2>
+    ${
+      leads.length === 0
+        ? '<p>Nenhum lead B2B salvo neste ambiente.</p>'
+        : `<table>
+            <thead>
+              <tr>
+                <th>Empresa</th>
+                <th>Segmento</th>
+                <th>Região</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${leads
+                .map(
+                  (l) => `
+                <tr>
+                  <td><strong>${escapeHtml(l.companyName)}</strong></td>
+                  <td>${escapeHtml(l.segment || '-')}</td>
+                  <td>${escapeHtml(l.region || '-')}</td>
+                  <td>${escapeHtml(l.status || '-')}</td>
+                </tr>`
+                )
+                .join('')}
+            </tbody>
+          </table>`
+    }`
+        : ''
+    }
   </div>
 </body>
 </html>`;
@@ -646,10 +782,10 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
     showToast(`✓ Arquivo "meus-dados-opensketch-${currentEnv}.html" baixado!`);
   };
 
-  const supportEmail = 'suporte@opensketch.app';
+  const supportEmail = 'suporte@escorpids.com.br';
   const supportSubject = 'Suporte opensketch — Solicitação de Ajuda';
   const supportBody = `Olá, equipe de suporte do opensketch!\n\nPreciso de ajuda com a plataforma. Seguem os detalhes:\n\n- Ambiente utilizado (Meu Trabalho ou Minha Empresa): \n- O que está acontecendo / Minha dúvida: \n\nAguardo retorno. Obrigado(a)!`;
-  const supportGmailUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(supportEmail)}&su=${encodeURIComponent(supportSubject)}&body=${encodeURIComponent(supportBody)}`;
+  const supportMailtoUrl = `mailto:${supportEmail}?subject=${encodeURIComponent(supportSubject)}&body=${encodeURIComponent(supportBody)}`;
 
   // Theme styling helpers
   const cardBg = isLight ? '#FFFFFF' : '#1C1E22';
@@ -1873,27 +2009,58 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
               </span>
             </div>
 
-            <a
-              href={supportGmailUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              style={{
-                height: '34px',
-                padding: '0 14px',
-                backgroundColor: '#059669',
-                color: '#FFFFFF',
-                borderRadius: '7px',
-                fontSize: '12px',
-                fontWeight: 600,
-                textDecoration: 'none',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-              }}
-            >
-              <span>✉️</span>
-              <span>Falar com o Suporte</span>
-            </a>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(supportEmail);
+                    setSupportEmailCopied(true);
+                    showToast(`✓ E-mail ${supportEmail} copiado!`);
+                    setTimeout(() => setSupportEmailCopied(false), 2500);
+                  } catch {
+                    showToast(`Copie manualmente: ${supportEmail}`);
+                  }
+                }}
+                style={{
+                  height: '34px',
+                  padding: '0 14px',
+                  backgroundColor: inputBg,
+                  border: `1px solid ${borderColor}`,
+                  color: textColor,
+                  borderRadius: '7px',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                }}
+              >
+                <span>{supportEmailCopied ? '✓' : '📋'}</span>
+                <span>{supportEmailCopied ? 'E-mail copiado!' : 'Copiar e-mail'}</span>
+              </button>
+
+              <a
+                href={supportMailtoUrl}
+                style={{
+                  height: '34px',
+                  padding: '0 14px',
+                  backgroundColor: '#059669',
+                  color: '#FFFFFF',
+                  borderRadius: '7px',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                  textDecoration: 'none',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                }}
+              >
+                <span>✉️</span>
+                <span>Falar com o Suporte</span>
+              </a>
+            </div>
           </div>
 
           <div
@@ -2067,16 +2234,34 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                 : `${aiQuota.remaining}/${aiQuota.limit} consultas IA este mês`}
             </span>
           </div>
-          <p style={{ margin: '0 0 16px 0', fontSize: '14px', color: mutedText, lineHeight: 1.55 }}>
-            Seu plano atual ({aiQuota.plan === 'essential_monthly' ? 'Essencial Mensal — 100/mês' : 'Completo Vitalício — 150/mês'}) inclui franquia mensal gerenciada nos servidores do opensketch. Se desejar uso ilimitado por conta própria, informe abaixo sua chave da API do Google Gemini — ela será usada diretamente sem descontar da sua franquia mensal.
+          <p style={{ margin: '0 0 12px 0', fontSize: '14px', color: mutedText, lineHeight: 1.55 }}>
+            Sua chave própria da API do Google Gemini é validada no servidor e armazenada cifrada em repouso (AES-256-GCM), nunca exposta novamente em texto puro no navegador.
           </p>
+
+          {hasSavedByokKey && maskedByokKey && (
+            <div
+              style={{
+                marginBottom: '12px',
+                padding: '8px 12px',
+                borderRadius: '8px',
+                backgroundColor: 'rgba(16, 185, 129, 0.1)',
+                border: '1px solid rgba(16, 185, 129, 0.35)',
+                color: isLight ? '#065F46' : '#A7F3D0',
+                fontSize: '12px',
+                fontWeight: 600,
+              }}
+            >
+              Chave cifrada ativa no servidor: <code style={{ fontFamily: 'monospace' }}>{maskedByokKey}</code> (para substituir, cole uma nova chave abaixo).
+            </div>
+          )}
 
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
             <input
-              type={showGeminiKey ? 'text' : 'password'}
+              type="password"
+              autoComplete="off"
               value={userGeminiKey}
               onChange={(e) => setUserGeminiKey(e.target.value)}
-              placeholder="Cole sua chave Google Gemini (ex: AIzaSy...)"
+              placeholder={hasSavedByokKey ? 'Cole uma nova chave para substituir (AIzaSy...)' : 'Cole sua chave Google Gemini (ex: AIzaSy...)'}
               style={{
                 flex: '1 1 220px',
                 minWidth: 0,
@@ -2091,35 +2276,38 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
             />
             <button
               type="button"
-              onClick={() => setShowGeminiKey((v) => !v)}
-              style={{
-                height: '38px',
-                padding: '0 12px',
-                borderRadius: '8px',
-                border: `1px solid ${borderColor}`,
-                backgroundColor: 'transparent',
-                color: textColor,
-                fontSize: '12px',
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
-              {showGeminiKey ? 'Ocultar' : 'Mostrar'}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
+              disabled={isSavingByok}
+              onClick={async () => {
                 const trimmed = userGeminiKey.trim();
-                if (!/^AIza[0-9A-Za-z_-]{20,80}$/.test(trimmed)) {
+                if (!/^AIza[0-9A-Za-z_-]{16,100}$/.test(trimmed)) {
                   showToast('Informe uma chave Google Gemini válida (começando com AIza...).');
                   return;
                 }
+                setIsSavingByok(true);
                 try {
-                  setByokGeminiKey(trimmed);
-                  setHasSavedByokKey(true);
-                  showToast('✓ Chave Gemini própria ativada para esta sessão (sessionStorage)!');
+                  const res = await fetchWithAuthRetry(`${getApiBaseUrl()}/api/ai/byok`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ apiKey: trimmed }),
+                  });
+                  const data = (await res.json().catch(() => ({}))) as {
+                    configured?: boolean;
+                    maskedKey?: string | null;
+                    message?: string;
+                  };
+                  if (!res.ok) {
+                    showToast(data.message || `Falha ao validar/salvar chave (HTTP ${res.status}).`, 5000);
+                    return;
+                  }
+                  clearByokGeminiKey();
+                  setUserGeminiKey('');
+                  setHasSavedByokKey(Boolean(data.configured));
+                  setMaskedByokKey(data.maskedKey || null);
+                  showToast('✓ Chave Gemini validada e salva com criptografia AES-256-GCM no servidor!');
                 } catch {
-                  showToast('Não foi possível salvar a chave localmente.');
+                  showToast('Não foi possível conectar ao servidor para salvar a chave.', 4500);
+                } finally {
+                  setIsSavingByok(false);
                 }
               }}
               style={{
@@ -2131,19 +2319,36 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                 color: '#FFFFFF',
                 fontSize: '12px',
                 fontWeight: 700,
-                cursor: 'pointer',
+                cursor: isSavingByok ? 'wait' : 'pointer',
+                opacity: isSavingByok ? 0.7 : 1,
               }}
             >
-              Salvar Chave
+              {isSavingByok ? 'Validando...' : 'Salvar Chave'}
             </button>
             {hasSavedByokKey && (
               <button
                 type="button"
-                onClick={() => {
-                  clearByokGeminiKey();
-                  setUserGeminiKey('');
-                  setHasSavedByokKey(false);
-                  showToast('Chave própria removida. Voltando para a franquia mensal do servidor.');
+                disabled={isSavingByok}
+                onClick={async () => {
+                  setIsSavingByok(true);
+                  try {
+                    const res = await fetchWithAuthRetry(`${getApiBaseUrl()}/api/ai/byok`, {
+                      method: 'DELETE',
+                    });
+                    if (!res.ok) {
+                      showToast('Não foi possível remover a chave no servidor agora.', 4000);
+                      return;
+                    }
+                    clearByokGeminiKey();
+                    setUserGeminiKey('');
+                    setHasSavedByokKey(false);
+                    setMaskedByokKey(null);
+                    showToast('Chave própria removida do servidor. Voltando para a franquia mensal.');
+                  } catch {
+                    showToast('Erro de rede ao remover a chave.', 4000);
+                  } finally {
+                    setIsSavingByok(false);
+                  }
                 }}
                 style={{
                   height: '38px',
@@ -2209,7 +2414,11 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
 
               <button
                 type="button"
-                onClick={() => setConfirmModalMode('PROFILE')}
+                onClick={() => {
+                  setConfirmTypedText('');
+                  setTerminateErrorMsg(null);
+                  setConfirmModalMode('PROFILE');
+                }}
                 style={{
                   height: '34px',
                   padding: '6px 14px',
@@ -2254,7 +2463,11 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
 
               <button
                 type="button"
-                onClick={() => setConfirmModalMode('FULL_ACCOUNT')}
+                onClick={() => {
+                  setConfirmTypedText('');
+                  setTerminateErrorMsg(null);
+                  setConfirmModalMode('FULL_ACCOUNT');
+                }}
                 style={{
                   height: '34px',
                   padding: '6px 14px',
@@ -2319,72 +2532,159 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
               </h2>
             </div>
 
-            <p style={{ margin: '0 0 24px 0', fontSize: '15px', color: mutedText, lineHeight: 1.6 }}>
+            <p style={{ margin: '0 0 16px 0', fontSize: '14px', color: mutedText, lineHeight: 1.6 }}>
               {confirmModalMode === 'PROFILE' ? (
                 isOtherActive ? (
                   <>
-                    O perfil <strong>{currentLabel}</strong> será desativado e seus dados locais serão apagados. Você continuará operando normalmente em <strong>{otherLabel}</strong>, que permanece ativo e intacto.
+                    O perfil <strong>{currentLabel}</strong> será desativado e seus dados (incluindo histórico de chat e registros sensíveis deste ambiente) serão apagados. Você continuará operando normalmente em <strong>{otherLabel}</strong>.
                   </>
                 ) : (
                   <>
-                    O perfil <strong>{currentLabel}</strong> será desativado e seus dados locais serão apagados. Como não há outro perfil ativo no momento, você voltará para a tela inicial de seleção de ambiente.
+                    O perfil <strong>{currentLabel}</strong> será desativado e seus dados serão apagados. Como não há outro perfil ativo no momento, você voltará para a tela inicial de seleção de ambiente.
                   </>
                 )
               ) : (
                 <>
-                  Todos os seus dados locais de <strong>Meu Trabalho</strong> e <strong>Minha Empresa</strong> serão permanentemente apagados e sua sessão será encerrada. Esta ação não pode ser desfeita.
+                  Todos os seus dados de <strong>Meu Trabalho</strong> e <strong>Minha Empresa</strong> (clientes, conversas, equipe, arquivos e credenciais) serão permanentemente apagados no servidor e sua sessão será encerrada. Esta ação não pode ser desfeita.
                 </>
               )}
             </p>
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                onClick={() => setConfirmModalMode('NONE')}
-                style={{
-                  height: '34px',
-                  padding: '6px 14px',
-                  backgroundColor: 'transparent',
-                  border: `1px solid ${borderColor}`,
-                  color: textColor,
-                  borderRadius: '7px',
-                  fontSize: '12px',
-                  fontWeight: 500,
-                  cursor: 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                }}
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const mode = confirmModalMode;
-                  setConfirmModalMode('NONE');
-                  if (mode === 'PROFILE') {
-                    onDeactivateCurrentProfile?.();
-                  } else {
-                    onTerminateFullAccount?.();
-                  }
-                }}
-                style={{
-                  height: '34px',
-                  padding: '6px 14px',
-                  backgroundColor: '#E11D48',
-                  border: 'none',
-                  color: '#FFFFFF',
-                  borderRadius: '7px',
-                  fontSize: '12px',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                }}
-              >
-                {confirmModalMode === 'PROFILE' ? `Sim, Encerrar ${currentLabel}` : 'Sim, Encerrar Conta'}
-              </button>
-            </div>
+            {(() => {
+              const expectedPhrase = confirmModalMode === 'PROFILE' ? currentLabel : 'ENCERRAR';
+              const isPhraseValid =
+                confirmTypedText.trim().toLowerCase() === expectedPhrase.toLowerCase();
+              return (
+                <>
+                  <div style={{ marginBottom: '16px' }}>
+                    <label
+                      style={{
+                        display: 'block',
+                        fontSize: '12px',
+                        fontWeight: 600,
+                        color: textColor,
+                        marginBottom: '6px',
+                      }}
+                    >
+                      Para confirmar, digite <strong style={{ color: '#E11D48' }}>{expectedPhrase}</strong> abaixo:
+                    </label>
+                    <input
+                      type="text"
+                      value={confirmTypedText}
+                      disabled={isTerminatingAction}
+                      onChange={(e) => setConfirmTypedText(e.target.value)}
+                      placeholder={expectedPhrase}
+                      autoComplete="off"
+                      style={{
+                        width: '100%',
+                        padding: '10px 12px',
+                        borderRadius: '8px',
+                        border: `1px solid ${isPhraseValid ? '#10B981' : borderColor}`,
+                        backgroundColor: inputBg,
+                        color: textColor,
+                        fontSize: '14px',
+                        outline: 'none',
+                        boxSizing: 'border-box',
+                      }}
+                    />
+                  </div>
+
+                  {terminateErrorMsg && (
+                    <div
+                      style={{
+                        marginBottom: '16px',
+                        padding: '10px 12px',
+                        borderRadius: '8px',
+                        backgroundColor: 'rgba(225, 29, 72, 0.14)',
+                        border: '1px solid #E11D48',
+                        color: isLight ? '#9F1239' : '#FDA4AF',
+                        fontSize: '13px',
+                        lineHeight: 1.45,
+                      }}
+                    >
+                      {terminateErrorMsg}
+                    </div>
+                  )}
+
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      disabled={isTerminatingAction}
+                      onClick={() => {
+                        setConfirmModalMode('NONE');
+                        setConfirmTypedText('');
+                        setTerminateErrorMsg(null);
+                      }}
+                      style={{
+                        height: '34px',
+                        padding: '6px 14px',
+                        backgroundColor: 'transparent',
+                        border: `1px solid ${borderColor}`,
+                        color: textColor,
+                        borderRadius: '7px',
+                        fontSize: '12px',
+                        fontWeight: 500,
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                      }}
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!isPhraseValid || isTerminatingAction}
+                      onClick={async () => {
+                        if (!isPhraseValid || isTerminatingAction) return;
+                        const mode = confirmModalMode;
+                        setIsTerminatingAction(true);
+                        setTerminateErrorMsg(null);
+                        try {
+                          if (mode === 'PROFILE') {
+                            await onDeactivateCurrentProfile?.();
+                            setConfirmModalMode('NONE');
+                            setConfirmTypedText('');
+                          } else {
+                            const res = await onTerminateFullAccount?.();
+                            if (res && !res.ok) {
+                              setTerminateErrorMsg(
+                                res.message ||
+                                  'Não foi possível concluir a exclusão no servidor. Faça login novamente e tente de novo.'
+                              );
+                              return;
+                            }
+                            setConfirmModalMode('NONE');
+                            setConfirmTypedText('');
+                          }
+                        } finally {
+                          setIsTerminatingAction(false);
+                        }
+                      }}
+                      style={{
+                        height: '34px',
+                        padding: '6px 14px',
+                        backgroundColor: '#E11D48',
+                        border: 'none',
+                        color: '#FFFFFF',
+                        borderRadius: '7px',
+                        fontSize: '12px',
+                        fontWeight: 600,
+                        cursor: !isPhraseValid || isTerminatingAction ? 'not-allowed' : 'pointer',
+                        opacity: !isPhraseValid || isTerminatingAction ? 0.5 : 1,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                      }}
+                    >
+                      {isTerminatingAction
+                        ? 'Processando...'
+                        : confirmModalMode === 'PROFILE'
+                        ? `Sim, Encerrar ${currentLabel}`
+                        : 'Sim, Encerrar Conta'}
+                    </button>
+                  </div>
+                </>
+              );
+            })()}
           </div>
         </div>
       )}

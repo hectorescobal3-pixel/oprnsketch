@@ -16,9 +16,11 @@ const PublicLegalPage = React.lazy(() => import('./components/LegalModal').then(
 const LandingPage = React.lazy(() => import('./components/LandingPage').then((m) => ({ default: m.LandingPage })));
 const UpgradeCheckoutModal = React.lazy(() => import('./components/UpgradeCheckoutModal').then((m) => ({ default: m.UpgradeCheckoutModal })));
 import {
+  AccountTerminationResult,
   SubscriptionPlan,
   clearCachedOwnerState,
   clearCachedPlanForUid,
+  closeWorkspaceOnServer,
   getApiBaseUrl,
   getCachedOwnerUnlockState,
   getCachedPlanForUid,
@@ -27,6 +29,7 @@ import {
   terminateCurrentUserAccount,
   validatePaidActivation,
 } from './services/user-plan-service';
+import { clearByokGeminiKey } from './services/byok-key-store';
 import {
   fetchWithAuthRetry,
   getFirebaseAuthClient,
@@ -796,7 +799,7 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleDeactivateCurrentProfile = () => {
+  const handleDeactivateCurrentProfile = async () => {
     const resolvedUid = currentUser?.uid || getFirebaseAuthClient()?.currentUser?.uid;
     const currentType = context.type;
     const otherType = currentType === 'CORPORATE' ? 'PERSONAL' : 'CORPORATE';
@@ -804,9 +807,11 @@ export const App: React.FC = () => {
     const otherLabel = otherType === 'CORPORATE' ? 'Minha Empresa' : 'Meu Trabalho';
     const masterActive = isOwner;
 
+    // Limpa sensitive_clients, chatState, chatThreads e códigos de equipe do escopo no servidor
+    await closeWorkspaceOnServer(currentType === 'CORPORATE' ? 'corporate' : 'personal');
     // Limpa os dados locais e onboarding do ambiente atual e remove da nuvem
     AppStorage.clearEnvironmentData(currentType);
-    void CloudSyncService.deleteWorkspaceFromCloud(resolvedUid, currentType);
+    await CloudSyncService.deleteWorkspaceFromCloud(resolvedUid, currentType);
 
     const isOtherClosed = CloudSyncService.isWorkspaceClosed(resolvedUid, otherType);
 
@@ -829,10 +834,15 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleTerminateFullAccount = () => {
+  const handleTerminateFullAccount = async (): Promise<AccountTerminationResult> => {
     const uidToTerminate = currentUser?.uid || getFirebaseAuthClient()?.currentUser?.uid || null;
+    const result = await terminateCurrentUserAccount(uidToTerminate, 'ENCERRAR');
+    if (!result.ok) {
+      showToast(result.message || 'Não foi possível encerrar a conta no servidor.');
+      return result;
+    }
     CloudSyncService.stopRealtimeSync();
-    void terminateCurrentUserAccount(uidToTerminate);
+    clearByokGeminiKey();
     AppStorage.clearAllUserData();
     clearCachedOwnerState();
     clearCachedPlanForUid(uidToTerminate);
@@ -844,6 +854,7 @@ export const App: React.FC = () => {
     setActiveModule('inicio');
     setChatResetKey((k) => k + 1);
     navigatePublic('/');
+    return result;
   };
 
   const activeObjectUrlRef = React.useRef<string | null>(null);

@@ -614,11 +614,11 @@ export class AppStorage {
       return parsed;
     } catch {
       return {
-        fullName: env === 'empresa' ? 'Minha Empresa' : 'Hector Julian',
-        username: env === 'empresa' ? '@minhaempresa' : '@hectorjulian',
+        fullName: env === 'empresa' ? 'Minha Empresa' : '',
+        username: env === 'empresa' ? '@minhaempresa' : '@usuario',
         profession: '',
         segment: '',
-        email: 'usuario@opensketch.app',
+        email: '',
         onboardingCompleted: false,
       };
     }

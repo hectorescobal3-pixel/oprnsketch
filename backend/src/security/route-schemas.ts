@@ -393,3 +393,31 @@ export const bindCpfBodySchema = {
     cpf: { type: 'string', minLength: 11, maxLength: 25 },
   },
 } as const;
+
+export const closeWorkspaceBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['scope'],
+  properties: {
+    scope: { type: 'string', enum: ['personal', 'corporate'] },
+  },
+} as const;
+
+export const claimHandleBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['companyUsername'],
+  properties: {
+    companyUsername: { type: 'string', minLength: 2, maxLength: 60 },
+    companyName: { type: 'string', maxLength: 120 },
+  },
+} as const;
+
+export const byokSaveBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['apiKey'],
+  properties: {
+    apiKey: { type: 'string', minLength: 20, maxLength: 120, pattern: '^AIza[0-9A-Za-z_-]{16,100}$' },
+  },
+} as const;

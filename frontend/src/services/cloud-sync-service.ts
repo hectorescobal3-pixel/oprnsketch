@@ -93,26 +93,46 @@ function buildSafeCloudPayload(uid: string, env: ActiveWorkspace): WorkspaceClou
     base.anuncios = base.anuncios.map(({ imageUrl: _img, videoUrl: _vid, ...rest }) => rest);
   }
 
-  if (serializedSize() > MAX_FIRESTORE_PAYLOAD_BYTES && base.perfil) {
+  // Evita duplicação de base64 no Firestore (mantém apenas coverImage e profilePhoto)
+  if (base.perfil) {
+    const singleCover = base.perfil.coverImage || base.perfil.coverUrl || null;
+    const singleAvatar = base.perfil.profilePhoto || base.perfil.avatarUrl || null;
     base.perfil = {
       ...base.perfil,
-      coverImage:
-        typeof base.perfil.coverImage === 'string' && base.perfil.coverImage.length > 150_000
-          ? null
-          : base.perfil.coverImage,
-      coverUrl:
-        typeof base.perfil.coverUrl === 'string' && base.perfil.coverUrl.length > 150_000
-          ? null
-          : base.perfil.coverUrl,
-      profilePhoto:
-        typeof base.perfil.profilePhoto === 'string' && base.perfil.profilePhoto.length > 150_000
-          ? null
-          : base.perfil.profilePhoto,
-      avatarUrl:
-        typeof base.perfil.avatarUrl === 'string' && base.perfil.avatarUrl.length > 150_000
-          ? null
-          : base.perfil.avatarUrl,
+      coverImage: singleCover,
+      coverUrl: null,
+      profilePhoto: singleAvatar,
+      avatarUrl: null,
     };
+  }
+
+  if (serializedSize() > MAX_FIRESTORE_PAYLOAD_BYTES && base.perfil) {
+    let strippedProfileImage = false;
+    const nextCover =
+      typeof base.perfil.coverImage === 'string' && base.perfil.coverImage.length > 150_000
+        ? ((strippedProfileImage = true), null)
+        : base.perfil.coverImage;
+    const nextAvatar =
+      typeof base.perfil.profilePhoto === 'string' && base.perfil.profilePhoto.length > 150_000
+        ? ((strippedProfileImage = true), null)
+        : base.perfil.profilePhoto;
+    base.perfil = {
+      ...base.perfil,
+      coverImage: nextCover,
+      coverUrl: null,
+      profilePhoto: nextAvatar,
+      avatarUrl: null,
+    };
+    if (strippedProfileImage && typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('opensketch:cloud-sync-error', {
+          detail: {
+            message:
+              'A foto/capa ultrapassou o limite de sincronização na nuvem (150 KB após compressão) e foi mantida apenas localmente. Escolha uma imagem menor para sincronizar entre dispositivos.',
+          },
+        })
+      );
+    }
   }
 
   // Strip undefined recursively so Firestore setDoc never rejects optional fields
