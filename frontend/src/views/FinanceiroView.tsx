@@ -3,8 +3,38 @@ import { WorkspaceContext } from '../components/HeaderNavigation';
 import { AiConversationalService } from '../services/ai-conversational-service';
 import { AppStorage, TAX_REGIME_OPTIONS } from '../services/app-storage';
 import { fetchWithAuthRetry } from '../services/firebase-client';
-import { getApiBaseUrl } from '../services/user-plan-service';
+import { getActiveRuntimePlan, getApiBaseUrl, isActiveOwner } from '../services/user-plan-service';
 import { formatBRL } from '../utils/formatters';
+
+function parseLocalizedNumber(raw?: string | number | null): number {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0;
+  const str = String(raw ?? '').trim();
+  if (!str) return 0;
+  const normalized =
+    str.includes(',') && str.includes('.')
+      ? str.replace(/\./g, '').replace(',', '.')
+      : str.includes(',')
+      ? str.replace(',', '.')
+      : str;
+  const parsed = Number(normalized);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function formatPctBR(value: number, decimals = 1): string {
+  const safe = Number.isFinite(value) ? value : 0;
+  return `${safe.toLocaleString('pt-BR', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  })}%`;
+}
+
+function safeCeilSales(goal: number, unitValue: number): number {
+  if (!Number.isFinite(goal) || goal <= 0 || !Number.isFinite(unitValue) || unitValue <= 0) {
+    return 0;
+  }
+  const raw = goal / unitValue;
+  return Math.max(1, Math.ceil(raw - 1e-9));
+}
 import {
   DOCUMENT_IMPORT_ACCEPT,
   prepareDocumentOrImageForUpload,
@@ -73,20 +103,34 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
   };
 
   const initialSim = AppStorage.getFinancialSim(context.type);
+  const initialTaxManual = initialSim.taxManuallyEdited === 'true';
 
   // === Estado: Minha Empresa (CORPORATE - 5 campos essenciais) ===
   const [currentPrice, setCurrentPrice] = useState<string>(() => initialSim.currentPrice || '119.99');
   const [unitCost, setUnitCost] = useState<string>(() => initialSim.unitCost || '0');
   const [commissionPercent, setCommissionPercent] = useState<string>(() => initialSim.commissionPercent || '20');
-  const [taxPercent, setTaxPercent] = useState<string>(() => initialSim.taxPercent || loadDefaultTaxFromProfile());
+  const [taxManuallyEdited, setTaxManuallyEdited] = useState<boolean>(() => initialTaxManual);
+  const [taxPercent, setTaxPercent] = useState<string>(() =>
+    initialTaxManual && initialSim.taxPercent !== undefined ? initialSim.taxPercent : loadDefaultTaxFromProfile()
+  );
   const [monthlyProfitGoal, setMonthlyProfitGoal] = useState<string>(() => initialSim.monthlyProfitGoal || '1000');
+  const [profileRefreshTick, setProfileRefreshTick] = useState(0);
+  void profileRefreshTick;
 
   const [simSnapshot, setSimSnapshot] = useState(() => ({
-    price: Math.max(0, Number(initialSim.currentPrice || '119.99') || 0),
-    cost: Math.max(0, Number(initialSim.unitCost || '0') || 0),
-    commissionPct: Math.max(0, Math.min(80, Number(initialSim.commissionPercent || '20') || 0)),
-    taxPct: Math.max(0, Math.min(80, Number(initialSim.taxPercent || loadDefaultTaxFromProfile()) || 0)),
-    profitGoal: Math.max(0, Number(initialSim.monthlyProfitGoal || '1000') || 0),
+    price: Math.max(0, parseLocalizedNumber(initialSim.currentPrice || '119.99')),
+    cost: Math.max(0, parseLocalizedNumber(initialSim.unitCost || '0')),
+    commissionPct: Math.max(0, Math.min(80, parseLocalizedNumber(initialSim.commissionPercent || '20'))),
+    taxPct: Math.max(
+      0,
+      Math.min(
+        80,
+        parseLocalizedNumber(
+          initialTaxManual && initialSim.taxPercent !== undefined ? initialSim.taxPercent : loadDefaultTaxFromProfile()
+        )
+      )
+    ),
+    profitGoal: Math.max(0, parseLocalizedNumber(initialSim.monthlyProfitGoal || '1000')),
   }));
 
   // === Estado: Meu Trabalho (PERSONAL) ===
@@ -98,7 +142,8 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
 
   useEffect(() => {
     const saved = AppStorage.getFinancialSim(context.type);
-    const nextTax = saved.taxPercent || loadDefaultTaxFromProfile();
+    const isManualTax = saved.taxManuallyEdited === 'true';
+    const nextTax = isManualTax && saved.taxPercent !== undefined ? saved.taxPercent : loadDefaultTaxFromProfile();
     const nextPrice = saved.currentPrice || '119.99';
     const nextCost = saved.unitCost || '0';
     const nextComm = saved.commissionPercent || '20';
@@ -107,14 +152,15 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
     setCurrentPrice(nextPrice);
     setUnitCost(nextCost);
     setCommissionPercent(nextComm);
+    setTaxManuallyEdited(isManualTax);
     setTaxPercent(nextTax);
     setMonthlyProfitGoal(nextGoal);
     setSimSnapshot({
-      price: Math.max(0, Number(nextPrice) || 0),
-      cost: Math.max(0, Number(nextCost) || 0),
-      commissionPct: Math.max(0, Math.min(80, Number(nextComm) || 0)),
-      taxPct: Math.max(0, Math.min(80, Number(nextTax) || 0)),
-      profitGoal: Math.max(0, Number(nextGoal) || 0),
+      price: Math.max(0, parseLocalizedNumber(nextPrice)),
+      cost: Math.max(0, parseLocalizedNumber(nextCost)),
+      commissionPct: Math.max(0, Math.min(80, parseLocalizedNumber(nextComm))),
+      taxPct: Math.max(0, Math.min(80, parseLocalizedNumber(nextTax))),
+      profitGoal: Math.max(0, parseLocalizedNumber(nextGoal)),
     });
 
     setSaleTablePrice(saved.saleTablePrice || '0');
@@ -124,6 +170,27 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
     setMonthlyCommissionGoal(saved.monthlyCommissionGoal || '0');
   }, [context.type]);
 
+  // Sincroniza alíquota padrão do perfil quando o Regime Tributário mudar em Configurações
+  useEffect(() => {
+    const handleProfileUpdated = () => {
+      setProfileRefreshTick((t) => t + 1);
+      if (!taxManuallyEdited) {
+        const nextDefaultTax = loadDefaultTaxFromProfile();
+        setTaxPercent(nextDefaultTax);
+        setSimSnapshot((prev) => ({
+          ...prev,
+          taxPct: Math.max(0, Math.min(80, parseLocalizedNumber(nextDefaultTax))),
+        }));
+      }
+    };
+    window.addEventListener('opensketch:profile-updated', handleProfileUpdated);
+    window.addEventListener('opensketch:cloud-synced', handleProfileUpdated);
+    return () => {
+      window.removeEventListener('opensketch:profile-updated', handleProfileUpdated);
+      window.removeEventListener('opensketch:cloud-synced', handleProfileUpdated);
+    };
+  }, [context.type, taxManuallyEdited]);
+
   useEffect(() => {
     const timer = setTimeout(() => {
       AppStorage.saveFinancialSim(context.type, {
@@ -131,6 +198,7 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
         unitCost,
         commissionPercent,
         taxPercent,
+        taxManuallyEdited: taxManuallyEdited ? 'true' : 'false',
         monthlyProfitGoal,
         saleTablePrice,
         personalCommissionPct,
@@ -146,6 +214,7 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
     unitCost,
     commissionPercent,
     taxPercent,
+    taxManuallyEdited,
     monthlyProfitGoal,
     saleTablePrice,
     personalCommissionPct,
@@ -164,10 +233,12 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
   // Consultoria IA (Mike • Finanças)
   const [aiQuestion, setAiQuestion] = useState<string>('');
   const [aiResponse, setAiResponse] = useState<string | null>(null);
+  const [aiNotice, setAiNotice] = useState<string | null>(null);
   const [aiAgentBadge, setAiAgentBadge] = useState<string>('Mike • Finanças');
   const [isLoadingAi, setIsLoadingAi] = useState<boolean>(false);
   const [isImportingDoc, setIsImportingDoc] = useState<boolean>(false);
   const [importFeedback, setImportFeedback] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+  const [pendingImportedValue, setPendingImportedValue] = useState<{ value: number; issuerName?: string } | null>(null);
   const financeFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const handleImportFinancialDoc = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -176,6 +247,7 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
     if (!file) return;
 
     setIsImportingDoc(true);
+    setPendingImportedValue(null);
     setImportFeedback({ type: 'info', text: 'Preparando e extraindo valores do documento com IA...' });
 
     try {
@@ -190,6 +262,7 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          'X-Workspace-Context': isPersonalEnv ? 'personal' : 'corporate',
         },
         body: JSON.stringify({
           fileName: file.name,
@@ -225,17 +298,19 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
       const resolvedValue = firstUnitPrice || totalAmount;
 
       if (resolvedValue > 0) {
-        const valStr = resolvedValue.toFixed(2);
         if (isPersonalEnv) {
-          setSaleTablePrice(valStr);
+          setSaleTablePrice(resolvedValue.toFixed(2));
+          setImportFeedback({
+            type: 'success',
+            text: `✓ Valor ${formatBRL(resolvedValue)} importado${ext.issuer_name ? ` (${ext.issuer_name})` : ''} para o Valor da Venda!`,
+          });
         } else {
-          setCurrentPrice(valStr);
-          setSimSnapshot((prev) => ({ ...prev, price: resolvedValue }));
+          setPendingImportedValue({ value: resolvedValue, issuerName: ext.issuer_name });
+          setImportFeedback({
+            type: 'info',
+            text: `Valor ${formatBRL(resolvedValue)} identificado${ext.issuer_name ? ` (${ext.issuer_name})` : ''}. Escolha onde aplicar na calculadora:`,
+          });
         }
-        setImportFeedback({
-          type: 'success',
-          text: `✓ Valor ${formatBRL(resolvedValue)} importado${ext.issuer_name ? ` (${ext.issuer_name})` : ''} para a calculadora!`,
-        });
       } else {
         setImportFeedback({
           type: 'info',
@@ -252,17 +327,61 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
     }
   };
 
+  const applyImportedValue = (target: 'price' | 'cost') => {
+    if (!pendingImportedValue) return;
+    const val = pendingImportedValue.value;
+    const valStr = val.toFixed(2);
+    if (target === 'price') {
+      setCurrentPrice(valStr);
+      setSimSnapshot((prev) => ({ ...prev, price: val }));
+      setImportFeedback({
+        type: 'success',
+        text: `✓ ${formatBRL(val)} aplicado como Preço de Venda.`,
+      });
+    } else {
+      setUnitCost(valStr);
+      setSimSnapshot((prev) => ({ ...prev, cost: val }));
+      setImportFeedback({
+        type: 'success',
+        text: `✓ ${formatBRL(val)} aplicado como Custo do Produto / Serviço.`,
+      });
+    }
+    setPendingImportedValue(null);
+  };
+
   const activeProfile = AppStorage.getProfile(context.type);
   const activeRegimeLabel =
     TAX_REGIME_OPTIONS.find((r) => r.id === activeProfile.taxRegime)?.label || 'Não definido (0%)';
 
+  const runtimePlan = getActiveRuntimePlan();
+  const planBadgeLabel = isPersonalEnv
+    ? 'Ambiente: Meu Trabalho'
+    : isActiveOwner() || runtimePlan === 'pro_lifetime'
+    ? 'Plano Completo Vitalício Ativo'
+    : runtimePlan === 'essential_monthly'
+    ? 'Plano Essencial Ativo'
+    : null;
+
   // Cálculos ao vivo dos inputs + snapshot confirmado em "Calcular e Simular"
-  const price = Math.max(0, Number(currentPrice) || 0);
-  const cost = Math.max(0, Number(unitCost) || 0);
-  const commPct = Math.max(0, Math.min(80, Number(commissionPercent) || 0));
-  const taxPct = Math.max(0, Math.min(80, Number(taxPercent) || 0));
-  const profitGoal = Math.max(0, Number(monthlyProfitGoal) || 0);
+  const price = Math.max(0, parseLocalizedNumber(currentPrice));
+  const cost = Math.max(0, parseLocalizedNumber(unitCost));
+  const commPct = Math.max(0, Math.min(80, parseLocalizedNumber(commissionPercent)));
+  const taxPct = Math.max(0, Math.min(80, parseLocalizedNumber(taxPercent)));
+  const profitGoal = Math.max(0, parseLocalizedNumber(monthlyProfitGoal));
   const liveCommissionPerSale = price * (commPct / 100);
+  const liveTaxPerSale = price * (taxPct / 100);
+  const liveNetProfitPerSale = price - cost - liveCommissionPerSale - liveTaxPerSale;
+  const liveNetMarginPct = price > 0 ? (liveNetProfitPerSale / price) * 100 : 0;
+  const liveRequiredSales = safeCeilSales(profitGoal, liveNetProfitPerSale);
+  const liveRequiredRevenue = liveRequiredSales * price;
+  const isLivePercentSumOverLimit = commPct + taxPct >= 100;
+
+  const hasPendingSimulationChanges =
+    Math.abs(price - simSnapshot.price) > 0.001 ||
+    Math.abs(cost - simSnapshot.cost) > 0.001 ||
+    Math.abs(commPct - simSnapshot.commissionPct) > 0.001 ||
+    Math.abs(taxPct - simSnapshot.taxPct) > 0.001 ||
+    Math.abs(profitGoal - simSnapshot.profitGoal) > 0.001;
 
   const handleSimulateCorporate = () => {
     setSimSnapshot({
@@ -278,16 +397,16 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
   const simTaxReais = simSnapshot.price * (simSnapshot.taxPct / 100);
   const simNetProfitPerSale = simSnapshot.price - simSnapshot.cost - simCommissionReais - simTaxReais;
   const simNetMarginPct = simSnapshot.price > 0 ? (simNetProfitPerSale / simSnapshot.price) * 100 : 0;
-  const simRequiredSales =
-    simNetProfitPerSale > 0 ? Math.ceil(simSnapshot.profitGoal / simNetProfitPerSale) : 0;
+  const simRequiredSales = safeCeilSales(simSnapshot.profitGoal, simNetProfitPerSale);
   const simRequiredRevenue = simRequiredSales * simSnapshot.price;
+  const isSimPercentSumOverLimit = simSnapshot.commissionPct + simSnapshot.taxPct >= 100;
 
   // Cálculos: Meu Trabalho (Comissão & Desconto Estratégico)
-  const tablePrice = Math.max(0, Number(saleTablePrice) || 0);
-  const sellerCommRate = Math.max(0, Math.min(100, Number(personalCommissionPct) || 0)) / 100;
-  const maxAuthDiscRate = Math.max(0, Math.min(100, Number(maxAuthorizedDiscountPct) || 0)) / 100;
-  const clientDiscReais = Math.max(0, Number(clientRequestedDiscount) || 0);
-  const commGoal = Math.max(0, Number(monthlyCommissionGoal) || 0);
+  const tablePrice = Math.max(0, parseLocalizedNumber(saleTablePrice));
+  const sellerCommRate = Math.max(0, Math.min(100, parseLocalizedNumber(personalCommissionPct))) / 100;
+  const maxAuthDiscRate = Math.max(0, Math.min(100, parseLocalizedNumber(maxAuthorizedDiscountPct))) / 100;
+  const clientDiscReais = Math.max(0, parseLocalizedNumber(clientRequestedDiscount));
+  const commGoal = Math.max(0, parseLocalizedNumber(monthlyCommissionGoal));
 
   const minAuthorizedClosingPrice = tablePrice * (1 - maxAuthDiscRate);
   const grossCommission = tablePrice * sellerCommRate;
@@ -297,8 +416,7 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
   const remainingMarginReais = Math.max(0, finalClosingPrice - minAuthorizedClosingPrice);
   const remainingMarginPct = tablePrice > 0 ? (remainingMarginReais / tablePrice) * 100 : 0;
   const isPersonalDiscountAuthorized = finalClosingPrice >= minAuthorizedClosingPrice && tablePrice > 0;
-  const salesNeededForCommissionGoal =
-    netCommissionAfterDiscount > 0 ? Math.ceil(commGoal / netCommissionAfterDiscount) : 0;
+  const salesNeededForCommissionGoal = safeCeilSales(commGoal, netCommissionAfterDiscount);
 
   const handleCalculateStrategicDiscount = () => {
     if (tablePrice <= 0) {
@@ -328,7 +446,7 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
     const msg =
       maxAuthDiscRate <= 0
         ? `Mantenha o preço cheio de ${formatBRL(tablePrice)} (0% de desconto autorizado) e use prazo ou bônus de atendimento para fechar preservando ${formatBRL(grossCommission)} de comissão.`
-        : `Ofereça um desconto estratégico de ${formatBRL(suggestedDiscReais)} (${suggestedDiscPct.toFixed(1)}%), fechando em ${formatBRL(suggestedFinalPrice)}. Assim você atende o cliente dentro da alçada, garante ${formatBRL(preservedComm)} de comissão líquida e preserva ${formatBRL(Math.max(0, savedComparedToFloor))} extras acima do piso mínimo.`;
+        : `Ofereça um desconto estratégico de ${formatBRL(suggestedDiscReais)} (${formatPctBR(suggestedDiscPct)}), fechando em ${formatBRL(suggestedFinalPrice)}. Assim você atende o cliente dentro da alçada, garante ${formatBRL(preservedComm)} de comissão líquida e preserva ${formatBRL(Math.max(0, savedComparedToFloor))} extras acima do piso mínimo.`;
 
     setStrategicSuggestion({
       suggestedDiscountReais: suggestedDiscReais,
@@ -409,11 +527,11 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
       const taxVal = p * (taxPct / 100);
       const netVal = p - cost - commVal - taxVal;
       const netPct = p > 0 ? (netVal / p) * 100 : 0;
-      const salesGoal = netVal > 0 && profitGoal > 0 ? Math.ceil(profitGoal / netVal) : 0;
+      const salesGoal = safeCeilSales(profitGoal, netVal);
       const isCalcFallback = uniqueMentioned.length > 0 && Math.abs(p - price) < 0.01 && !uniqueMentioned.includes(p);
 
       lines.push(
-        `- **${isCalcFallback ? 'Cenário da Calculadora' : `Plano/Valor ${targetPrices.length > 1 ? idx + 1 : 'Atual'}`} (${formatBRL(p)}):** Repasse para ${collaboratorName || 'o colaborador'} = **${effectiveCommPct}% (${formatBRL(commVal)})** | Imposto = **${formatBRL(taxVal)}** | Lucro líquido limpo = **${formatBRL(netVal)} (${netPct.toFixed(1)}%)**${salesGoal > 0 ? ` • **${salesGoal} venda(s)** para bater ${formatBRL(profitGoal)}` : ''}`
+        `- **${isCalcFallback ? 'Cenário da Calculadora' : `Plano/Valor ${targetPrices.length > 1 ? idx + 1 : 'Atual'}`} (${formatBRL(p)}):** Repasse para ${collaboratorName || 'o colaborador'} = **${formatPctBR(effectiveCommPct, 1)} (${formatBRL(commVal)})** | Imposto = **${formatBRL(taxVal)}** | Lucro líquido limpo = **${formatBRL(netVal)} (${formatPctBR(netPct)})**${salesGoal > 0 ? ` • **${salesGoal} venda(s)** para bater ${formatBRL(profitGoal)}` : ''}`
       );
     });
 
@@ -425,22 +543,35 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
 
   const handleAskMike = async (customPrompt?: string) => {
     setIsLoadingAi(true);
+    setAiNotice(null);
     setAiAgentBadge('Mike • Finanças');
     const cleanQuestion = (customPrompt ?? aiQuestion).trim();
+
+    // Sincroniza o snapshot com os inputs atuais para que o card e o Mike falem exatamente os mesmos números
+    if (!isPersonalEnv && hasPendingSimulationChanges) {
+      setSimSnapshot({
+        price,
+        cost,
+        commissionPct: commPct,
+        taxPct,
+        profitGoal,
+      });
+    }
 
     try {
       const snapshot = AiConversationalService.collectActiveWorkspaceSnapshot(context.type);
       const contextSummary = isPersonalEnv
-        ? `Ambiente Meu Trabalho: valor de tabela ${formatBRL(tablePrice)}, comissão ${personalCommissionPct}%, desconto máximo ${maxAuthorizedDiscountPct}%, desconto pedido ${formatBRL(clientDiscReais)}, meta ${formatBRL(commGoal)}.`
-        : `Ambiente Minha Empresa (Centro de Inteligência): Preço de Venda ${formatBRL(price)}, Custo ${formatBRL(cost)}, Comissão do Funcionário ${commPct}% (${formatBRL(liveCommissionPerSale)} por venda), Imposto ${taxPct}% (${activeRegimeLabel}), Meta de Lucro Líquido Mensal ${formatBRL(profitGoal)}, Lucro Líquido por Venda ${formatBRL(price - cost - liveCommissionPerSale - price * (taxPct / 100))}.`;
+        ? `Ambiente Meu Trabalho: valor de tabela ${formatBRL(tablePrice)}, comissão ${formatPctBR(sellerCommRate * 100)}, desconto máximo ${formatPctBR(maxAuthDiscRate * 100)}, desconto pedido ${formatBRL(clientDiscReais)}, fechamento ${formatBRL(finalClosingPrice)}, comissão líquida ${formatBRL(netCommissionAfterDiscount)}, meta ${formatBRL(commGoal)}, vendas necessárias ${salesNeededForCommissionGoal}.`
+        : `Ambiente Minha Empresa (valores pré-calculados exatos — use estes números sem alterar a aritmética): Preço de Venda ${formatBRL(price)}, Custo ${formatBRL(cost)}, Comissão ${formatPctBR(commPct)} (${formatBRL(liveCommissionPerSale)}/venda), Imposto ${formatPctBR(taxPct)} (${formatBRL(liveTaxPerSale)}/venda • ${activeRegimeLabel}), Lucro Líquido por Venda ${formatBRL(liveNetProfitPerSale)}, Margem Líquida Real ${formatPctBR(liveNetMarginPct)}, Meta Mensal ${formatBRL(profitGoal)}, Vendas Necessárias ${liveRequiredSales} venda(s), Faturamento Necessário ${formatBRL(liveRequiredRevenue)}.`;
 
       const promptToSend = cleanQuestion
-        ? `${cleanQuestion}\n\n[Dados atuais da calculadora: ${contextSummary}] Responda exclusivamente como Mike • Finanças de forma prática, calculando individualmente cada valor citado (mesmo sem R$), com comissão em % e R$, imposto, lucro líquido limpo e vendas para a meta.`
-        : `Analise os números atuais da calculadora e diga quanto dar de comissão (% e R$), quanto vai de imposto e quanto sobra limpo para a empresa:\n${contextSummary}`;
+        ? `${cleanQuestion}\n\n[Dados exatos da calculadora: ${contextSummary}] Responda exclusivamente como Mike • Finanças de forma prática, mantendo consistência exata com os valores pré-calculados acima.`
+        : `Analise os números pré-calculados da calculadora e recomende ajustes práticos de preço, comissão e margem:\n${contextSummary}`;
 
       const apiBase = getApiBaseUrl();
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 16000);
+      let fallbackNotice = 'IA temporariamente indisponível — análise rápida local exibida abaixo.';
 
       try {
         const res = await fetchWithAuthRetry(`${apiBase}/api/ai/chat`, {
@@ -459,20 +590,41 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
         clearTimeout(timeout);
 
         if (res.ok) {
-          const data = (await res.json()) as { text?: string; fallback?: boolean; agentUsed?: { badge?: string; name?: string; role?: string } | null; error?: string; message?: string };
+          const data = (await res.json()) as {
+            text?: string;
+            fallback?: boolean;
+            agentUsed?: { badge?: string; name?: string; role?: string } | null;
+            error?: string;
+            message?: string;
+          };
           if (data?.text && !data.fallback) {
+            setAiNotice(null);
             setAiResponse(String(data.text));
             if (data?.agentUsed?.badge) {
               setAiAgentBadge(String(data.agentUsed.badge));
             }
             return;
           }
+          if (data?.message) {
+            fallbackNotice = `${data.message} Exibindo análise rápida local abaixo.`;
+          }
+        } else if (res.status === 429) {
+          const errData = (await res.json().catch(() => ({}))) as { message?: string };
+          fallbackNotice = errData.message
+            ? `${errData.message} Exibindo análise rápida local abaixo.`
+            : 'Limite diário de consultas de IA atingido — exibindo análise rápida local abaixo.';
+        } else if (res.status === 503) {
+          fallbackNotice = 'Servidor de IA temporariamente ocupado (503) — análise rápida local exibida abaixo.';
         }
-      } catch {
+      } catch (err: unknown) {
         clearTimeout(timeout);
+        if (err instanceof Error && err.name === 'AbortError') {
+          fallbackNotice = 'A consulta à IA excedeu o tempo limite — análise rápida local exibida abaixo.';
+        }
       }
 
-      // Contingência dinâmica do próprio Mike • Finanças (nunca retorna template estático da Lana)
+      // Contingência dinâmica do próprio Mike • Finanças com aviso transparente ao usuário
+      setAiNotice(fallbackNotice);
       setAiResponse(buildDynamicMikeAnalysis(cleanQuestion));
     } finally {
       setIsLoadingAi(false);
@@ -552,28 +704,33 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
           >
             {isImportingDoc ? '⏳ Extraindo...' : '📄 Importar Nota/Planilha (IA)'}
           </button>
-          <span
-            style={{
-              padding: '6px 12px',
-              borderRadius: '999px',
-              backgroundColor: 'rgba(59, 91, 120, 0.25)',
-              border: '1px solid #4A7296',
-              fontSize: '12px',
-              fontWeight: 700,
-              color: '#F8FAFC',
-            }}
-          >
-            {isPersonalEnv ? 'Ambiente: Meu Trabalho' : 'Plano Completo Vitalício Ativo'}
-          </span>
+          {planBadgeLabel && (
+            <span
+              style={{
+                padding: '6px 12px',
+                borderRadius: '999px',
+                backgroundColor: 'rgba(59, 91, 120, 0.25)',
+                border: '1px solid #4A7296',
+                fontSize: '12px',
+                fontWeight: 700,
+                color: '#F8FAFC',
+              }}
+            >
+              {planBadgeLabel}
+            </span>
+          )}
         </div>
       </div>
 
       {importFeedback && (
         <div
           style={{
-            padding: '10px 14px',
+            padding: '12px 14px',
             borderRadius: '10px',
             fontSize: '13px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '10px',
             backgroundColor:
               importFeedback.type === 'success'
                 ? 'rgba(16, 185, 129, 0.14)'
@@ -589,7 +746,61 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
             color: '#F8FAFC',
           }}
         >
-          {importFeedback.text}
+          <span>{importFeedback.text}</span>
+          {pendingImportedValue && !isPersonalEnv && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+              <button
+                type="button"
+                onClick={() => applyImportedValue('price')}
+                style={{
+                  padding: '7px 14px',
+                  borderRadius: '7px',
+                  border: '1px solid #60A5FA',
+                  backgroundColor: '#2563EB',
+                  color: '#FFFFFF',
+                  fontSize: '12.5px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                Usar como Preço de Venda ({formatBRL(pendingImportedValue.value)})
+              </button>
+              <button
+                type="button"
+                onClick={() => applyImportedValue('cost')}
+                style={{
+                  padding: '7px 14px',
+                  borderRadius: '7px',
+                  border: '1px solid #34D399',
+                  backgroundColor: '#059669',
+                  color: '#FFFFFF',
+                  fontSize: '12.5px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                Usar como Custo ({formatBRL(pendingImportedValue.value)})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingImportedValue(null);
+                  setImportFeedback(null);
+                }}
+                style={{
+                  padding: '7px 12px',
+                  borderRadius: '7px',
+                  border: '1px solid #334155',
+                  backgroundColor: 'transparent',
+                  color: '#CBD5E1',
+                  fontSize: '12px',
+                  cursor: 'pointer',
+                }}
+              >
+                Cancelar
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -697,7 +908,7 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
                       marginTop: '4px',
                     }}
                   >
-                    {formatBRL(remainingMarginReais)} ({remainingMarginPct.toFixed(1)}%)
+                    {formatBRL(remainingMarginReais)} ({formatPctBR(remainingMarginPct)})
                   </div>
                 </div>
               </div>
@@ -837,13 +1048,44 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
                       step="0.01"
                       placeholder="Ex: 6"
                       value={taxPercent}
-                      onChange={(e) => setTaxPercent(e.target.value)}
+                      onChange={(e) => {
+                        setTaxManuallyEdited(true);
+                        setTaxPercent(e.target.value);
+                      }}
                       style={inputStyle}
                     />
                   </label>
-                  <span style={{ fontSize: '11px', color: '#64748B' }}>
-                    Padrão do Perfil: {activeRegimeLabel}
-                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: '11px', color: '#64748B' }}>
+                      Padrão do Perfil: {activeRegimeLabel}
+                    </span>
+                    {taxManuallyEdited && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const defaultTax = loadDefaultTaxFromProfile();
+                          setTaxManuallyEdited(false);
+                          setTaxPercent(defaultTax);
+                          setSimSnapshot((prev) => ({
+                            ...prev,
+                            taxPct: Math.max(0, Math.min(80, parseLocalizedNumber(defaultTax))),
+                          }));
+                        }}
+                        style={{
+                          background: 'none',
+                          border: 'none',
+                          padding: 0,
+                          color: '#93C5FD',
+                          fontSize: '11px',
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                          textDecoration: 'underline',
+                        }}
+                      >
+                        Usar padrão do perfil
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <label style={{ gridColumn: '1 / -1', fontSize: '12px', color: '#94A3B8', display: 'flex', flexDirection: 'column', gap: '5px' }}>
@@ -859,6 +1101,40 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
                   />
                 </label>
               </div>
+
+              {isLivePercentSumOverLimit && (
+                <div
+                  style={{
+                    marginTop: '12px',
+                    padding: '10px 12px',
+                    borderRadius: '8px',
+                    backgroundColor: 'rgba(239, 68, 68, 0.14)',
+                    border: '1px solid #EF4444',
+                    color: '#FECACA',
+                    fontSize: '12.5px',
+                    fontWeight: 600,
+                  }}
+                >
+                  ⚠️ Atenção: Comissão ({formatPctBR(commPct)}) + Imposto ({formatPctBR(taxPct)}) soma {formatPctBR(commPct + taxPct)}, atingindo ou ultrapassando 100% do valor da venda.
+                </div>
+              )}
+
+              {hasPendingSimulationChanges && (
+                <div
+                  style={{
+                    marginTop: '12px',
+                    padding: '8px 12px',
+                    borderRadius: '8px',
+                    backgroundColor: 'rgba(245, 158, 11, 0.12)',
+                    border: '1px solid rgba(245, 158, 11, 0.45)',
+                    color: '#FDE68A',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                  }}
+                >
+                  Alterações pendentes — clique em Calcular e Simular
+                </div>
+              )}
 
               <button
                 type="button"
@@ -892,7 +1168,7 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
                     {formatBRL(simNetProfitPerSale)}
                   </div>
                   <div style={{ fontSize: '12px', color: '#94A3B8', marginTop: '2px' }}>
-                    Margem líquida real: {simNetMarginPct.toFixed(1)}% • Imposto: {formatBRL(simTaxReais)} ({simSnapshot.taxPct}%)
+                    Margem líquida real: {formatPctBR(simNetMarginPct)} • Imposto: {formatBRL(simTaxReais)} ({formatPctBR(simSnapshot.taxPct)})
                   </div>
                 </div>
 
@@ -903,7 +1179,7 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
                       {formatBRL(simCommissionReais)}
                     </div>
                     <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '2px' }}>
-                      {simSnapshot.commissionPct}% sobre {formatBRL(simSnapshot.price)}
+                      {formatPctBR(simSnapshot.commissionPct)} sobre {formatBRL(simSnapshot.price)}
                     </div>
                   </div>
 
@@ -929,8 +1205,10 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
                   color: simNetProfitPerSale > 0 ? '#A7F3D0' : '#FECACA',
                 }}
               >
-                {simNetProfitPerSale > 0
-                  ? `✓ Operação saudável: após ${simSnapshot.taxPct}% de imposto e ${simSnapshot.commissionPct}% de comissão, sobram ${formatBRL(simNetProfitPerSale)} limpos por venda.`
+                {isSimPercentSumOverLimit
+                  ? `⚠️ Atenção: Comissão (${formatPctBR(simSnapshot.commissionPct)}) + Imposto (${formatPctBR(simSnapshot.taxPct)}) soma ${formatPctBR(simSnapshot.commissionPct + simSnapshot.taxPct)} (≥ 100% da venda). Reduza os percentuais.`
+                  : simNetProfitPerSale > 0
+                  ? `✓ Operação saudável: após ${formatPctBR(simSnapshot.taxPct)} de imposto e ${formatPctBR(simSnapshot.commissionPct)} de comissão, sobram ${formatBRL(simNetProfitPerSale)} limpos por venda.`
                   : `⚠️ Atenção: com os percentuais atuais, a operação não gera lucro líquido por venda. Revise preço, comissão ou custo.`}
               </div>
             </div>
@@ -1012,6 +1290,23 @@ export const FinanceiroView: React.FC<FinanceiroViewProps> = ({ context }) => {
               {isLoadingAi ? 'Analisando...' : 'Analisar com Mike • Finanças'}
             </button>
           </div>
+          {aiNotice && (
+            <div
+              role="alert"
+              style={{
+                marginBottom: '10px',
+                padding: '10px 12px',
+                borderRadius: '8px',
+                backgroundColor: 'rgba(245, 158, 11, 0.14)',
+                border: '1px solid rgba(245, 158, 11, 0.5)',
+                color: '#FDE68A',
+                fontSize: '12.5px',
+                fontWeight: 500,
+              }}
+            >
+              ⚠️ {aiNotice}
+            </div>
+          )}
           {aiResponse && (
             <div
               style={{

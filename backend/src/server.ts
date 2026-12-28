@@ -3760,27 +3760,7 @@ DIRETRIZ DE LIBERDADE DE CENÁRIO, ADEQUAÇÃO UNIVERSAL E PRECISÃO:
       });
     }
 
-    const isOwnerUser = isMasterOwnerSession(userSession);
-    let extractPlan: 'free' | 'essential_monthly' | 'pro_lifetime' = isOwnerUser ? 'pro_lifetime' : 'free';
-    if (!isOwnerUser && userSession?.userId) {
-      const planRec = await pagBankService.getOrInitUserPlan(userSession.userId, {
-        email: userSession.email,
-      });
-      extractPlan = planRec.planStatus === 'active' ? planRec.plan : 'free';
-    }
-    const extractQuota = await aiQuotaGuard.consumeDailyExtractQuota(
-      rateSubject,
-      extractPlan,
-      isOwnerUser
-    );
-    if (!extractQuota.allowed) {
-      return reply.status(429).send({
-        error: 'DAILY_EXTRACT_QUOTA_EXCEEDED',
-        message: `Você atingiu o limite diário de ${extractQuota.limit} importações de documentos do seu plano hoje. Sua cota renova automaticamente amanhã à meia-noite.`,
-        fallback: true,
-      });
-    }
-
+    // 1. Validação estrita de formato, tamanho (5 MB) e magic bytes ANTES de consumir cota diária
     const { fileName, mimeType, base64Data } =
       (req.body as { fileName?: string; mimeType?: string; base64Data?: string }) || {};
     const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -3833,6 +3813,29 @@ DIRETRIZ DE LIBERDADE DE CENÁRIO, ADEQUAÇÃO UNIVERSAL E PRECISÃO:
       return reply.status(400).send({
         error: 'MAGIC_BYTES_MISMATCH',
         message: 'O conteúdo do arquivo não corresponde ao tipo informado ou contém bytes inválidos.',
+      });
+    }
+
+    // 3. Cota diária por plano (free=3, essential=10, vitalicio=15, owner=ilimitado) — somente após arquivo válido
+    const isOwnerUser = isMasterOwnerSession(userSession);
+    let extractPlan: 'free' | 'essential_monthly' | 'pro_lifetime' = isOwnerUser ? 'pro_lifetime' : 'free';
+    if (!isOwnerUser && userSession?.userId) {
+      const planRec = await pagBankService.getOrInitUserPlan(userSession.userId, {
+        email: userSession.email,
+      });
+      extractPlan = planRec.planStatus === 'active' ? planRec.plan : 'free';
+    }
+    const extractQuota = await aiQuotaGuard.consumeDailyExtractQuota(
+      rateSubject,
+      extractPlan,
+      isOwnerUser
+    );
+    if (!extractQuota.allowed) {
+      fileBuffer = null;
+      return reply.status(429).send({
+        error: 'DAILY_EXTRACT_QUOTA_EXCEEDED',
+        message: `Você atingiu o limite diário de ${extractQuota.limit} importações de documentos do seu plano hoje. Sua cota renova automaticamente amanhã à meia-noite.`,
+        fallback: true,
       });
     }
 
