@@ -802,6 +802,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
           resolvedSession = {
             userId: fbUser.uid,
             email: fbUser.email,
+            name: fbUser.name || undefined,
             emailVerified: fbUser.emailVerified,
             isOwner: fbUser.isOwner,
             ownerRole: fbUser.isOwner ? 'owner' : 'user',
@@ -832,6 +833,7 @@ export function buildServer(options: ServerOptions = {}): FastifyInstance {
           resolvedSession = {
             userId: verified.googleSub,
             email: verified.email,
+            name: verified.name || undefined,
             emailVerified: verified.emailVerified === true,
             googleSub: verified.googleSub,
             sessionId: `bearer_${verified.googleSub}`,
@@ -1969,6 +1971,7 @@ Retorne APENAS um JSON válido com este formato:
       threadId?: string;
       history?: Array<{ sender: 'user' | 'assistant'; text: string }>;
       workspaceSnapshot?: {
+        environmentName?: string;
         profile?: {
           fullName?: string;
           profession?: string;
@@ -2105,7 +2108,38 @@ Retorne APENAS um JSON válido com este formato:
         segment: workspaceSnapshot?.profile?.segment,
       });
       const { profileProfession, profileArea, primarySpecialty } = chatProfCtx;
-      const userName = workspaceSnapshot?.profile?.fullName || 'Usuário';
+      const authUser = (req as AuthenticatedFastifyRequest).userSession!;
+      const chatScope: ChatScope =
+        String(req.headers['x-workspace-context'] || '').toLowerCase() === 'corporate' ? 'corporate' : 'personal';
+
+      // Extrai o primeiro nome real do usuário autenticado + nome da empresa/workspace separadamente
+      const extractFirstName = (raw?: string | null): string => {
+        const clean = String(raw || '')
+          .replace(/[\u0000-\u001F\u007F]/g, ' ')
+          .trim();
+        if (!clean || /^usu[aá]rio$/i.test(clean)) return '';
+        const token = clean.split(/\s+/)[0].replace(/[^a-zA-ZÀ-ÿ'-]/g, '');
+        if (!token || token.length < 2) return '';
+        return token.charAt(0).toUpperCase() + token.slice(1);
+      };
+      const emailPrefixName = authUser.email
+        ? extractFirstName(authUser.email.split('@')[0].replace(/[._-]+/g, ' ').replace(/\d+/g, ' '))
+        : '';
+      const rawProfileFullName = String(workspaceSnapshot?.profile?.fullName || '').trim();
+      const userFirstName =
+        extractFirstName(authUser.name) ||
+        extractFirstName(rawProfileFullName) ||
+        emailPrefixName ||
+        'Usuário';
+      const workspaceDisplayName = String(
+        (chatScope === 'corporate' && rawProfileFullName && rawProfileFullName.toLowerCase() !== String(authUser.name || '').trim().toLowerCase()
+          ? rawProfileFullName
+          : workspaceSnapshot?.environmentName) ||
+          (chatScope === 'corporate' ? 'Minha Empresa' : 'Meu Trabalho')
+      )
+        .trim()
+        .slice(0, 80);
+
       const profileRegMode = workspaceSnapshot?.profile?.clientRegistrationMode === 'full' ? 'full' : 'rapid';
       const profileAiObjective = String(workspaceSnapshot?.profile?.aiProfile?.objective || '').slice(0, 400);
       const profileAiInstruction = String(workspaceSnapshot?.profile?.aiProfile?.instruction || '').slice(0, 600);
@@ -2120,17 +2154,16 @@ Retorne APENAS um JSON válido com este formato:
       );
       const effectiveProfSignature = hasProfileProfInSnapshot ? chatProfCtx.professionSignature : undefined;
 
-      const authUser = (req as AuthenticatedFastifyRequest).userSession!;
-      const chatScope: ChatScope =
-        String(req.headers['x-workspace-context'] || '').toLowerCase() === 'corporate' ? 'corporate' : 'personal';
-      const [persistedMemory, alyaIntroCompleted] = await Promise.all([
+      const [persistedMemory, alyaIntroCompleted, hasPreviousThreads] = await Promise.all([
         chatMemoryService.getRecentMessages(authUser.userId, chatScope, {
           threadId: typeof threadId === 'string' ? threadId : undefined,
           limit: 12,
           professionSignature: effectiveProfSignature,
         }),
         chatMemoryService.getAlyaIntroCompleted(authUser.userId),
+        chatMemoryService.hasPreviousThreads(authUser.userId),
       ]);
+      const isReturningUser = alyaIntroCompleted || hasPreviousThreads;
       const activeThreadId = persistedMemory.threadId;
 
       const rawHistorySource: Array<{ sender: 'user' | 'assistant'; text: string }> =
@@ -2177,11 +2210,11 @@ Retorne APENAS um JSON válido com este formato:
 
       const { mode: chatMode, hasExplicitObjection } = detectChatMode(prompt);
 
-      // ETAPA 2 (alyaIntroCompleted):
-      // Apenas no PRIMEIRO acesso real (!alyaIntroCompleted) a Alya se apresenta brevemente e conduz consultivamente.
-      // Para usuário recorrente (alyaIntroCompleted === true), vai direto ao especialista/resposta sem se reapresentar.
+      // ETAPA 2 (alyaIntroCompleted || hasPreviousThreads):
+      // Apenas no PRIMEIRO uso real (!isReturningUser) a Alya se apresenta brevemente (máx. 2 frases) e conduz consultivamente.
+      // Para usuário recorrente (isReturningUser === true), vai direto ao especialista/resposta sem se reapresentar.
       const isFirstTurnConsultativeAlya =
-        !alyaIntroCompleted &&
+        !isReturningUser &&
         isFirstTurn &&
         !agentId &&
         !hasExplicitSpecialistMention &&
@@ -2275,24 +2308,25 @@ MODO ATIVO: MARKETING, POSICIONAMENTO E AQUISIÇÃO ORGÂNICA (CLOWE • MARKETI
 2. Entregue sempre estratégias práticas de posicionamento, autoridade de marca e aquisição orgânica adaptadas à especialidade real do usuário ("${primarySpecialty}" / "${profileProfession}"), com ações concretas e aplicáveis.`
         : isFirstTurnConsultativeAlya
         ? `
-MODO ATIVO: ALYA — PRIMEIRO ACESSO (APRESENTAÇÃO ÚNICA + CONSULTORIA):
-1. Apresente-se brevemente em 1 frase curta como **Alya**, parceira de IA do opensketch (quem você é e como ajuda no trabalho diário).
-2. Reconheça explicitamente o caso concreto que o usuário trouxe na mensagem já conectado à especialidade real ("${primarySpecialty}") e entregue uma primeira orientação prática útil.
-3. Feche com 2 a 3 perguntas objetivas e consultivas baseadas na própria mensagem do usuário (ex.: detalhes da oferta/serviço, perfil/orçamento do cliente e estágio da conversa) para aprofundar a estratégia sob medida na próxima resposta.
-4. PROIBIDO encerrar com saudações genéricas vazias como "Como posso te ajudar?" ou "Como posso te ajudar agora?".`
+MODO ATIVO: ALYA — PRIMEIRO USO REAL (APRESENTAÇÃO CURTA + CONSULTORIA):
+1. Chame o usuário pelo primeiro nome ("${userFirstName}") e apresente-se em NO MÁXIMO 2 frases curtas como **Alya**, parceira de IA do opensketch.
+2. Reconheça o caso concreto trazido na mensagem dentro de "${primarySpecialty}" e feche com uma pergunta direta e objetiva (ou até 2 perguntas curtas) baseada na própria mensagem para montar a melhor estratégia na sequência.
+3. PROIBIDO encerrar com saudações genéricas vazias como "Como posso te ajudar?" ou "Como posso te ajudar agora?".`
         : `
 MODO ATIVO: ALYA — IA MESTRA E PARCEIRA PRINCIPAL DO AMBIENTE:
-1. Você é **Alya**, a IA mestra e parceira principal do opensketch no ambiente ativo.
+1. Você é **Alya**, a IA mestra do opensketch no ambiente "${workspaceDisplayName}", atendendo ${userFirstName}.
 2. ${
-            alyaIntroCompleted && !isExplicitIdentityQuestion
-              ? 'USUÁRIO RECORRENTE (APRESENTAÇÃO JÁ CONCLUÍDA): Você JÁ se apresentou anteriormente a este usuário. É PROIBIDO se apresentar novamente ou usar frases como "Eu sou a Alya", "Aqui é a Alya" ou "sua parceira de IA". Vá direto ao ponto, de forma consultiva e prática.'
-              : 'Em perguntas gerais ou de identidade ("quem é você?", "qual a sua função?"), responda como Alya de forma natural, direta e breve, sem listar os especialistas (Lana, Clowe, Lois, Mike, Lex) a menos que o usuário pergunte pela equipe.'
+            isReturningUser && !isExplicitIdentityQuestion
+              ? `USUÁRIO RECORRENTE (JÁ POSSUI CONVERSAS ANTERIORES): É PROIBIDO repetir apresentação ("Olá! Eu sou a Alya, sua parceira principal...", "Eu sou a Alya", "sua parceira de IA"). Em saudações simples (ex.: "oi", "bom dia"), responda em 1 frase curta e natural chamando pelo primeiro nome (ex.: "Fala, ${userFirstName}! Em que posso te ajudar hoje em ${workspaceDisplayName}?" ou equivalente objetivo). Em perguntas reais, vá direto ao ponto.`
+              : !isReturningUser && isSimpleGreetingOrIdentity && !isExplicitIdentityQuestion
+              ? `PRIMEIRO USO REAL: Chame ${userFirstName} pelo primeiro nome, faça uma apresentação curta (NO MÁXIMO 2 frases) como Alya e feche com uma pergunta direta sobre o objetivo dele hoje em "${primarySpecialty}".`
+              : 'Em perguntas explícitas de identidade ("quem é você?", "qual a sua função?"), responda como Alya de forma natural, direta e breve (máx. 2 frases), sem listar os especialistas (Lana, Clowe, Lois, Mike, Lex) a menos que o usuário pergunte pela equipe.'
           }
 3. Entregue orientação prática e acolhedora em Português Brasileiro dentro do cenário informado pelo usuário.`;
 
       const recurringNoReintroDirective =
-        alyaIntroCompleted && !isExplicitIdentityQuestion
-          ? `\n6. PROIBIÇÃO DE REAPRESENTAÇÃO (USUÁRIO RECORRENTE): O usuário já conhece a Alya (alyaIntroCompleted=true). NUNCA repita apresentação ("Eu sou a Alya", "sua parceira de IA", etc.), mesmo em nova conversa ou após recarregar a página. Vá direto à resposta útil e consultiva.`
+        isReturningUser && !isExplicitIdentityQuestion
+          ? `\n6. PROIBIÇÃO DE REAPRESENTAÇÃO (USUÁRIO RECORRENTE): ${userFirstName} já usou a Alya anteriormente (hasPreviousThreads/alyaIntroCompleted). NUNCA repita apresentação ("Olá! Eu sou a Alya, sua parceira principal...", "Eu sou a Alya", etc.), mesmo em nova conversa ou após recarregar a página. Chame pelo primeiro nome ("${userFirstName}") e vá direto ao ponto.`
           : '';
 
       const identityHeader = selectedAgent
@@ -2301,7 +2335,7 @@ MODO ATIVO: ALYA — IA MESTRA E PARCEIRA PRINCIPAL DO AMBIENTE:
           : `Você é **${selectedAgent.displayName}** (${selectedAgent.badge}), especialista do sistema opensketch (ESCORP IDS). Responda estritamente na voz de ${selectedAgent.displayName} (não se apresente como Alya nesta resposta).`
         : `Você é a **Alya**, IA mestra e parceira principal do sistema opensketch (ESCORP IDS). Quando uma tarefa exigir especialidade específica ou o usuário solicitar, você conta com o apoio dos especialistas: Lana • Vendas, Clowe • Marketing, Lois • Anúncios, Mike • Finanças e Lex • Estratégia (não os liste em respostas gerais a menos que o usuário pergunte pela equipe).`;
 
-      const profileContextLine = `Você atende ${userName}. ${chatProfCtx.contextSummaryLine}${profileBehaviorDirective}`;
+      const profileContextLine = `Você atende ${userFirstName} (empresa/workspace ativo: "${workspaceDisplayName}"). Sempre que se dirigir ao usuário, use o primeiro nome ("${userFirstName}"). ${chatProfCtx.contextSummaryLine}${profileBehaviorDirective}`;
 
       const systemContext = `
 ${identityHeader}

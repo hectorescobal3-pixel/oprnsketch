@@ -30,6 +30,7 @@ export function isMasterOwnerSession(
 export interface AuthenticatedUserSession {
   userId: string;
   email: string;
+  name?: string;
   emailVerified?: boolean;
   isOwner?: boolean;
   ownerRole?: 'owner' | 'user';

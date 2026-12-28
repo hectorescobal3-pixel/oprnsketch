@@ -287,6 +287,39 @@ export class ChatMemoryService {
     return { activeThreadId, threads: localThreads.slice(0, safeLimit) };
   }
 
+  public async hasPreviousThreads(uid: string): Promise<boolean> {
+    if (!uid) return false;
+    const prefix = `${uid}:`;
+    for (const [key, thr] of this.threadMetadataMemory.entries()) {
+      if (key.startsWith(prefix) && (thr.title || thr.lastMessagePreview)) {
+        return true;
+      }
+    }
+
+    const ctx = await this.getAccessContext();
+    if (!ctx) return false;
+
+    try {
+      const threadsListUrl = `${ctx.baseUrl}/users/${encodeURIComponent(uid)}/chatThreads?pageSize=5`;
+      const res = await fetchWithTimeout(
+        threadsListUrl,
+        { headers: { Authorization: `Bearer ${ctx.token}` } },
+        4000
+      );
+      if (!res.ok) return false;
+      const body = (await res.json()) as FirestoreListDocumentsResponse;
+      const docs = Array.isArray(body?.documents) ? body.documents : [];
+      return docs.some((doc) => {
+        const fields = doc?.fields;
+        if (!fields) return false;
+        return Boolean(fields.title?.stringValue || fields.lastMessagePreview?.stringValue);
+      });
+    } catch (err: unknown) {
+      logNonFatalError('ChatMemoryService.hasPreviousThreads.firestore', err);
+      return false;
+    }
+  }
+
   public async getAlyaIntroCompleted(uid: string): Promise<boolean> {
     if (!uid) return false;
     if (this.introCompletedMemory.has(uid)) {
