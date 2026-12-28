@@ -384,3 +384,72 @@ export async function composeAdArtVariants(
   const withTextDataUrl = artCanvas.toDataURL('image/jpeg', 0.92);
   return { withTextDataUrl, bgOnlyDataUrl };
 }
+
+export interface ReadyPromptInput {
+  title?: string;
+  caption?: string;
+  cta?: string;
+  format: AdArtFormat;
+  specialty?: string;
+}
+
+function summarizeBriefForPrompt(caption?: string): string {
+  if (!caption) return '';
+  const cleaned = caption
+    .replace(/#[\p{L}\p{N}_]+/gu, '')
+    .replace(/\r?\n+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned.slice(0, 220);
+}
+
+/**
+ * Gera um prompt pronto e otimizado para colar em IAs de imagem (Google Gemini, etc.).
+ */
+export function buildReadyImagePrompt(input: ReadyPromptInput): string {
+  const formatDesc =
+    input.format === '1:1'
+      ? 'formato quadrado 1:1 (Feed)'
+      : input.format === '16:9'
+      ? 'formato horizontal 16:9 (Widescreen/YouTube)'
+      : 'formato vertical 9:16 (Stories/Reels)';
+  const title = (input.title || 'Anúncio comercial').trim();
+  const summary = summarizeBriefForPrompt(input.caption);
+  const niche = (input.specialty || 'negócio local').trim();
+
+  return [
+    `Crie uma fotografia comercial realista em ${formatDesc} para divulgar "${title}" no segmento de ${niche}.`,
+    summary ? `Contexto visual da oferta: ${summary}.` : '',
+    `Estilo: fotografia publicitária moderna de alta nitidez, iluminação natural e de estúdio equilibrada, composição limpa e minimalista com área mais escura/livre na parte inferior para aplicar texto depois.`,
+    `Importante: NÃO coloque nenhum texto escrito, letras, números, logotipos ou marcas d'água na imagem.`,
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
+/**
+ * Gera um prompt pronto e otimizado para colar em IAs de vídeo curto (Reels/Stories/Shorts).
+ */
+export function buildReadyVideoPrompt(input: ReadyPromptInput): string {
+  const formatDesc =
+    input.format === '1:1'
+      ? 'formato quadrado 1:1, duração curta de 6 a 8 segundos'
+      : input.format === '16:9'
+      ? 'formato horizontal 16:9 cinematográfico, duração de 8 a 10 segundos'
+      : 'formato vertical 9:16 para Reels/Stories, duração curta de 6 a 8 segundos';
+  const title = (input.title || 'Anúncio comercial').trim();
+  const summary = summarizeBriefForPrompt(input.caption);
+  const cta = (input.cta || '').trim();
+  const niche = (input.specialty || 'negócio local').trim();
+
+  return [
+    `Crie um vídeo comercial curto em ${formatDesc} para promover "${title}" (${niche}).`,
+    summary ? `Cena principal inspirada em: ${summary}.` : '',
+    `Movimento de câmera: aproximação suave (push-in cinematográfico) com foco nítido no elemento principal, transições fluidas, iluminação comercial moderna e clima visual envolvente que transmita confiança.`,
+    cta ? `Clima de encerramento alinhado à chamada: "${cta}".` : '',
+    `Evite textos distorcidos na tela e marcas d'água.`,
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
