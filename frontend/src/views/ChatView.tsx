@@ -64,22 +64,123 @@ export const ChatView: React.FC<ChatViewProps> = ({ context }) => {
     typeof window !== 'undefined' ? window.innerWidth <= 960 : false
   );
   const [mobileShowList, setMobileShowList] = useState<boolean>(false);
+  const [hoveredThreadId, setHoveredThreadId] = useState<string | null>(null);
+  const [openMenuThreadId, setOpenMenuThreadId] = useState<string | null>(null);
+  const [renamingThread, setRenamingThread] = useState<ChatThreadSummary | null>(null);
+  const [renameInput, setRenameInput] = useState<string>('');
+  const [isSavingRename, setIsSavingRename] = useState<boolean>(false);
+  const [deletingThread, setDeletingThread] = useState<ChatThreadSummary | null>(null);
+  const [isDeletingThread, setIsDeletingThread] = useState<boolean>(false);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const docInputRef = useRef<HTMLInputElement | null>(null);
   const attachMenuRef = useRef<HTMLDivElement | null>(null);
+  const threadMenuContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const sortThreadsList = useCallback((list: ChatThreadSummary[]): ChatThreadSummary[] => {
+    return [...list].sort(
+      (a, b) =>
+        Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) ||
+        (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0)
+    );
+  }, []);
 
   useEffect(() => {
     const onOutsideClick = (ev: MouseEvent) => {
       if (attachMenuRef.current && !attachMenuRef.current.contains(ev.target as Node)) {
         setIsAttachMenuOpen(false);
       }
+      if (threadMenuContainerRef.current && !threadMenuContainerRef.current.contains(ev.target as Node)) {
+        setOpenMenuThreadId(null);
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setOpenMenuThreadId(null);
+        if (!isSavingRename) setRenamingThread(null);
+        if (!isDeletingThread) setDeletingThread(null);
+      }
     };
     document.addEventListener('mousedown', onOutsideClick);
-    return () => document.removeEventListener('mousedown', onOutsideClick);
-  }, []);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onOutsideClick);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isSavingRename, isDeletingThread]);
+
+  const handleTogglePinThread = async (thr: ChatThreadSummary) => {
+    setOpenMenuThreadId(null);
+    const nextPinned = !thr.pinned;
+    setThreads((prev) =>
+      sortThreadsList(prev.map((item) => (item.threadId === thr.threadId ? { ...item, pinned: nextPinned } : item)))
+    );
+    const updated = await AiConversationalService.updateChatThread(scope, thr.threadId, { pinned: nextPinned });
+    if (updated) {
+      setThreads((prev) =>
+        sortThreadsList(prev.map((item) => (item.threadId === updated.threadId ? updated : item)))
+      );
+    } else {
+      setThreads((prev) =>
+        sortThreadsList(prev.map((item) => (item.threadId === thr.threadId ? { ...item, pinned: thr.pinned } : item)))
+      );
+      setErrorMsg('Não foi possível atualizar a fixação da conversa.');
+    }
+  };
+
+  const handleOpenRenameModal = (thr: ChatThreadSummary) => {
+    setOpenMenuThreadId(null);
+    setRenamingThread(thr);
+    setRenameInput(thr.title || '');
+  };
+
+  const handleConfirmRename = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!renamingThread || isSavingRename) return;
+    const clean = renameInput.trim().slice(0, 80);
+    if (!clean) return;
+    setIsSavingRename(true);
+    try {
+      const updated = await AiConversationalService.updateChatThread(scope, renamingThread.threadId, {
+        title: clean,
+      });
+      if (updated) {
+        setThreads((prev) =>
+          sortThreadsList(prev.map((item) => (item.threadId === updated.threadId ? updated : item)))
+        );
+        setRenamingThread(null);
+      } else {
+        setErrorMsg('Não foi possível renomear esta conversa agora.');
+      }
+    } finally {
+      setIsSavingRename(false);
+    }
+  };
+
+  const handleConfirmDeleteThread = async () => {
+    if (!deletingThread || isDeletingThread) return;
+    const target = deletingThread;
+    setIsDeletingThread(true);
+    try {
+      const ok = await AiConversationalService.deleteChatThread(scope, target.threadId);
+      if (!ok) {
+        setErrorMsg('Não foi possível excluir esta conversa agora.');
+        return;
+      }
+      setThreads((prev) => prev.filter((item) => item.threadId !== target.threadId));
+      if (activeThreadId === target.threadId) {
+        setActiveThreadId(null);
+        setMessages([]);
+        setPendingAttachment(null);
+        setAttachError(null);
+      }
+      setDeletingThread(null);
+    } finally {
+      setIsDeletingThread(false);
+    }
+  };
 
   useEffect(() => {
     const onResize = () => setIsMobile(window.innerWidth <= 960);
@@ -414,61 +515,229 @@ export const ChatView: React.FC<ChatViewProps> = ({ context }) => {
           <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
             {threads.map((thr) => {
               const isSelected = thr.threadId === activeThreadId;
+              const isHovered = hoveredThreadId === thr.threadId;
+              const isMenuOpen = openMenuThreadId === thr.threadId;
+              const showDots = isMobile || isSelected || isHovered || isMenuOpen;
+
               return (
-                <button
+                <div
                   key={thr.threadId}
-                  type="button"
-                  onClick={() => void handleSelectThread(thr.threadId)}
+                  onMouseEnter={() => setHoveredThreadId(thr.threadId)}
+                  onMouseLeave={() => setHoveredThreadId((curr) => (curr === thr.threadId ? null : curr))}
+                  ref={isMenuOpen ? threadMenuContainerRef : undefined}
                   style={{
-                    width: '100%',
-                    textAlign: 'left',
-                    padding: '11px 12px',
+                    position: 'relative',
                     borderRadius: '10px',
-                    backgroundColor: isSelected ? 'rgba(44, 72, 99, 0.28)' : 'transparent',
+                    backgroundColor: isSelected
+                      ? 'rgba(44, 72, 99, 0.28)'
+                      : isHovered
+                      ? 'rgba(255, 255, 255, 0.04)'
+                      : 'transparent',
                     border: isSelected ? '1px solid #4A7296' : '1px solid transparent',
-                    cursor: 'pointer',
                     transition: 'background-color 0.15s ease',
                   }}
                 >
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: '8px',
-                      marginBottom: '4px',
-                    }}
-                  >
-                    <span
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '4px', paddingRight: '6px' }}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenMenuThreadId(null);
+                        void handleSelectThread(thr.threadId);
+                      }}
                       style={{
-                        fontSize: '13px',
-                        fontWeight: 600,
-                        color: isSelected ? '#F8FAFC' : '#E2E8F0',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
+                        flex: 1,
+                        minWidth: 0,
+                        textAlign: 'left',
+                        padding: '11px 8px 11px 12px',
+                        backgroundColor: 'transparent',
+                        border: 'none',
+                        cursor: 'pointer',
                       }}
                     >
-                      {thr.title || 'Conversa'}
-                    </span>
-                    <span style={{ fontSize: '11px', color: '#64748B', flexShrink: 0 }}>
-                      {formatThreadDate(thr.updatedAt)}
-                    </span>
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '6px',
+                          marginBottom: '4px',
+                        }}
+                      >
+                        <span
+                          style={{
+                            fontSize: '13px',
+                            fontWeight: 600,
+                            color: isSelected ? '#F8FAFC' : '#E2E8F0',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px',
+                            minWidth: 0,
+                          }}
+                        >
+                          {thr.pinned && (
+                            <span title="Conversa fixada" style={{ fontSize: '11px', flexShrink: 0 }}>
+                              📌
+                            </span>
+                          )}
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {thr.title || 'Conversa'}
+                          </span>
+                        </span>
+                        <span style={{ fontSize: '11px', color: '#64748B', flexShrink: 0 }}>
+                          {formatThreadDate(thr.updatedAt)}
+                        </span>
+                      </div>
+                      {thr.lastMessagePreview && (
+                        <div
+                          style={{
+                            fontSize: '12px',
+                            color: '#94A3B8',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {thr.lastMessagePreview}
+                        </div>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      aria-label={`Ações da conversa ${thr.title || 'Conversa'}`}
+                      title="Mais ações"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setOpenMenuThreadId((curr) => (curr === thr.threadId ? null : thr.threadId));
+                      }}
+                      style={{
+                        width: '28px',
+                        height: '28px',
+                        borderRadius: '6px',
+                        border: isMenuOpen ? '1px solid #4A7296' : '1px solid transparent',
+                        backgroundColor: isMenuOpen ? '#1E293B' : 'transparent',
+                        color: '#CBD5E1',
+                        fontSize: '16px',
+                        lineHeight: 1,
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0,
+                        opacity: showDots ? 1 : 0,
+                        pointerEvents: showDots ? 'auto' : 'none',
+                        transition: 'opacity 0.12s ease, background-color 0.12s ease',
+                      }}
+                    >
+                      ⋮
+                    </button>
                   </div>
-                  {thr.lastMessagePreview && (
+
+                  {isMenuOpen && (
                     <div
+                      role="menu"
+                      onClick={(e) => e.stopPropagation()}
                       style={{
-                        fontSize: '12px',
-                        color: '#94A3B8',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
+                        position: 'absolute',
+                        top: '38px',
+                        right: '8px',
+                        minWidth: '154px',
+                        backgroundColor: '#1C1E22',
+                        border: '1px solid #334155',
+                        borderRadius: '10px',
+                        padding: '5px',
+                        boxShadow: '0 10px 28px rgba(0,0,0,0.65)',
+                        zIndex: 80,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '2px',
                       }}
                     >
-                      {thr.lastMessagePreview}
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleOpenRenameModal(thr);
+                        }}
+                        style={{
+                          width: '100%',
+                          padding: '8px 10px',
+                          backgroundColor: 'transparent',
+                          border: 'none',
+                          borderRadius: '6px',
+                          color: '#E2E8F0',
+                          fontSize: '12.5px',
+                          fontWeight: 500,
+                          textAlign: 'left',
+                          cursor: 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '8px',
+                        }}
+                      >
+                        <span>✏️</span>
+                        <span>Renomear</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleTogglePinThread(thr);
+                        }}
+                        style={{
+                          width: '100%',
+                          padding: '8px 10px',
+                          backgroundColor: 'transparent',
+                          border: 'none',
+                          borderRadius: '6px',
+                          color: '#E2E8F0',
+                          fontSize: '12.5px',
+                          fontWeight: 500,
+                          textAlign: 'left',
+                          cursor: 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '8px',
+                        }}
+                      >
+                        <span>📌</span>
+                        <span>{thr.pinned ? 'Desafixar' : 'Fixar'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setOpenMenuThreadId(null);
+                          setDeletingThread(thr);
+                        }}
+                        style={{
+                          width: '100%',
+                          padding: '8px 10px',
+                          backgroundColor: 'transparent',
+                          border: 'none',
+                          borderRadius: '6px',
+                          color: '#FDA4AF',
+                          fontSize: '12.5px',
+                          fontWeight: 600,
+                          textAlign: 'left',
+                          cursor: 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '8px',
+                        }}
+                      >
+                        <span>🗑️</span>
+                        <span>Excluir</span>
+                      </button>
                     </div>
                   )}
-                </button>
+                </div>
               );
             })}
           </div>
@@ -999,6 +1268,183 @@ export const ChatView: React.FC<ChatViewProps> = ({ context }) => {
           {renderThreadsPanel()}
           {renderConversationPanel()}
         </>
+      )}
+
+      {/* Modal: Renomear conversa */}
+      {renamingThread && (
+        <div
+          onClick={() => {
+            if (!isSavingRename) setRenamingThread(null);
+          }}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(0,0,0,0.7)',
+            backdropFilter: 'blur(4px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+            zIndex: 2500,
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Renomear conversa"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              backgroundColor: '#1C1E22',
+              border: '1px solid #3D5A73',
+              borderRadius: '14px',
+              padding: '22px',
+              maxWidth: '420px',
+              width: '100%',
+              boxShadow: '0 12px 36px rgba(0,0,0,0.65)',
+            }}
+          >
+            <h3 style={{ margin: '0 0 12px 0', fontSize: '17px', fontWeight: 600, color: '#F8FAFC' }}>
+              Renomear conversa
+            </h3>
+            <form onSubmit={handleConfirmRename}>
+              <input
+                type="text"
+                autoFocus
+                required
+                maxLength={80}
+                value={renameInput}
+                disabled={isSavingRename}
+                onChange={(e) => setRenameInput(e.target.value)}
+                placeholder="Digite o novo título..."
+                style={{
+                  width: '100%',
+                  padding: '10px 12px',
+                  borderRadius: '8px',
+                  border: '1px solid #334155',
+                  backgroundColor: '#121417',
+                  color: '#F8FAFC',
+                  fontSize: '14px',
+                  outline: 'none',
+                  boxSizing: 'border-box',
+                  marginBottom: '16px',
+                }}
+              />
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                <button
+                  type="button"
+                  disabled={isSavingRename}
+                  onClick={() => setRenamingThread(null)}
+                  style={{
+                    padding: '8px 14px',
+                    borderRadius: '8px',
+                    border: '1px solid #334155',
+                    backgroundColor: 'transparent',
+                    color: '#94A3B8',
+                    fontSize: '13px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingRename || !renameInput.trim()}
+                  style={{
+                    padding: '8px 16px',
+                    borderRadius: '8px',
+                    border: 'none',
+                    backgroundColor: '#2563EB',
+                    color: '#FFFFFF',
+                    fontSize: '13px',
+                    fontWeight: 600,
+                    cursor: isSavingRename || !renameInput.trim() ? 'not-allowed' : 'pointer',
+                    opacity: isSavingRename || !renameInput.trim() ? 0.6 : 1,
+                  }}
+                >
+                  {isSavingRename ? 'Salvando...' : 'Salvar'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Excluir conversa */}
+      {deletingThread && (
+        <div
+          onClick={() => {
+            if (!isDeletingThread) setDeletingThread(null);
+          }}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(0,0,0,0.7)',
+            backdropFilter: 'blur(4px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+            zIndex: 2500,
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Excluir conversa"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              backgroundColor: '#1C1E22',
+              border: '1px solid #E11D48',
+              borderRadius: '14px',
+              padding: '22px',
+              maxWidth: '420px',
+              width: '100%',
+              boxShadow: '0 12px 36px rgba(0,0,0,0.65)',
+            }}
+          >
+            <h3 style={{ margin: '0 0 10px 0', fontSize: '17px', fontWeight: 600, color: '#F8FAFC' }}>
+              Excluir conversa?
+            </h3>
+            <p style={{ margin: '0 0 18px 0', fontSize: '13.5px', color: '#94A3B8', lineHeight: 1.5 }}>
+              A conversa <strong style={{ color: '#F8FAFC' }}>{deletingThread.title || 'Conversa'}</strong> e todo o histórico de mensagens dela serão removidos permanentemente.
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <button
+                type="button"
+                disabled={isDeletingThread}
+                onClick={() => setDeletingThread(null)}
+                style={{
+                  padding: '8px 14px',
+                  borderRadius: '8px',
+                  border: '1px solid #334155',
+                  backgroundColor: 'transparent',
+                  color: '#94A3B8',
+                  fontSize: '13px',
+                  cursor: 'pointer',
+                }}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingThread}
+                onClick={() => void handleConfirmDeleteThread()}
+                style={{
+                  padding: '8px 16px',
+                  borderRadius: '8px',
+                  border: 'none',
+                  backgroundColor: '#E11D48',
+                  color: '#FFFFFF',
+                  fontSize: '13px',
+                  fontWeight: 600,
+                  cursor: isDeletingThread ? 'wait' : 'pointer',
+                }}
+              >
+                {isDeletingThread ? 'Excluindo...' : 'Excluir'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

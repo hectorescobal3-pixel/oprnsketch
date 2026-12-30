@@ -182,6 +182,7 @@ export interface ChatThreadSummary {
   title: string;
   lastMessagePreview: string;
   professionSignature: string;
+  pinned?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -1061,6 +1062,53 @@ Para começar sua base de contatos, acesse a aba **Clientes** no menu lateral e 
     } catch (err: unknown) {
       logClientWarning('aiConversational.listChatThreads', err);
       return { activeThreadId: null, threads: [] };
+    }
+  }
+
+  public static async updateChatThread(
+    scope: 'personal' | 'corporate',
+    threadId: string,
+    patch: { title?: string; pinned?: boolean }
+  ): Promise<ChatThreadSummary | null> {
+    try {
+      const res = await fetchWithAuthRetry(
+        `${getApiBaseUrl()}/api/ai/chat/threads/${encodeURIComponent(threadId)}`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Workspace-Context': scope,
+          },
+          body: JSON.stringify({ ...patch, scope }),
+        }
+      );
+      if (!res.ok) return null;
+      const data = (await res.json()) as { thread?: ChatThreadSummary };
+      return data?.thread || null;
+    } catch (err: unknown) {
+      logClientWarning('aiConversational.updateChatThread', err);
+      return null;
+    }
+  }
+
+  public static async deleteChatThread(
+    scope: 'personal' | 'corporate',
+    threadId: string
+  ): Promise<boolean> {
+    try {
+      const res = await fetchWithAuthRetry(
+        `${getApiBaseUrl()}/api/ai/chat/threads/${encodeURIComponent(threadId)}?scope=${encodeURIComponent(scope)}`,
+        {
+          method: 'DELETE',
+          headers: {
+            'X-Workspace-Context': scope,
+          },
+        }
+      );
+      return res.ok;
+    } catch (err: unknown) {
+      logClientWarning('aiConversational.deleteChatThread', err);
+      return false;
     }
   }
 

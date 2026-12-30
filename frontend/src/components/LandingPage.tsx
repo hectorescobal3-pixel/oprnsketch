@@ -2573,7 +2573,7 @@ const PlansComparisonGrid: React.FC<{
       </button>
     </div>
 
-    {/* CARD 2 — PLANO ESSENCIAL MENSAL */}
+    {/* CARD 2 — PLANO MENSAL */}
     <div
       style={{
         backgroundColor: '#11151C',
@@ -2585,19 +2585,20 @@ const PlansComparisonGrid: React.FC<{
       }}
     >
       <div style={{ fontSize: '12px', fontWeight: 700, color: '#94A3B8', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: '8px' }}>
-        Plano Essencial Mensal
+        Mensal
       </div>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px', marginBottom: '12px' }}>
         <span style={{ fontSize: '34px', fontWeight: 800, color: '#F8FAFC' }}>R$ 39,99</span>
         <span style={{ fontSize: '14px', color: '#94A3B8' }}>/ mês</span>
       </div>
-      <p style={{ margin: '0 0 24px 0', fontSize: '14px', color: '#94A3B8', lineHeight: 1.55 }}>
-        Escolha 1 ambiente completo (<strong style={{ color: '#F8FAFC' }}>Meu Trabalho OU Minha Empresa</strong>) com atualizações contínuas.
+      <p style={{ margin: '0 0 20px 0', fontSize: '14px', color: '#94A3B8', lineHeight: 1.55 }}>
+        Acesso completo ao <strong style={{ color: '#F8FAFC' }}>OpenSketch</strong> com atualizações e suporte prioritário.
       </p>
       <ul style={{ margin: '0 0 28px 0', padding: '0 0 0 18px', color: '#CBD5E1', fontSize: '13.5px', lineHeight: 1.9, flex: 1 }}>
-        <li>Escolha 1 ambiente completo (Meu Trabalho ou Minha Empresa)</li>
-        <li>Todos os módulos e ferramentas do ambiente escolhido liberados</li>
-        <li>Todas as futuras atualizações do seu ambiente incluídas</li>
+        <li>Acesso completo ao OpenSketch</li>
+        <li>Atualizações contínuas</li>
+        <li>Suporte prioritário</li>
+        <li>Relatório de segurança (mensal ou semestral)</li>
       </ul>
       <button
         type="button"
@@ -2619,7 +2620,7 @@ const PlansComparisonGrid: React.FC<{
       </button>
     </div>
 
-    {/* CARD 3 — PLANO COMPLETO VITALÍCIO (Destaque Laranja) */}
+    {/* CARD 3 — PLANO VITALÍCIO (Destaque Laranja) */}
     <div
       style={{
         backgroundColor: '#11151C',
@@ -2651,20 +2652,17 @@ const PlansComparisonGrid: React.FC<{
         Mais Vantajoso • Vitalício
       </div>
       <div style={{ fontSize: '12px', fontWeight: 700, color: '#FB923C', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: '8px' }}>
-        Plano Completo Vitalício
+        Vitalício
       </div>
-      <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', marginBottom: '12px' }}>
+      <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', marginBottom: '20px' }}>
         <span style={{ fontSize: '34px', fontWeight: 800, color: '#F8FAFC' }}>R$ 119,99</span>
-        <span style={{ fontSize: '14px', color: '#94A3B8' }}>pagamento único</span>
+        <span style={{ fontSize: '14px', color: '#94A3B8' }}>pagamento único no Pix</span>
       </div>
-      <p style={{ margin: '0 0 24px 0', fontSize: '14px', color: '#94A3B8', lineHeight: 1.55 }}>
-        Pague uma única vez e libere <strong style={{ color: '#F8FAFC' }}>Meu Trabalho + Minha Empresa</strong> integrados para sempre.
-      </p>
       <ul style={{ margin: '0 0 28px 0', padding: '0 0 0 18px', color: '#F8FAFC', fontSize: '13.5px', lineHeight: 1.9, flex: 1 }}>
-        <li>Meu Trabalho + Minha Empresa liberados e integrados</li>
-        <li>Prospecção B2B multi-polo e Scripts de Abordagem IA</li>
-        <li>Todas as futuras atualizações incluídas nos dois ambientes</li>
-        <li>Zero mensalidade ou taxas recorrentes</li>
+        <li>Pagamento único, sem mensalidade</li>
+        <li>Atualizações contínuas do OpenSketch</li>
+        <li>Suporte prioritário</li>
+        <li>Acesso ao Programa de Parceiros</li>
       </ul>
       <button
         type="button"
@@ -2682,7 +2680,7 @@ const PlansComparisonGrid: React.FC<{
           cursor: checkoutLoadingPlan ? 'wait' : 'pointer',
         }}
       >
-        {checkoutLoadingPlan === 'vitalicio' ? 'Abrindo Checkout PagBank...' : 'Garantir Plano Completo Vitalício'}
+        {checkoutLoadingPlan === 'vitalicio' ? 'Abrindo Checkout PagBank...' : 'Garantir Plano Vitalício'}
       </button>
     </div>
   </div>

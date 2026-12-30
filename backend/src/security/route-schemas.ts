@@ -230,6 +230,25 @@ export const aiChatThreadsQuerySchema = {
   },
 } as const;
 
+export const aiChatThreadParamsSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['id'],
+  properties: {
+    id: { type: 'string', minLength: 4, maxLength: 64, pattern: '^[a-zA-Z0-9_-]+$' },
+  },
+} as const;
+
+export const aiChatThreadUpdateBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    title: { type: 'string', minLength: 1, maxLength: 80 },
+    pinned: { type: 'boolean' },
+    scope: { type: 'string', enum: ['personal', 'corporate'] },
+  },
+} as const;
+
 export const aiChatNewBodySchema = {
   type: 'object',
   additionalProperties: false,

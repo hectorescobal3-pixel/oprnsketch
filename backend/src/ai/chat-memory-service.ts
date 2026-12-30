@@ -21,6 +21,7 @@ export interface StoredChatThread {
   lastMessagePreview: string;
   professionSignature: string;
   scope: ChatScope;
+  pinned?: boolean;
   createdAt: string;
   updatedAt: string;
   updatedAtMs: number;
@@ -97,6 +98,7 @@ function decodeDocThread(docName: string, fields: FirestoreFieldMap): StoredChat
     lastMessagePreview: fields.lastMessagePreview?.stringValue || '',
     professionSignature: fields.professionSignature?.stringValue || '',
     scope,
+    pinned: fields.pinned?.booleanValue === true,
     createdAt,
     updatedAt,
     updatedAtMs,
@@ -265,7 +267,9 @@ export class ChatMemoryService {
             this.setMemoryThreadMeta(uid, thr);
             parsed.push(thr);
           }
-          parsed.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+          parsed.sort(
+            (a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAtMs - a.updatedAtMs
+          );
           return { activeThreadId, threads: parsed.slice(0, safeLimit) };
         } else {
           console.warn(`[ChatMemoryService.listThreads] Firestore GET chatThreads HTTP ${listRes.status}`);
@@ -283,7 +287,9 @@ export class ChatMemoryService {
       if (!thr.title && !thr.lastMessagePreview) continue;
       localThreads.push(thr);
     }
-    localThreads.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+    localThreads.sort(
+      (a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAtMs - a.updatedAtMs
+    );
     return { activeThreadId, threads: localThreads.slice(0, safeLimit) };
   }
 
@@ -630,6 +636,7 @@ export class ChatMemoryService {
       lastMessagePreview,
       professionSignature: resolvedSig || existingMeta?.professionSignature || '',
       scope,
+      pinned: Boolean(existingMeta?.pinned),
       createdAt: threadCreatedAt,
       updatedAt: assistantMsg.createdAt,
       updatedAtMs: assistantMsg.createdAtMs,
@@ -682,6 +689,7 @@ export class ChatMemoryService {
                 scope: { stringValue: scope },
                 title: { stringValue: threadTitle },
                 lastMessagePreview: { stringValue: lastMessagePreview },
+                pinned: { booleanValue: Boolean(updatedThreadMeta.pinned) },
                 createdAt: { stringValue: threadCreatedAt },
                 ...(updatedThreadMeta.professionSignature
                   ? { professionSignature: { stringValue: updatedThreadMeta.professionSignature } }
@@ -719,6 +727,158 @@ export class ChatMemoryService {
     } catch (err: unknown) {
       logNonFatalError('ChatMemoryService.appendTurn.firestore', err);
     }
+  }
+
+  /**
+   * Atualiza título e/ou estado fixado (pinned) de uma thread do usuário no escopo informado,
+   * preservando updatedAtMs para não alterar a ordem das mensagens quando for só renomear/fixar.
+   */
+  public async updateThread(
+    uid: string,
+    scope: ChatScope,
+    threadId: string,
+    patch: { title?: string; pinned?: boolean }
+  ): Promise<StoredChatThread | null> {
+    const safeId = sanitizeThreadId(threadId);
+    if (!uid || !safeId) return null;
+
+    const existing =
+      this.threadMetadataMemory.get(this.getThreadCacheKey(uid, safeId)) ||
+      (await this.getThreadMetadata(uid, safeId));
+    if (!existing || existing.scope !== scope) {
+      return null;
+    }
+
+    let nextTitle = existing.title || 'Conversa';
+    if (patch.title !== undefined) {
+      const cleanedTitle = String(patch.title)
+        .replace(/[\u0000-\u001F\u007F<>]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 80);
+      if (!cleanedTitle) return null;
+      nextTitle = cleanedTitle;
+    }
+
+    const nextPinned = patch.pinned !== undefined ? Boolean(patch.pinned) : Boolean(existing.pinned);
+    const updatedAtIso = new Date().toISOString();
+    const updated: StoredChatThread = {
+      ...existing,
+      title: nextTitle,
+      pinned: nextPinned,
+      updatedAt: updatedAtIso,
+      updatedAtMs: existing.updatedAtMs,
+    };
+
+    this.setMemoryThreadMeta(uid, updated);
+
+    const ctx = await this.getAccessContext();
+    if (ctx) {
+      try {
+        const threadUrl = `${ctx.baseUrl}/users/${encodeURIComponent(uid)}/chatThreads/${encodeURIComponent(safeId)}`;
+        await fetchWithTimeout(
+          threadUrl,
+          {
+            method: 'PATCH',
+            headers: {
+              Authorization: `Bearer ${ctx.token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              fields: {
+                threadId: { stringValue: updated.threadId },
+                uid: { stringValue: uid },
+                scope: { stringValue: updated.scope },
+                title: { stringValue: updated.title },
+                lastMessagePreview: { stringValue: updated.lastMessagePreview },
+                pinned: { booleanValue: Boolean(updated.pinned) },
+                createdAt: { stringValue: updated.createdAt },
+                ...(updated.professionSignature
+                  ? { professionSignature: { stringValue: updated.professionSignature } }
+                  : {}),
+                updatedAt: { stringValue: updated.updatedAt },
+                updatedAtMs: { integerValue: String(updated.updatedAtMs) },
+              },
+            }),
+          },
+          4500
+        );
+      } catch (err: unknown) {
+        logNonFatalError('ChatMemoryService.updateThread.firestore', err);
+      }
+    }
+
+    return updated;
+  }
+
+  /**
+   * Exclui uma conversa específica e todas as suas mensagens vinculadas para o uid/scope informado.
+   */
+  public async deleteThread(uid: string, scope: ChatScope, threadId: string): Promise<boolean> {
+    const safeId = sanitizeThreadId(threadId);
+    if (!uid || !safeId) return false;
+
+    const existing =
+      this.threadMetadataMemory.get(this.getThreadCacheKey(uid, safeId)) ||
+      (await this.getThreadMetadata(uid, safeId));
+    if (!existing || existing.scope !== scope) {
+      return false;
+    }
+
+    const cacheKey = this.getThreadCacheKey(uid, safeId);
+    this.threadMetadataMemory.delete(cacheKey);
+    this.threadMessagesMemory.delete(cacheKey);
+
+    const scopeKey = this.getScopeKey(uid, scope);
+    const activeState = this.activeThreadMemory.get(scopeKey);
+    if (activeState?.threadId === safeId) {
+      this.activeThreadMemory.delete(scopeKey);
+    }
+
+    const ctx = await this.getAccessContext();
+    if (ctx) {
+      const headers = { Authorization: `Bearer ${ctx.token}` };
+      const encodedUid = encodeURIComponent(uid);
+      const threadBase = `${ctx.baseUrl}/users/${encodedUid}/chatThreads/${encodeURIComponent(safeId)}`;
+      try {
+        const msgsRes = await fetchWithTimeout(
+          `${threadBase}/messages?pageSize=100`,
+          { method: 'GET', headers },
+          5000
+        ).catch(() => null);
+        if (msgsRes && msgsRes.ok) {
+          const msgsBody = (await msgsRes.json()) as FirestoreListDocumentsResponse;
+          const msgDocs = Array.isArray(msgsBody?.documents) ? msgsBody.documents : [];
+          await Promise.all(
+            msgDocs.map((mDoc) => {
+              const msgId = mDoc.name?.split('/').pop();
+              if (!msgId) return Promise.resolve();
+              return fetchWithTimeout(
+                `${threadBase}/messages/${encodeURIComponent(msgId)}`,
+                { method: 'DELETE', headers },
+                4500
+              ).catch(() => undefined);
+            })
+          );
+        }
+
+        await fetchWithTimeout(threadBase, { method: 'DELETE', headers }, 4500).catch(() => undefined);
+
+        // Se chatState/{scope} apontava para esta thread, limpa activeThreadId
+        const stateUrl = `${ctx.baseUrl}/users/${encodedUid}/chatState/${encodeURIComponent(scope)}`;
+        const stateRes = await fetchWithTimeout(stateUrl, { method: 'GET', headers }, 4000).catch(() => null);
+        if (stateRes && stateRes.ok) {
+          const stateDoc = (await stateRes.json()) as { fields?: FirestoreFieldMap };
+          if (stateDoc?.fields?.activeThreadId?.stringValue === safeId) {
+            await fetchWithTimeout(stateUrl, { method: 'DELETE', headers }, 4000).catch(() => undefined);
+          }
+        }
+      } catch (err: unknown) {
+        logNonFatalError('ChatMemoryService.deleteThread.firestore', err);
+      }
+    }
+
+    return true;
   }
 
   /**

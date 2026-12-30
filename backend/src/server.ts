@@ -93,6 +93,8 @@ import {
   aiChatBodySchema,
   aiChatHistoryQuerySchema,
   aiChatThreadsQuerySchema,
+  aiChatThreadParamsSchema,
+  aiChatThreadUpdateBodySchema,
   aiChatNewBodySchema,
   prospectingSearchBodySchema,
   extractDocumentBodySchema,
@@ -3735,11 +3737,91 @@ Retorne APENAS um JSON válido com este formato:
         title: t.title || 'Conversa',
         lastMessagePreview: t.lastMessagePreview,
         professionSignature: t.professionSignature,
+        pinned: Boolean(t.pinned),
         createdAt: t.createdAt,
         updatedAt: t.updatedAt,
       })),
     });
   });
+
+  const handleUpdateChatThread = async (req: FastifyRequest, reply: FastifyReply) => {
+    const authUser = (req as AuthenticatedFastifyRequest).userSession!;
+    const allowed = await enforceRateLimit('ai_chat_thread_update', `${authUser.userId}:${req.ip || 'anon'}`, 30, 60, reply);
+    if (!allowed) {
+      return reply.status(429).send({ error: 'RATE_LIMIT_EXCEEDED', message: 'Muitas atualizações seguidas. Aguarde um instante.' });
+    }
+    const { id } = req.params as { id: string };
+    const body = (req.body as { title?: string; pinned?: boolean; scope?: ChatScope }) || {};
+    const headerScope: ChatScope =
+      String(req.headers['x-workspace-context'] || '').toLowerCase() === 'corporate' ? 'corporate' : 'personal';
+    const scope: ChatScope = body.scope === 'corporate' || body.scope === 'personal' ? body.scope : headerScope;
+
+    if (body.title === undefined && body.pinned === undefined) {
+      return reply.status(400).send({ error: 'EMPTY_UPDATE', message: 'Informe title ou pinned para atualizar a conversa.' });
+    }
+    if (body.title !== undefined && !String(body.title).replace(/[\u0000-\u001F\u007F<>]/g, ' ').trim()) {
+      return reply.status(400).send({ error: 'INVALID_TITLE', message: 'O título da conversa não pode ficar vazio.' });
+    }
+
+    const updated = await chatMemoryService.updateThread(authUser.userId, scope, id, {
+      title: body.title,
+      pinned: body.pinned,
+    });
+    if (!updated) {
+      return reply.status(404).send({ error: 'THREAD_NOT_FOUND', message: 'Conversa não encontrada neste ambiente.' });
+    }
+    return reply.send({
+      thread: {
+        threadId: updated.threadId,
+        title: updated.title || 'Conversa',
+        lastMessagePreview: updated.lastMessagePreview,
+        professionSignature: updated.professionSignature,
+        pinned: Boolean(updated.pinned),
+        createdAt: updated.createdAt,
+        updatedAt: updated.updatedAt,
+      },
+    });
+  };
+
+  const handleDeleteChatThread = async (req: FastifyRequest, reply: FastifyReply) => {
+    const authUser = (req as AuthenticatedFastifyRequest).userSession!;
+    const allowed = await enforceRateLimit('ai_chat_thread_delete', `${authUser.userId}:${req.ip || 'anon'}`, 30, 60, reply);
+    if (!allowed) {
+      return reply.status(429).send({ error: 'RATE_LIMIT_EXCEEDED', message: 'Muitas exclusões seguidas. Aguarde um instante.' });
+    }
+    const { id } = req.params as { id: string };
+    const query = (req.query as { scope?: ChatScope }) || {};
+    const headerScope: ChatScope =
+      String(req.headers['x-workspace-context'] || '').toLowerCase() === 'corporate' ? 'corporate' : 'personal';
+    const scope: ChatScope = query.scope === 'corporate' || query.scope === 'personal' ? query.scope : headerScope;
+
+    const deleted = await chatMemoryService.deleteThread(authUser.userId, scope, id);
+    if (!deleted) {
+      return reply.status(404).send({ error: 'THREAD_NOT_FOUND', message: 'Conversa não encontrada neste ambiente.' });
+    }
+    return reply.send({ deleted: true, threadId: id });
+  };
+
+  app.patch(
+    '/api/ai/chat/threads/:id',
+    { schema: { params: aiChatThreadParamsSchema, body: aiChatThreadUpdateBodySchema }, preHandler: [requireAuth] },
+    handleUpdateChatThread
+  );
+  app.patch(
+    '/api/chat/threads/:id',
+    { schema: { params: aiChatThreadParamsSchema, body: aiChatThreadUpdateBodySchema }, preHandler: [requireAuth] },
+    handleUpdateChatThread
+  );
+  app.delete(
+    '/api/ai/chat/threads/:id',
+    { schema: { params: aiChatThreadParamsSchema, querystring: aiChatThreadsQuerySchema }, preHandler: [requireAuth] },
+    handleDeleteChatThread
+  );
+  app.delete(
+    '/api/chat/threads/:id',
+    { schema: { params: aiChatThreadParamsSchema, querystring: aiChatThreadsQuerySchema }, preHandler: [requireAuth] },
+    handleDeleteChatThread
+  );
 
   app.get('/api/ai/chat/history', { schema: { querystring: aiChatHistoryQuerySchema }, preHandler: [requireAuth] }, async (req, reply) => {
     const authUser = (req as AuthenticatedFastifyRequest).userSession!;
