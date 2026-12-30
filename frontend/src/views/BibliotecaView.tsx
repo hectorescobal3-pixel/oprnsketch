@@ -524,7 +524,7 @@ export const BibliotecaView: React.FC<BibliotecaViewProps> = ({
             </span>
           </div>
           <p style={{ margin: 0, fontSize: '14px', color: '#8A96A3' }}>
-            Acervo em texto estruturado extraído de contratos, documentos e imagens para consulta rápida e pela IA (sem armazenar o arquivo original pesado).
+            Acervo em texto estruturado para consulta rápida e pela IA (sem armazenar arquivos pesados). Contratos ficam em <strong style={{ color: '#CBD5E1' }}>Contratos</strong>; planilhas, PDFs gerais e textos ficam em <strong style={{ color: '#CBD5E1' }}>Documentos</strong>.
           </p>
         </div>
 
