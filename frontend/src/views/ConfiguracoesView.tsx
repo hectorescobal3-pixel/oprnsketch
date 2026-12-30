@@ -847,30 +847,25 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
           justifyContent: 'space-between',
           alignItems: 'center',
           flexWrap: 'wrap',
-          gap: '12px',
-          marginBottom: '28px',
+          gap: '10px',
+          marginBottom: '18px',
           borderBottom: `1px solid ${borderColor}`,
-          paddingBottom: '20px',
+          paddingBottom: '12px',
         }}
       >
-        <div>
-          <h1 style={{ margin: '0 0 6px 0', fontSize: '24px', fontWeight: 700, color: textColor }}>
-            Configurações e Perfil
-          </h1>
-          <p style={{ margin: 0, fontSize: '14px', color: mutedText }}>
-            Centralize suas preferências, edite os dados do seu perfil e gerencie suas configurações com segurança.
-          </p>
-        </div>
+        <h1 style={{ margin: 0, fontSize: '22px', fontWeight: 700, color: textColor }}>
+          Perfil
+        </h1>
       </div>
 
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '28px', maxWidth: '880px' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', maxWidth: '880px' }}>
         {/* ================= 1. IDENTIDADE VISUAL: CAPA E FOTO DE PERFIL ================= */}
         <div
           style={{
             backgroundColor: cardBg,
             border: `1px solid ${borderColor}`,
             borderRadius: '16px',
-            padding: '24px 28px',
+            padding: '18px 22px',
             boxShadow: '0 4px 16px rgba(0,0,0,0.06)',
           }}
         >
@@ -886,15 +881,12 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
               transition: background-color 9999s ease-out 0s;
             }
           `}</style>
-          <h2 style={{ margin: '0 0 6px 0', fontSize: '17px', fontWeight: 600, color: textColor }}>
-            Foto de Perfil e Imagem de Capa ({isCorporate ? 'Minha Empresa' : 'Meu Trabalho'})
+          <h2 style={{ margin: '0 0 14px 0', fontSize: '16px', fontWeight: 600, color: textColor }}>
+            Foto e Capa
           </h2>
-          <p style={{ margin: '0 0 20px 0', fontSize: '13px', color: mutedText }}>
-            Personalize a imagem de capa e a foto deste ambiente. As fotos ficam salvas exclusivamente aqui.
-          </p>
 
           {/* Banner de Capa */}
-          <div style={{ position: 'relative', marginBottom: '60px' }}>
+          <div style={{ position: 'relative', marginBottom: '48px' }}>
             <div
               style={{
                 width: '100%',
@@ -1016,7 +1008,7 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
             backgroundColor: cardBg,
             border: `1px solid ${borderColor}`,
             borderRadius: '16px',
-            padding: '24px 28px',
+            padding: '20px 24px',
             boxShadow: '0 4px 16px rgba(0,0,0,0.06)',
           }}
         >
@@ -1032,12 +1024,9 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
               transition: background-color 9999s ease-out 0s;
             }
           `}</style>
-          <h2 style={{ margin: '0 0 6px 0', fontSize: '17px', fontWeight: 600, color: textColor }}>
-            Dados Cadastrais do Perfil
+          <h2 style={{ margin: '0 0 16px 0', fontSize: '16px', fontWeight: 600, color: textColor }}>
+            Dados do Perfil
           </h2>
-          <p style={{ margin: '0 0 20px 0', fontSize: '13px', color: mutedText }}>
-            Informações salvas e apresentadas exclusivamente no contexto de {isCorporate ? 'Minha Empresa' : 'Meu Trabalho'}.
-          </p>
 
           <form onSubmit={handleSaveProfile} onChange={() => { userTouchedFormRef.current = true; }}>
             {(() => {

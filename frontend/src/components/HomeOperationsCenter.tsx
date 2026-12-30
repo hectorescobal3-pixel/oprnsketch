@@ -75,6 +75,7 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
   const [pendingAttachment, setPendingAttachment] = useState<(ChatAttachment & { previewUrl?: string }) | null>(null);
   const [isAttachMenuOpen, setIsAttachMenuOpen] = useState(false);
   const [attachError, setAttachError] = useState<string | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const docInputRef = useRef<HTMLInputElement | null>(null);
   const attachMenuRef = useRef<HTMLDivElement | null>(null);
@@ -772,11 +773,19 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
           width: '100%',
         }}
       >
-        {/* Hidden inputs for Photo & Document */}
+        {/* Hidden inputs for Camera, Gallery Photo & Document */}
+        <input
+          ref={cameraInputRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          style={{ display: 'none' }}
+          onChange={handleAttachmentSelect}
+        />
         <input
           ref={photoInputRef}
           type="file"
-          accept=".jpg,.jpeg,.png,.webp,.heic,.heif,image/jpeg,image/png,image/webp,image/heic,image/heif"
+          accept="image/*"
           style={{ display: 'none' }}
           onChange={handleAttachmentSelect}
         />
@@ -967,6 +976,28 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
               >
                 <button
                   type="button"
+                  onClick={() => cameraInputRef.current?.click()}
+                  style={{
+                    width: '100%',
+                    padding: '8px 12px',
+                    backgroundColor: 'transparent',
+                    border: 'none',
+                    borderRadius: '6px',
+                    color: '#D9DEE4',
+                    fontSize: '13px',
+                    fontWeight: 500,
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                  }}
+                >
+                  <span>📷</span>
+                  <span>Câmera</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => photoInputRef.current?.click()}
                   style={{
                     width: '100%',
@@ -985,7 +1016,7 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
                   }}
                 >
                   <span>🖼️</span>
-                  <span>Foto (JPG, PNG, WebP, HEIC)</span>
+                  <span>Galeria</span>
                 </button>
                 <button
                   type="button"
@@ -1007,7 +1038,7 @@ export const HomeOperationsCenter: React.FC<HomeOperationsCenterProps> = ({
                   }}
                 >
                   <span>📄</span>
-                  <span>Documento (PDF, TXT, CSV, XLSX, DOCX)</span>
+                  <span>Documentos</span>
                 </button>
               </div>
             )}

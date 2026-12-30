@@ -421,3 +421,79 @@ export const byokSaveBodySchema = {
     apiKey: { type: 'string', minLength: 20, maxLength: 120, pattern: '^AIza[0-9A-Za-z_-]{16,100}$' },
   },
 } as const;
+
+export const libraryExtractBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['fileName', 'mimeType', 'base64Data'],
+  properties: {
+    fileName: { type: 'string', minLength: 1, maxLength: 160 },
+    mimeType: {
+      type: 'string',
+      enum: [
+        'image/jpeg',
+        'image/png',
+        'image/webp',
+        'application/pdf',
+        'text/plain',
+        'text/csv',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      ],
+    },
+    base64Data: { type: 'string', minLength: 1, maxLength: 7500000 },
+  },
+} as const;
+
+export const libraryDocsQuerySchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    scope: { type: 'string', enum: ['individual', 'empresa'] },
+  },
+} as const;
+
+export const libraryDocCreateBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['title'],
+  properties: {
+    scope: { type: 'string', enum: ['individual', 'empresa'] },
+    category: { type: 'string', enum: ['contrato', 'documento', 'imagem'] },
+    title: { type: 'string', minLength: 1, maxLength: 180 },
+    fileName: { type: 'string', maxLength: 160 },
+    clientName: { type: 'string', maxLength: 140 },
+    clientDocument: { type: 'string', maxLength: 40 },
+    docDate: { type: 'string', maxLength: 40 },
+    year: { type: 'string', maxLength: 10 },
+    startDate: { type: 'string', maxLength: 40 },
+    endDate: { type: 'string', maxLength: 40 },
+    financialTerms: { type: 'string', maxLength: 1500 },
+    keyClauses: { type: 'string', maxLength: 2500 },
+    notes: { type: 'string', maxLength: 1500 },
+    rawSummary: { type: 'string', maxLength: 4000 },
+    aiEnabled: { type: 'boolean' },
+  },
+} as const;
+
+export const libraryDocUpdateBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    scope: { type: 'string', enum: ['individual', 'empresa'] },
+    category: { type: 'string', enum: ['contrato', 'documento', 'imagem'] },
+    title: { type: 'string', minLength: 1, maxLength: 180 },
+    fileName: { type: 'string', maxLength: 160 },
+    clientName: { type: 'string', maxLength: 140 },
+    clientDocument: { type: 'string', maxLength: 40 },
+    docDate: { type: 'string', maxLength: 40 },
+    year: { type: 'string', maxLength: 10 },
+    startDate: { type: 'string', maxLength: 40 },
+    endDate: { type: 'string', maxLength: 40 },
+    financialTerms: { type: 'string', maxLength: 1500 },
+    keyClauses: { type: 'string', maxLength: 2500 },
+    notes: { type: 'string', maxLength: 1500 },
+    rawSummary: { type: 'string', maxLength: 4000 },
+    aiEnabled: { type: 'boolean' },
+  },
+} as const;

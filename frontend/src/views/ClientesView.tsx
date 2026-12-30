@@ -65,7 +65,10 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
   const [formAddress, setFormAddress] = useState('');
   const [formPhone, setFormPhone] = useState('');
   const [formEmail, setFormEmail] = useState('');
-  const [showMoreFields, setShowMoreFields] = useState<boolean>(isFullRegistrationMode);
+  const [clientEntityType, setClientEntityType] = useState<'PF' | 'PJ'>(
+    isFullRegistrationMode ? 'PJ' : 'PF'
+  );
+  const [showMoreFields, setShowMoreFields] = useState<boolean>(false);
 
   // Contexto opcional extraído via foto ou arquivo (para enriquecer Copiloto IA)
   const [formContext, setFormContext] = useState('');
@@ -173,7 +176,10 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
   }, [isModalOpen, viewingClient, deletingClient, isExtracting]);
 
   useEffect(() => {
-    const onProfileChange = () => setProfileTick((t) => t + 1);
+    const onProfileChange = () => {
+      setProfileTick((t) => t + 1);
+      setShowMoreFields(false);
+    };
     window.addEventListener('opensketch:profile-updated', onProfileChange);
     window.addEventListener('opensketch:cloud-synced', onProfileChange);
     return () => {
@@ -182,7 +188,20 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
     };
   }, []);
 
+  useEffect(() => {
+    setClientEntityType(isFullRegistrationMode ? 'PJ' : 'PF');
+    setShowMoreFields(false);
+  }, [isFullRegistrationMode, context.type]);
+
   const handleOpenCreateModal = () => {
+    const latestProfile = AppStorage.getProfile(context.type);
+    const latestResolved = resolveProfessionConfig(
+      latestProfile.profession,
+      latestProfile.segment,
+      latestProfile.clientRegistrationModeOverride
+    );
+    const latestIsFull = latestResolved.clientRegistrationMode === 'full';
+
     setEditingClient(null);
     setFormName('');
     setFormCpf('');
@@ -192,7 +211,8 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
     setFormContext('');
     setFormStatus('ATIVO');
     setFormOrigin('MANUAL');
-    setShowMoreFields(isFullRegistrationMode);
+    setClientEntityType(latestIsFull ? 'PJ' : 'PF');
+    setShowMoreFields(false);
     setExtractMessage(null);
     setDuplicateAlert(null);
     setCpfValidationError(null);
@@ -208,6 +228,7 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
     const hasUnmaskedCpf = Boolean(
       client.documentTaxId && client.documentTaxId !== 'Não informado' && !isDocMasked
     );
+    const docDigits = String(client.documentTaxId || '').replace(/\D/g, '');
     const hasEmail = Boolean(client.email && !client.email.includes('@cliente.com.br'));
     // Nunca pré-preenche CPF mascarado (ex: ***.***.***-00) no input para evitar sobrescrita acidental
     setFormCpf(hasUnmaskedCpf ? formatCpfCnpj(client.documentTaxId) : '');
@@ -217,7 +238,9 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
     setFormContext(client.notes || '');
     setFormStatus(client.status || 'ATIVO');
     setFormOrigin(client.origin || (client.id.startsWith('CLI-CONV-') ? 'PROSPECCAO_B2B' : 'MANUAL'));
-    setShowMoreFields(isFullRegistrationMode || hasUnmaskedCpf || isDocMasked || hasEmail || Boolean(client.address));
+    const preferPj = docDigits.length === 14 || isFullRegistrationMode;
+    setClientEntityType(preferPj ? 'PJ' : 'PF');
+    setShowMoreFields(hasUnmaskedCpf || isDocMasked || Boolean(client.address));
     setExtractMessage(null);
     setDuplicateAlert(null);
     setCpfValidationError(null);
@@ -990,7 +1013,7 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
                 }}
               >
                 <span>📎</span>
-                <span>{isExtracting ? 'Extraindo dados...' : 'Importar de foto ou arquivo (IA)'}</span>
+                <span>{isExtracting ? 'Extraindo dados...' : 'Arquivos'}</span>
               </button>
 
               {extractMessage && (
@@ -1028,94 +1051,172 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
             </div>
 
             <form onSubmit={handleSubmitClient}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
-                {/* 1. Nome (Obrigatório) */}
-                <div>
-                  <label style={simpleLabelStyle}>
-                    Nome <span style={{ color: '#E11D48' }}>*</span>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    autoFocus
-                    value={formName}
-                    onChange={(e) => setFormName(e.target.value)}
-                    placeholder="Ex: João da Silva"
-                    style={simpleInputStyle}
-                  />
-                </div>
+              {(() => {
+                const defaultFullLayout = isCorporate
+                  ? clientEntityType === 'PJ'
+                  : isFullRegistrationMode;
+                const isEffectiveFull = defaultFullLayout || showMoreFields;
+                const docCheck = validateCpfCnpj(formCpf);
 
-                {/* 2. Telefone / WhatsApp */}
-                <div>
-                  <label style={simpleLabelStyle}>
-                    Telefone / WhatsApp <span style={{ color: '#8A96A3', fontWeight: 400 }}>(Principal)</span>
-                  </label>
-                  <input
-                    type="tel"
-                    maxLength={15}
-                    value={formPhone}
-                    onChange={(e) => {
-                      setFormPhone(formatBrazilianPhone(e.target.value));
-                      setPhoneValidationError(null);
-                      if (duplicateAlert?.type === 'contact') setDuplicateAlert(null);
-                    }}
-                    placeholder="Ex: (11) 98765-4321"
-                    style={{
-                      ...simpleInputStyle,
-                      borderColor: phoneValidationError ? '#EF4444' : '#272C34',
-                    }}
-                  />
-                  {phoneValidationError && (
-                    <div role="alert" style={{ marginTop: '6px', fontSize: '12px', color: '#FCA5A5', fontWeight: 600 }}>
-                      ⚠️ {phoneValidationError}
-                    </div>
-                  )}
-                </div>
+                return (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                    {/* Em Minha Empresa: seletor rápido Cliente (PF) | Empresa (CNPJ) */}
+                    {isCorporate && (
+                      <div
+                        role="tablist"
+                        aria-label="Tipo de cadastro do cliente"
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: '1fr 1fr',
+                          gap: '6px',
+                          padding: '4px',
+                          backgroundColor: '#121417',
+                          border: '1px solid #272C34',
+                          borderRadius: '10px',
+                        }}
+                      >
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={clientEntityType === 'PF'}
+                          onClick={() => {
+                            setClientEntityType('PF');
+                            setShowMoreFields(false);
+                          }}
+                          style={{
+                            padding: '8px 10px',
+                            borderRadius: '7px',
+                            border: 'none',
+                            backgroundColor: clientEntityType === 'PF' ? '#2563EB' : 'transparent',
+                            color: clientEntityType === 'PF' ? '#FFFFFF' : '#94A3B8',
+                            fontSize: '12.5px',
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Cliente (PF)
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={clientEntityType === 'PJ'}
+                          onClick={() => {
+                            setClientEntityType('PJ');
+                            setShowMoreFields(false);
+                          }}
+                          style={{
+                            padding: '8px 10px',
+                            borderRadius: '7px',
+                            border: 'none',
+                            backgroundColor: clientEntityType === 'PJ' ? '#2563EB' : 'transparent',
+                            color: clientEntityType === 'PJ' ? '#FFFFFF' : '#94A3B8',
+                            fontSize: '12.5px',
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Empresa (CNPJ)
+                        </button>
+                      </div>
+                    )}
 
-                {/* Modo Rápido: observação/tag curta opcional + botão discreto "Mostrar mais campos" */}
-                {!showMoreFields && (
-                  <>
+                    {/* 1. Nome / Razão Social (Obrigatório) */}
                     <div>
                       <label style={simpleLabelStyle}>
-                        Observação / Tag rápida <span style={{ color: '#8A96A3', fontWeight: 400 }}>(Opcional)</span>
+                        {isEffectiveFull ? 'Nome / Razão Social' : 'Nome'}{' '}
+                        <span style={{ color: '#E11D48' }}>*</span>
                       </label>
                       <input
                         type="text"
-                        value={formContext}
-                        onChange={(e) => setFormContext(e.target.value)}
-                        placeholder="Ex: VIP, pedido recorrente, indicação..."
+                        required
+                        autoFocus
+                        value={formName}
+                        onChange={(e) => setFormName(e.target.value)}
+                        placeholder={isEffectiveFull ? 'Ex: João da Silva ou Empresa Ltda' : 'Ex: João da Silva'}
                         style={simpleInputStyle}
                       />
                     </div>
-                    <div>
-                      <button
-                        type="button"
-                        onClick={() => setShowMoreFields(true)}
-                        style={{
-                          background: 'transparent',
-                          border: '1px dashed #334155',
-                          borderRadius: '8px',
-                          padding: '8px 12px',
-                          color: '#93C5FD',
-                          fontSize: '12.5px',
-                          fontWeight: 600,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        + Mostrar mais campos (E-mail, CPF/CNPJ, Endereço)
-                      </button>
-                    </div>
-                  </>
-                )}
 
-                {/* Campos completos (padrão no modo 'full' ou expandidos no modo 'rapid') */}
-                {showMoreFields && (
-                  <>
-                    {/* E-mail */}
+                    {/* 2. CPF / CNPJ (no modo completo ou expandido) */}
+                    {isEffectiveFull && (
+                      <div>
+                        <label
+                          style={{
+                            ...simpleLabelStyle,
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: '8px',
+                          }}
+                        >
+                          <span>CPF / CNPJ</span>
+                          {docCheck.status === 'valid' && (
+                            <span style={{ fontSize: '11px', fontWeight: 600, color: '#6EE7B7', whiteSpace: 'nowrap' }}>
+                              ✓ {docCheck.message}
+                            </span>
+                          )}
+                          {docCheck.status === 'invalid' && (
+                            <span style={{ fontSize: '11px', fontWeight: 600, color: '#FCA5A5', whiteSpace: 'nowrap' }}>
+                              ⚠ {docCheck.message}
+                            </span>
+                          )}
+                        </label>
+                        <input
+                          type="text"
+                          value={formCpf}
+                          onChange={(e) => {
+                            setFormCpf(formatCpfCnpj(e.target.value));
+                            setCpfValidationError(null);
+                            if (duplicateAlert?.type === 'cpf_cnpj') setDuplicateAlert(null);
+                          }}
+                          placeholder="Ex: 000.000.000-00 ou 00.000.000/0000-00"
+                          maxLength={18}
+                          style={{
+                            ...simpleInputStyle,
+                            borderColor: cpfValidationError || docCheck.status === 'invalid' ? '#EF4444' : '#272C34',
+                          }}
+                        />
+                        {cpfValidationError && (
+                          <div role="alert" style={{ marginTop: '6px', fontSize: '12px', color: '#FCA5A5', fontWeight: 600 }}>
+                            ⚠️ {cpfValidationError}
+                          </div>
+                        )}
+                        {editingClient && editingHasMaskedSensitive && !formCpf && (
+                          <div style={{ marginTop: '6px', fontSize: '11.5px', color: '#FDE68A', lineHeight: 1.4 }}>
+                            ⚠️ O CPF/CNPJ criptografado ainda não carregou da nuvem. Se deixar em branco, o valor salvo no servidor será preservado.
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* 3. Telefone / WhatsApp */}
                     <div>
-                      <label style={simpleLabelStyle}>
-                        E-mail <span style={{ color: '#8A96A3', fontWeight: 400 }}>(Opcional)</span>
-                      </label>
+                      <label style={simpleLabelStyle}>Telefone / WhatsApp</label>
+                      <input
+                        type="tel"
+                        maxLength={15}
+                        value={formPhone}
+                        onChange={(e) => {
+                          setFormPhone(formatBrazilianPhone(e.target.value));
+                          setPhoneValidationError(null);
+                          if (duplicateAlert?.type === 'contact') setDuplicateAlert(null);
+                        }}
+                        placeholder="Ex: (11) 98765-4321"
+                        style={{
+                          ...simpleInputStyle,
+                          borderColor: phoneValidationError ? '#EF4444' : '#272C34',
+                        }}
+                      />
+                      {phoneValidationError && (
+                        <div role="alert" style={{ marginTop: '6px', fontSize: '12px', color: '#FCA5A5', fontWeight: 600 }}>
+                          ⚠️ {phoneValidationError}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* 4. E-mail (Opcional — sempre disponível em ambos os modos) */}
+                    <div>
+                      <label style={simpleLabelStyle}>E-mail</label>
                       <input
                         type="email"
                         value={formEmail}
@@ -1128,77 +1229,20 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
                       />
                     </div>
 
-                    {/* CPF / CNPJ Dual */}
-                    {(() => {
-                      const docCheck = validateCpfCnpj(formCpf);
-                      return (
-                        <div>
-                          <label
-                            style={{
-                              ...simpleLabelStyle,
-                              display: 'flex',
-                              justifyContent: 'space-between',
-                              alignItems: 'center',
-                              gap: '8px',
-                            }}
-                          >
-                            <span>
-                              CPF / CNPJ <span style={{ color: '#8A96A3', fontWeight: 400 }}>(Opcional)</span>
-                            </span>
-                            {docCheck.status === 'valid' && (
-                              <span style={{ fontSize: '11px', fontWeight: 600, color: '#6EE7B7', whiteSpace: 'nowrap' }}>
-                                ✓ {docCheck.message}
-                              </span>
-                            )}
-                            {docCheck.status === 'invalid' && (
-                              <span style={{ fontSize: '11px', fontWeight: 600, color: '#FCA5A5', whiteSpace: 'nowrap' }}>
-                                ⚠ {docCheck.message}
-                              </span>
-                            )}
-                          </label>
-                          <input
-                            type="text"
-                            value={formCpf}
-                            onChange={(e) => {
-                              setFormCpf(formatCpfCnpj(e.target.value));
-                              setCpfValidationError(null);
-                              if (duplicateAlert?.type === 'cpf_cnpj') setDuplicateAlert(null);
-                            }}
-                            placeholder="Ex: 000.000.000-00 ou 00.000.000/0000-00"
-                            maxLength={18}
-                            style={{
-                              ...simpleInputStyle,
-                              borderColor: cpfValidationError || docCheck.status === 'invalid' ? '#EF4444' : '#272C34',
-                            }}
-                          />
-                          {cpfValidationError && (
-                            <div role="alert" style={{ marginTop: '6px', fontSize: '12px', color: '#FCA5A5', fontWeight: 600 }}>
-                              ⚠️ {cpfValidationError}
-                            </div>
-                          )}
-                          {editingClient && editingHasMaskedSensitive && !formCpf && (
-                            <div style={{ marginTop: '6px', fontSize: '11.5px', color: '#FDE68A', lineHeight: 1.4 }}>
-                              ⚠️ O CPF/CNPJ criptografado ainda não carregou da nuvem. Se deixar em branco, o valor salvo no servidor será preservado.
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })()}
-
-                    {/* Endereço */}
-                    <div>
-                      <label style={simpleLabelStyle}>
-                        Endereço <span style={{ color: '#8A96A3', fontWeight: 400 }}>(Opcional)</span>
-                      </label>
-                      <input
-                        type="text"
-                        value={formAddress}
-                        onChange={(e) => setFormAddress(e.target.value)}
-                        placeholder="Ex: Rua Exemplo, 120 - Centro, São Paulo/SP"
-                        maxLength={200}
-                        style={simpleInputStyle}
-                      />
-                    </div>
+                    {/* 5. Endereço (no modo completo ou expandido) */}
+                    {isEffectiveFull && (
+                      <div>
+                        <label style={simpleLabelStyle}>Endereço</label>
+                        <input
+                          type="text"
+                          value={formAddress}
+                          onChange={(e) => setFormAddress(e.target.value)}
+                          placeholder="Ex: Rua Exemplo, 120 - Centro, São Paulo/SP"
+                          maxLength={200}
+                          style={simpleInputStyle}
+                        />
+                      </div>
+                    )}
 
                     {/* Status do Cliente (em edição) */}
                     {editingClient && (
@@ -1216,7 +1260,7 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
                       </div>
                     )}
 
-                    {/* Observações / Contexto */}
+                    {/* 6. Contexto / Observações (sempre visível, com placeholder contextual) */}
                     <div
                       style={{
                         backgroundColor: '#16191E',
@@ -1234,14 +1278,17 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
                           marginBottom: '6px',
                         }}
                       >
-                        Observações / Contexto{' '}
-                        <span style={{ color: '#8A96A3', fontWeight: 400 }}>(Opcional • usado pelo Copiloto IA)</span>
+                        Observações
                       </label>
                       <textarea
-                        rows={3}
+                        rows={isEffectiveFull ? 3 : 2}
                         value={formContext}
                         onChange={(e) => setFormContext(e.target.value)}
-                        placeholder="Detalhes do atendimento, preferências ou documentos pendentes..."
+                        placeholder={
+                          isEffectiveFull
+                            ? 'Detalhes do atendimento, contrato, preferências ou documentos pendentes...'
+                            : 'Preferências, detalhes do pedido ou observações...'
+                        }
                         style={{
                           width: '100%',
                           padding: '10px 12px',
@@ -1258,7 +1305,29 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
                       />
                     </div>
 
-                    {!isFullRegistrationMode && (
+                    {/* Link discreto para expandir / recolher dados fiscais e endereço no modo rápido */}
+                    {!isEffectiveFull && (
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() => setShowMoreFields(true)}
+                          style={{
+                            background: 'transparent',
+                            border: 'none',
+                            padding: 0,
+                            color: '#93C5FD',
+                            fontSize: '12.5px',
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                            textDecoration: 'underline',
+                          }}
+                        >
+                          + Mais dados
+                        </button>
+                      </div>
+                    )}
+
+                    {showMoreFields && !defaultFullLayout && (
                       <div>
                         <button
                           type="button"
@@ -1273,13 +1342,13 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ context }) => {
                             textDecoration: 'underline',
                           }}
                         >
-                          Recolher campos extras (voltar ao cadastro rápido)
+                          Recolher dados fiscais / endereço
                         </button>
                       </div>
                     )}
-                  </>
-                )}
-              </div>
+                  </div>
+                );
+              })()}
 
               {duplicateAlert && (
                 <div

@@ -50,6 +50,7 @@ service cloud.firestore {
     // Subcollection: users/{uid}/chatState/{scope} - backend-only (Alya chat memory state)
     // Subcollection: users/{uid}/chatThreads/{threadId} - backend-only (Alya chat threads)
     // Subcollection: users/{uid}/chatThreads/{threadId}/messages/{messageId} - backend-only (Alya chat messages)
+    // Subcollection: users/{uid}/library_docs/{docId} - backend-only (structured text archive of contracts/documents/images scoped by 'individual' | 'empresa')
     //
     // Collection: usage/{uid} - read-only for owner; backend-only writes
     // Collection: cpf_registry/{cpfHash} - backend-only
@@ -236,6 +237,11 @@ service cloud.firestore {
     }
 
     match /users/{uid}/chatThreads/{threadId}/messages/{messageId} {
+      allow read, write: if false;
+    }
+
+    // Arquivo estruturado da biblioteca (contratos/documentos/imagens): acesso exclusivo do backend via Admin/ADC.
+    match /users/{uid}/library_docs/{docId} {
       allow read, write: if false;
     }
 

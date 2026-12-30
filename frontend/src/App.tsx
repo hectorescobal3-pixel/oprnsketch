@@ -382,34 +382,68 @@ export const App: React.FC = () => {
       if (isActivatingPaid) return;
       const wsStatus = await CloudSyncService.fetchWorkspacesStatus(fbUser.uid);
       const isMasterFbUser = getCachedOwnerUnlockState();
+      const readSavedScopeForUid = (uid: string): 'PERSONAL' | 'CORPORATE' | null => {
+        try {
+          const direct = localStorage.getItem(`opensketch:active-scope:${uid}`);
+          if (direct === 'PERSONAL' || direct === 'CORPORATE') return direct;
+          if (localStorage.getItem('opensketch_environment_selected') === 'true') {
+            const legacy = validateAndParseWorkspaceContext(localStorage.getItem('opensketch_active_context'));
+            if (legacy.type === 'PERSONAL' || legacy.type === 'CORPORATE') return legacy.type;
+          }
+        } catch {
+          // ignore storage errors
+        }
+        return null;
+      };
+      const savedScope = readSavedScopeForUid(fbUser.uid);
+
       if (isMasterFbUser) {
         AppStorage.seedMasterAccountDefaults(fbUser.uid, fbUser.email || undefined);
         setIsOwner(true);
         setUserPlan('pro_lifetime');
-        if (wsStatus.corporate !== 'closed') {
+        if (savedScope === 'PERSONAL' && wsStatus.personal !== 'closed') {
           setIsOnboardingActive(false);
-          saveWorkspaceContext({
-            type: 'CORPORATE',
-            organizationName: 'ESCORP I.D.S.',
-            role: 'ADMIN',
-          });
+          saveWorkspaceContext({ type: 'PERSONAL' }, fbUser.uid);
+        } else if (savedScope === 'CORPORATE' && wsStatus.corporate !== 'closed') {
+          setIsOnboardingActive(false);
+          saveWorkspaceContext(
+            {
+              type: 'CORPORATE',
+              organizationName: 'ESCORP I.D.S.',
+              role: 'ADMIN',
+            },
+            fbUser.uid
+          );
+        } else if (wsStatus.corporate !== 'closed') {
+          setIsOnboardingActive(false);
+          saveWorkspaceContext(
+            {
+              type: 'CORPORATE',
+              organizationName: 'ESCORP I.D.S.',
+              role: 'ADMIN',
+            },
+            fbUser.uid
+          );
         } else if (wsStatus.personal !== 'closed') {
           setIsOnboardingActive(false);
-          saveWorkspaceContext({ type: 'PERSONAL' });
+          saveWorkspaceContext({ type: 'PERSONAL' }, fbUser.uid);
         } else {
           setIsEnvironmentSelected(false);
           setIsOnboardingActive(false);
         }
       } else {
-        const activeKey = context.type === 'CORPORATE' ? 'corporate' : 'personal';
+        const preferredType = savedScope || context.type;
+        const activeKey = preferredType === 'CORPORATE' ? 'corporate' : 'personal';
         if (wsStatus[activeKey] === 'closed') {
           if (wsStatus.personal !== 'closed') {
-            saveWorkspaceContext({ type: 'PERSONAL' });
+            saveWorkspaceContext({ type: 'PERSONAL' }, fbUser.uid);
           } else if (wsStatus.corporate !== 'closed') {
-            saveWorkspaceContext({ type: 'CORPORATE' });
+            saveWorkspaceContext({ type: 'CORPORATE' }, fbUser.uid);
           } else {
             setIsEnvironmentSelected(false);
           }
+        } else if (savedScope && savedScope !== context.type) {
+          saveWorkspaceContext({ type: savedScope }, fbUser.uid);
         }
       }
       setCurrentUser((prev) => {
@@ -548,6 +582,9 @@ export const App: React.FC = () => {
       }
     } else {
       clearCachedPlanForUid(currentUser?.uid);
+      if (currentUser?.uid) {
+        localStorage.removeItem(`opensketch:active-scope:${currentUser.uid}`);
+      }
       AppStorage.clearAllLocalSessionData();
       AppStorage.setActiveUserUid('anon');
       setCurrentUser(null);
@@ -566,6 +603,20 @@ export const App: React.FC = () => {
     }
   });
   const [context, setContext] = useState<WorkspaceContext>(() => {
+    try {
+      const savedUserRaw = localStorage.getItem('opensketch_current_user');
+      const savedUid = savedUserRaw ? (JSON.parse(savedUserRaw) as { uid?: string })?.uid : null;
+      if (savedUid) {
+        const scoped = localStorage.getItem(`opensketch:active-scope:${savedUid}`);
+        if (scoped === 'PERSONAL') return { type: 'PERSONAL' };
+        if (scoped === 'CORPORATE') {
+          const legacy = validateAndParseWorkspaceContext(localStorage.getItem('opensketch_active_context'));
+          return legacy.type === 'CORPORATE' ? legacy : { type: 'CORPORATE' };
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
     return validateAndParseWorkspaceContext(localStorage.getItem('opensketch_active_context'));
   });
 
@@ -626,14 +677,21 @@ export const App: React.FC = () => {
     };
   }, [context.type]);
 
-  const saveWorkspaceContext = (ctx: WorkspaceContext) => {
+  const saveWorkspaceContext = (ctx: WorkspaceContext, explicitUid?: string | null) => {
     const validated = validateAndParseWorkspaceContext(JSON.stringify(ctx));
-    setContext(validated);
+    setContext((prev) => {
+      if (prev.type !== validated.type) {
+        setChatResetKey((k) => k + 1);
+      }
+      return validated;
+    });
     localStorage.setItem('opensketch_active_context', JSON.stringify(validated));
     localStorage.setItem('opensketch_environment_selected', 'true');
+    const resolvedUid = explicitUid || currentUser?.uid || getFirebaseAuthClient()?.currentUser?.uid;
+    if (resolvedUid) {
+      localStorage.setItem(`opensketch:active-scope:${resolvedUid}`, validated.type);
+    }
     setIsEnvironmentSelected(true);
-    setChatResetKey((k) => k + 1);
-    const resolvedUid = currentUser?.uid || getFirebaseAuthClient()?.currentUser?.uid;
     if (resolvedUid) {
       void CloudSyncService.pullWorkspaceFromCloud(
         resolvedUid,
@@ -1370,13 +1428,22 @@ export const App: React.FC = () => {
                 setIsOwner(true);
                 setUserPlan('pro_lifetime');
                 setIsOnboardingActive(false);
-                saveWorkspaceContext({
-                  type: 'CORPORATE',
-                  organizationName: 'ESCORP I.D.S.',
-                  role: 'ADMIN',
-                });
+                const savedScope = user.uid ? localStorage.getItem(`opensketch:active-scope:${user.uid}`) : null;
+                saveWorkspaceContext(
+                  savedScope === 'PERSONAL'
+                    ? { type: 'PERSONAL' }
+                    : {
+                        type: 'CORPORATE',
+                        organizationName: 'ESCORP I.D.S.',
+                        role: 'ADMIN',
+                      },
+                  user.uid
+                );
               } else {
-                handleSelectEnvironment({ type: 'PERSONAL' });
+                const savedScope = user.uid ? localStorage.getItem(`opensketch:active-scope:${user.uid}`) : null;
+                handleSelectEnvironment({
+                  type: savedScope === 'CORPORATE' ? 'CORPORATE' : 'PERSONAL',
+                });
               }
               if (typeof window !== 'undefined') {
                 window.history.pushState({}, '', '/');
